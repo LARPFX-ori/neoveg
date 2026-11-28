@@ -53,6 +53,7 @@ Dependências (`Cargo.toml`) e assets devem usar identificadores SPDX desta list
 - `CC-BY-4.0`
 - `CC-BY-SA-4.0`
 - `LicenseRef-Public-Domain`
+- `MPL-2.0`
 
 ---
 

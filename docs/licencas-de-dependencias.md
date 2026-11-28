@@ -4,6 +4,10 @@ O Neoveg é distribuído sob `MIT OR Apache-2.0`. As dependências devem usar
 identificadores SPDX da lista permitida do `AGENTS.md`. A verificação é feita
 por `python tools/check_licenses.py` (portão de qualidade 4).
 
+## Mudanças na lista permitida
+
+- **2026-11-28: `MPL-2.0` entrou na lista**, por decisão do responsável pelo repositório, para viabilizar decodificadores como `symphonia-codec-aac` (AAC no Linux e no macOS, issue #11). A MPL-2.0 é um copyleft por arquivo: o Neoveg continua `MIT OR Apache-2.0`, mas quem distribui um binário com código MPL-2.0 precisa informar onde obter o código-fonte desses arquivos (MPL-2.0, §3.2), e alterações em arquivos MPL continuam sob MPL. O PR que adicionar a primeira dependência MPL-2.0 deve definir como o pacote distribuído aponta para esse código-fonte.
+
 ## Exceções autorizadas
 
 Decisão registrada em 2026-11-13 pelo responsável pelo repositório. Estas

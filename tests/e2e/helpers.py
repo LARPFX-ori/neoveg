@@ -34,6 +34,7 @@ ALLOWED_SPDX_LICENSES = {
     "CC-BY-4.0",
     "CC-BY-SA-4.0",
     "LicenseRef-Public-Domain",
+    "MPL-2.0",
     "MIT OR Apache-2.0",
     "Apache-2.0 OR MIT",
 }
