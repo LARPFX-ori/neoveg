@@ -1,6 +1,6 @@
 # Manual do Usuário — Neoveg
 
-**Versão de referência:** `0.4.1`  
+**Versão de referência:** `0.5.0`  
 **Idioma:** Português (Brasil) — o aplicativo também possui interface traduzida para `en`, `es`, `fr`, `de` e `ja`.
 
 O **Neoveg** é um editor de vídeo não-linear (NLE) nativo em Rust projetado com fluxo editorial de alta densidade, representação exata de tempo em inteiros (*ticks* e amostras), compatibilidade com hardware modesto e recuperação automática contra falhas.

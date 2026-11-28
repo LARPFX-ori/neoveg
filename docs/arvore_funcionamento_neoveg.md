@@ -1,6 +1,6 @@
 # Árvore de Funcionamento do Neoveg (Ponta a Ponta)
 
-> Documento técnico de mapeamento arquitetural gerado a partir da inspeção direta do workspace Rust do **Neoveg** (`v0.4.1`, Rust 2021, 5 crates).
+> Documento técnico de mapeamento arquitetural gerado a partir da inspeção direta do workspace Rust do **Neoveg** (`v0.5.0`, Rust 2021, 5 crates).
 > Referência interna mantida fora do versionamento em `plan/`.
 
 ---
