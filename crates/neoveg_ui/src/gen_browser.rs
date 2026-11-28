@@ -500,6 +500,7 @@ impl App {
                             };
                             let chosen = self.gen_browser.preset == Some(i);
                             let static_thumb = self.gen_browser.thumbs.get(&i).cloned();
+                            let mut thumb_rect = egui::Rect::NOTHING;
                             let r = ui.dnd_drag_source(
                                 egui::Id::new(("genb_preset", i)),
                                 DndPayload::Generator(spec.clone()),
@@ -508,6 +509,7 @@ impl App {
                                         let size = egui::vec2(THUMB_W as f32, THUMB_H as f32);
                                         let (r, _) =
                                             ui.allocate_exact_size(size, egui::Sense::hover());
+                                        thumb_rect = r;
                                         // fundo escuro: texto e áreas transparentes
                                         // somem no fundo do painel sem ele
                                         ui.painter().rect_filled(
@@ -600,65 +602,6 @@ impl App {
                                                 egui::StrokeKind::Outside,
                                             );
                                         }
-                                        // ao passar o mouse, + (inserir no cursor) e
-                                        // ★ (favorito) sobre a miniatura, como no VEGAS Pro;
-                                        // usa scope_builder para não mover o cursor da coluna.
-                                        if ui.rect_contains_pointer(r) {
-                                            let kind_fav = GenKind::of(spec);
-                                            let fav = self
-                                                .prefs
-                                                .gen_favorites
-                                                .contains(&kind_fav.fav_id());
-                                            let bsz = egui::vec2(18.0, 18.0);
-                                            let plus_r = egui::Rect::from_min_size(
-                                                r.right_top() + egui::vec2(-bsz.x - 2.0, 2.0),
-                                                bsz,
-                                            );
-                                            let star_r =
-                                                plus_r.translate(egui::vec2(-bsz.x - 2.0, 0.0));
-                                            ui.scope_builder(
-                                                egui::UiBuilder::new().max_rect(plus_r),
-                                                |ui| {
-                                                    if ui
-                                                        .add_sized(
-                                                            bsz,
-                                                            egui::Button::new("+").small(),
-                                                        )
-                                                        .on_hover_text(tr(
-                                                            lang,
-                                                            "Inserir no cursor",
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        insert = Some(spec.clone());
-                                                    }
-                                                },
-                                            );
-                                            ui.scope_builder(
-                                                egui::UiBuilder::new().max_rect(star_r),
-                                                |ui| {
-                                                    if ui
-                                                        .add_sized(
-                                                            bsz,
-                                                            egui::Button::new(if fav {
-                                                                "★"
-                                                            } else {
-                                                                "☆"
-                                                            })
-                                                            .small(),
-                                                        )
-                                                        .on_hover_text(if fav {
-                                                            tr(lang, "Tirar dos favoritos")
-                                                        } else {
-                                                            tr(lang, "Marcar como favorito")
-                                                        })
-                                                        .clicked()
-                                                    {
-                                                        toggle_fav = Some(kind_fav);
-                                                    }
-                                                },
-                                            );
-                                        }
                                         ui.selectable_label(
                                             chosen,
                                             egui::RichText::new(tr(lang, name)).small(),
@@ -667,11 +610,52 @@ impl App {
                                     .inner
                                 },
                             );
-                            if r.inner.clicked() {
+                            // O `dnd_drag_source` registra por cima da célula uma
+                            // área que só sente arrastar, e o egui descarta o clique
+                            // dos widgets embaixo dela. A área de clique e os botões
+                            // vêm depois, por cima, para receberem o clique.
+                            let cell = ui.interact(
+                                r.response.rect,
+                                egui::Id::new(("genb_preset_click", i)),
+                                egui::Sense::click(),
+                            );
+                            if r.inner.clicked() || cell.clicked() {
                                 pick = Some(i);
                             }
-                            r.response
-                                .on_hover_text(tr(lang, "Arraste para a timeline"));
+                            cell.on_hover_text(tr(lang, "Arraste para a timeline"));
+                            // ao passar o mouse, + (inserir no cursor) e
+                            // ★ (favorito) sobre a miniatura, como no VEGAS Pro
+                            if ui.rect_contains_pointer(thumb_rect) {
+                                let kind_fav = GenKind::of(spec);
+                                let fav = self.prefs.gen_favorites.contains(&kind_fav.fav_id());
+                                let bsz = egui::vec2(18.0, 18.0);
+                                let plus_r = egui::Rect::from_min_size(
+                                    thumb_rect.right_top() + egui::vec2(-bsz.x - 2.0, 2.0),
+                                    bsz,
+                                );
+                                let star_r = plus_r.translate(egui::vec2(-bsz.x - 2.0, 0.0));
+                                if ui
+                                    .put(plus_r, egui::Button::new("+").small())
+                                    .on_hover_text(tr(lang, "Inserir no cursor"))
+                                    .clicked()
+                                {
+                                    insert = Some(spec.clone());
+                                }
+                                if ui
+                                    .put(
+                                        star_r,
+                                        egui::Button::new(if fav { "★" } else { "☆" }).small(),
+                                    )
+                                    .on_hover_text(if fav {
+                                        tr(lang, "Tirar dos favoritos")
+                                    } else {
+                                        tr(lang, "Marcar como favorito")
+                                    })
+                                    .clicked()
+                                {
+                                    toggle_fav = Some(kind_fav);
+                                }
+                            }
                         }
                     });
                 }
