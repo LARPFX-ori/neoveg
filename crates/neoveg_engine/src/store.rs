@@ -34,7 +34,7 @@ const MAX_FILES: usize = 64;
 const MAX_TEXT: usize = 400;
 
 /// Licenças aceitas (lista do AGENTS.md).
-const ALLOWED_LICENSES: [&str; 12] = [
+const ALLOWED_LICENSES: [&str; 13] = [
     "MIT",
     "Apache-2.0",
     "BSD-2-Clause",
@@ -47,6 +47,7 @@ const ALLOWED_LICENSES: [&str; 12] = [
     "CC-BY-4.0",
     "CC-BY-SA-4.0",
     "LicenseRef-Public-Domain",
+    "MPL-2.0",
 ];
 const ALLOWED_EXTENSIONS: [&str; 9] = [
     "cs", "py", "md", "txt", "json", "config", "xml", "png", "svg",
@@ -581,6 +582,14 @@ mod tests {
         assert!(p.compatible_with("1.0.0"));
         assert!(!p.compatible_with("0.1.9"));
         assert!(!p.compatible_with("lixo"));
+    }
+
+    #[test]
+    fn licencas_da_lista_do_agents_md() {
+        assert!(license_allowed("MPL-2.0"));
+        assert!(license_allowed("MIT OR MPL-2.0"));
+        assert!(!license_allowed("GPL-3.0"));
+        assert!(!license_allowed("MPL-2.0 AND GPL-3.0"));
     }
 
     #[test]

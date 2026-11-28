@@ -38,6 +38,7 @@ ALLOWED = {
     "CC-BY-4.0",
     "CC-BY-SA-4.0",
     "LicenseRef-Public-Domain",
+    "MPL-2.0",
 }
 
 # Exceção técnica do SPDX usada junto com Apache-2.0 (não é uma licença).
