@@ -1449,6 +1449,42 @@ fn kittest_aplicar_midia_ausente_salva_o_projeto_da_aba() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Depois de *Novo projeto*, *Arquivo > Abrir* substitui o projeto vazio em
+/// vez de abrir uma aba ao lado de "Sem título" (#214). O projeto novo já
+/// vem com as trilhas "Vídeo 1" e "Áudio 1", e por isso não contava como vazio.
+#[test]
+fn kittest_abrir_depois_de_novo_projeto_substitui_o_vazio() {
+    let dir =
+        std::env::temp_dir().join(format!("neoveg_kittest_abrir_vazio_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("pasta de teste");
+    let outro = dir.join("outro.neoveg");
+    let mut p = crate::model::Project::new_default();
+    p.markers.push(crate::model::Marker::default());
+    p.save_file(&outro).expect("salvar projeto de teste");
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().exec_cmd(Some(&ctx), "file.new");
+    harness.run_steps(2);
+    {
+        let app = harness.state_mut();
+        assert!(!app.project.tracks.is_empty(), "o projeto novo tem trilhas");
+        assert!(!app.open_goes_to_new_tab(false));
+        app.open_project_path(outro.clone());
+        assert!(
+            !app.has_doc_tabs(),
+            "substituiu o projeto vazio, sem abrir aba"
+        );
+        assert_eq!(app.session.path.as_deref(), Some(outro.as_path()));
+    }
+    harness.run_steps(2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn lock_test_prefs() -> std::sync::MutexGuard<'static, ()> {
