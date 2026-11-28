@@ -210,7 +210,9 @@ pub fn apply(app: &mut crate::App) {
     }
     let save = !st.dont_save;
     let n_s = n.to_string();
-    if save && app.save_project(false) {
+    // salva só o projeto reapontado: com abas abertas, `save_project` salva
+    // todos os documentos e pedia *Salvar como* para o principal sem título
+    if save && app.save_project_single(false) {
         app.set_status(tr_args(
             lang,
             "{n} mídia(s) reapontada(s); projeto salvo.",
@@ -220,6 +222,10 @@ pub fn apply(app: &mut crate::App) {
         app.set_status(tr_args(lang, "{n} mídia(s) reapontada(s).", &[("n", &n_s)]));
     }
 }
+
+/// Largura inicial da janela *Mídia não encontrada*. Numa janela nativa
+/// separada, o tamanho fica fixo e o que passar dele é cortado.
+pub(crate) const RELINK_WINDOW_W: f32 = 880.0;
 
 pub fn show_relink_window(app: &mut crate::App, ctx: &egui::Context) {
     if !app.dlg.relink.open {
@@ -239,7 +245,7 @@ pub fn show_relink_window(app: &mut crate::App, ctx: &egui::Context) {
         .id(egui::Id::new("relink_media_window"))
         .open(&mut open)
         .resizable(true)
-        .default_size([760.0, 460.0])
+        .default_size([RELINK_WINDOW_W, 460.0])
         .min_size([560.0, 320.0])
         .show(ctx, |ui| {
             let st = &mut app.dlg.relink;
@@ -318,7 +324,10 @@ pub fn show_relink_window(app: &mut crate::App, ctx: &egui::Context) {
             }
 
             // lista das mídias ausentes
-            egui::ScrollArea::vertical()
+            // rolagem nos dois sentidos: a grade não alarga o conteúdo da
+            // janela, e o rodapé alinhado à direita (Aplicar e salvar,
+            // Fechar) fica dentro da borda visível
+            egui::ScrollArea::both()
                 .max_height(ui.available_height() - 64.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -469,7 +478,7 @@ fn location_cell(
                 ),
             };
             egui::ComboBox::from_id_salt(("relink_pick", m.id))
-                .width(ui.available_width().clamp(160.0, 420.0))
+                .width(340.0)
                 .selected_text(text)
                 .show_ui(ui, |ui| {
                     for (i, p) in list.iter().enumerate() {

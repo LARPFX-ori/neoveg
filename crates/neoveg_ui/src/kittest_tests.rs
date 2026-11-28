@@ -1116,7 +1116,8 @@ fn kittest_localizar_midia_caminho_longo_nao_esconde_os_botoes() {
             id: 9201,
             name: "homonimo.wav".into(),
             source: crate::model::MediaSource::File {
-                path: "Q:/Sumiu/homonimo.wav".into(),
+                path: "Q:/Uma pasta que sumiu do disco/com mais subpastas/compridas/homonimo.wav"
+                    .into(),
             },
             duration: None,
             has_video: false,
@@ -1144,6 +1145,23 @@ fn kittest_localizar_midia_caminho_longo_nao_esconde_os_botoes() {
         .ctx
         .memory(|m| m.area_rect(egui::Id::new("relink_media_window")))
         .expect("janela Mídia não encontrada");
+    // Numa janela nativa separada o tamanho é fixo: o rodapé, de *Procurar
+    // todos* até *Fechar*, tem de caber na largura inicial da janela.
+    let inicio = harness
+        .get_by_label("Procurar todos")
+        .raw_bounds()
+        .expect("botão com limites")
+        .x0 as f32;
+    let fim = harness
+        .get_by_label("Fechar")
+        .raw_bounds()
+        .expect("botão com limites")
+        .x1 as f32;
+    assert!(
+        fim - inicio <= crate::dlg_relink::RELINK_WINDOW_W + 0.5,
+        "o rodapé cabe na janela ({} px)",
+        fim - inicio
+    );
     for rotulo in ["Aplicar e salvar (1)", "Fechar"] {
         let b = harness
             .get_by_label(rotulo)
@@ -1353,6 +1371,82 @@ fn kittest_geradores_mais_sobre_a_miniatura_recebe_o_clique_do_mouse() {
         )
     });
     assert!(texto, "inseriu o preset de texto sob o mouse");
+}
+
+/// *Aplicar e salvar* na busca de mídia ausente salva só o projeto
+/// reapontado. Com o projeto aberto numa aba, `save_project` salvava todos os
+/// documentos e pedia *Salvar como* para o principal sem título, e o arquivo
+/// da aba não era gravado.
+#[test]
+fn kittest_aplicar_midia_ausente_salva_o_projeto_da_aba() {
+    let dir = std::env::temp_dir().join(format!(
+        "neoveg_kittest_relink_salva_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("novo")).expect("pasta de teste");
+    std::fs::write(dir.join("novo").join("voz_unica.wav"), b"x").expect("arquivo de teste");
+    let proj = dir.join("da_aba.neoveg");
+    let mut p = crate::model::Project::new_default();
+    p.media.push(crate::model::MediaItem {
+        id: 9401,
+        name: "voz_unica.wav".into(),
+        source: crate::model::MediaSource::File {
+            path: dir
+                .join("sumiu")
+                .join("voz_unica.wav")
+                .to_string_lossy()
+                .into_owned(),
+        },
+        duration: None,
+        has_video: false,
+        has_audio: true,
+        width: 0,
+        height: 0,
+        fps: None,
+        info: String::new(),
+        proxy_path: None,
+    });
+    p.save_file(&proj).expect("salvar projeto de teste");
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+    {
+        let app = harness.state_mut();
+        // o principal sem título está em uso: o projeto vai para uma aba
+        app.session.dirty = true;
+        app.open_project_path(proj.clone());
+        assert_eq!(app.active_doc, 1);
+        assert!(app.dlg.relink.open);
+        app.dlg.relink.roots = vec![dir.clone()];
+        crate::dlg_relink::start_search(app);
+    }
+    for _ in 0..200 {
+        harness.run_steps(1);
+        if !harness.state().dlg.relink.searching() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(harness.state().dlg.relink.choices().len(), 1);
+    crate::dlg_relink::apply(harness.state_mut());
+    harness.run_steps(2);
+    // salvar todos os documentos trocava para a aba principal sem título
+    assert_eq!(
+        harness.state().active_doc,
+        1,
+        "a aba do projeto reapontado continua ativa"
+    );
+    let (salvo, _) = crate::model::Project::load_file(&proj).expect("reabrir projeto");
+    let novo = dir.join("novo").join("voz_unica.wav");
+    let ok = salvo.media.iter().any(|m| {
+        matches!(&m.source, crate::model::MediaSource::File { path }
+            if std::path::Path::new(path) == novo.as_path())
+    });
+    assert!(ok, "o arquivo da aba foi salvo com o novo caminho");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
