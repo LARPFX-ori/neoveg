@@ -1256,6 +1256,105 @@ fn kittest_novo_projeto_pergunta_antes_de_descartar_alteracoes() {
     );
 }
 
+/// Centro dos limites de um nó de acessibilidade, em pontos da tela.
+fn node_center(b: Option<egui::accesskit::Rect>) -> egui::Pos2 {
+    let b = b.expect("nó com limites");
+    egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+}
+
+/// Os botões + e ★ sobre a miniatura dos Geradores de Mídia e o clique na
+/// miniatura recebem o clique do mouse. O `dnd_drag_source` cobre a célula com
+/// uma área que só sente arrastar, e o egui descartava o clique dos widgets
+/// embaixo dela: o + aparecia e não inseria nada. O teste usa eventos de mouse
+/// de verdade (`simulate_click`), porque o `click()` do kittest vai pela
+/// acessibilidade e não passa pelo teste de colisão do egui.
+#[test]
+fn kittest_geradores_mais_sobre_a_miniatura_recebe_o_clique_do_mouse() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .exec_cmd(Some(&ctx), "view.tab.generators");
+    harness.run_steps(3);
+    harness.get_by_label("Texto").click();
+    harness.run_steps(3);
+
+    // a miniatura fica logo acima do nome do preset
+    let nome = node_center(harness.get_by_label("Título com contorno").raw_bounds());
+    let sobre = egui::pos2(nome.x, nome.y - 30.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(sobre));
+    harness.run_steps(3);
+
+    // clicar na miniatura escolhe o preset
+    let antes = harness.state().gen_browser.preset;
+    for pressed in [true, false] {
+        harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: sobre,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+    let escolhido = harness.state().gen_browser.preset;
+    assert!(
+        escolhido.is_some() && escolhido != antes,
+        "o clique na miniatura escolhe o preset ({antes:?} -> {escolhido:?})"
+    );
+
+    // o + mais perto da miniatura sob o mouse
+    let mais = harness
+        .query_all_by_label("+")
+        .min_by(|a, b| {
+            node_center(a.raw_bounds())
+                .distance(sobre)
+                .total_cmp(&node_center(b.raw_bounds()).distance(sobre))
+        })
+        .expect("botão + sobre a miniatura");
+    assert!(
+        node_center(mais.raw_bounds()).distance(sobre) < 120.0,
+        "o + fica sobre a miniatura"
+    );
+    let midias = harness.state().project.media.len();
+    let alvo = node_center(mais.raw_bounds());
+    // mover, apertar e soltar em quadros separados, como um mouse de verdade
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(alvo));
+    harness.run_steps(2);
+    for pressed in [true, false] {
+        harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: alvo,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+    harness.run_steps(3);
+    let app = harness.state();
+    assert_eq!(
+        app.project.media.len(),
+        midias + 1,
+        "o + inseriu a mídia gerada"
+    );
+    let texto = app.project.media.last().is_some_and(|m| {
+        matches!(
+            m.source,
+            crate::model::MediaSource::Generated(crate::model::GenSpec::Text(_))
+        )
+    });
+    assert!(texto, "inseriu o preset de texto sob o mouse");
+}
+
 static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn lock_test_prefs() -> std::sync::MutexGuard<'static, ()> {
