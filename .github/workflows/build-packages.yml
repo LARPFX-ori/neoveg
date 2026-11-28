@@ -119,7 +119,13 @@ jobs:
   package-linux:
     name: Pacote e Instalador (Linux)
     if: ${{ inputs.linux }}
-    runs-on: ubuntu-latest
+    # Fixo de propósito, nunca `ubuntu-latest`: o binário do Linux exige a glibc
+    # do sistema em que foi compilado (ver build_installer.py). Com
+    # `ubuntu-latest` = 26.04 (glibc 2.43), o pacote da v0.5.0 não abria no
+    # Ubuntu 24.04, Mint 22 nem Debian 12/13 (§3.6). O 22.04 (glibc 2.35) cobre
+    # Ubuntu 22.04+, Mint 21+, Debian 12+ e Fedora 36+. Troque só quando o
+    # GitHub aposentar esta imagem, pela mais antiga ainda disponível.
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
