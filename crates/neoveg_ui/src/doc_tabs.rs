@@ -334,7 +334,7 @@ impl App {
             self.has_doc_tabs(),
             main.path.is_some(),
             main.dirty,
-            main.project.tracks.is_empty() && main.project.media.is_empty(),
+            project_is_blank(&main.project),
         )
     }
 
@@ -830,6 +830,21 @@ fn save_stashed(s: &mut EditorSession, prefs: &neoveg_common::prefs::Preferences
     }
 }
 
+/// Projeto sem conteúdo do usuário: sem mídia, eventos, marcadores, regiões,
+/// sequências extras ou notas. As trilhas vazias de um projeto novo ("Vídeo 1"
+/// e "Áudio 1", de `Project::new_default`) não contam: com elas, o projeto
+/// recém-criado nunca era considerado vazio, e *Arquivo > Abrir* punha o
+/// outro projeto numa aba em vez de substituí-lo (#214).
+pub(crate) fn project_is_blank(p: &crate::model::Project) -> bool {
+    p.media.is_empty()
+        && p.tracks.iter().all(|t| t.events.is_empty())
+        && p.markers.is_empty()
+        && p.regions.is_empty()
+        && p.sequences.is_empty()
+        && p.notes.trim().is_empty()
+        && p.project_notes.is_empty()
+}
+
 /// Regra de Arquivo > Abrir: aba nova ou substituir o projeto principal.
 fn open_in_new_tab(
     is_recovery: bool,
@@ -856,6 +871,24 @@ mod open_tab_rule_tests {
         assert!(open_in_new_tab(false, false, false, true, true));
         // já há abas abertas
         assert!(open_in_new_tab(false, true, false, false, true));
+    }
+
+    /// Um projeto novo tem as trilhas "Vídeo 1" e "Áudio 1" e ainda assim é
+    /// vazio; um evento, um marcador ou uma mídia o tiram desse estado.
+    #[test]
+    fn projeto_novo_com_trilhas_vazias_conta_como_vazio() {
+        use crate::model::{Marker, Project};
+        let novo = Project::new_default();
+        assert!(!novo.tracks.is_empty());
+        assert!(super::project_is_blank(&novo));
+
+        let mut com_marcador = Project::new_default();
+        com_marcador.markers.push(Marker::default());
+        assert!(!super::project_is_blank(&com_marcador));
+
+        let mut com_nota = Project::new_default();
+        com_nota.notes = "lembrar".into();
+        assert!(!super::project_is_blank(&com_nota));
     }
 
     #[test]
