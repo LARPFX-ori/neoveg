@@ -1159,7 +1159,22 @@ fn kittest_geradores_mais_sobre_a_miniatura_recebe_o_clique_do_mouse() {
         "o + fica sobre a miniatura"
     );
     let midias = harness.state().project.media.len();
-    mais.simulate_click();
+    let alvo = node_center(mais.raw_bounds());
+    // mover, apertar e soltar em quadros separados, como um mouse de verdade
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(alvo));
+    harness.run_steps(2);
+    for pressed in [true, false] {
+        harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: alvo,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
     harness.run_steps(3);
     let app = harness.state();
     assert_eq!(

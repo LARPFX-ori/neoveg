@@ -634,15 +634,18 @@ impl App {
                                     bsz,
                                 );
                                 let star_r = plus_r.translate(egui::vec2(-bsz.x - 2.0, 0.0));
-                                if ui
-                                    .put(plus_r, egui::Button::new("+").small())
-                                    .on_hover_text(tr(lang, "Inserir no cursor"))
-                                    .clicked()
-                                {
+                                // ids fixos: o arraste começa já no aperto e muda a
+                                // ordem dos ids automáticos, e o egui só entrega o
+                                // clique se o widget apertado ainda existir no soltar
+                                let mais = ui.push_id(("genb_preset_plus", i), |ui| {
+                                    ui.put(plus_r, egui::Button::new("+").small())
+                                        .on_hover_text(tr(lang, "Inserir no cursor"))
+                                });
+                                if mais.inner.clicked() {
                                     insert = Some(spec.clone());
                                 }
-                                if ui
-                                    .put(
+                                let estrela = ui.push_id(("genb_preset_fav", i), |ui| {
+                                    ui.put(
                                         star_r,
                                         egui::Button::new(if fav { "★" } else { "☆" }).small(),
                                     )
@@ -651,8 +654,8 @@ impl App {
                                     } else {
                                         tr(lang, "Marcar como favorito")
                                     })
-                                    .clicked()
-                                {
+                                });
+                                if estrela.inner.clicked() {
                                     toggle_fav = Some(kind_fav);
                                 }
                             }
