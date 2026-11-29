@@ -23,6 +23,9 @@ use std::path::Path;
 /// Limite superior seguro de dimensões capturadas (§0.4).
 pub const MAX_CAPTURE_DIM: u32 = 8192;
 /// Limite de janelas enumeradas para evitar custos excessivos em sistemas lotados.
+/// Só existe onde há enumeração de janelas: no macOS e nos demais sistemas o
+/// módulo `platform` é um stub, e a constante sem uso quebrava o clippy.
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_ENUM_WINDOWS: usize = 96;
 
 /// Informações de um monitor/tela detectado no sistema operacional.
