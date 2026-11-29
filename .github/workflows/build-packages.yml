@@ -199,10 +199,12 @@ jobs:
   package-macos:
     name: Pacote (macOS Apple Silicon)
     if: ${{ inputs.macos }}
-    # Fixo, nunca `macos-latest`: o SDK do runner define com que versões do
-    # macOS o binário é compatível. MACOSX_DEPLOYMENT_TARGET mantém o mínimo
-    # em 11.0, a primeira versão com Apple Silicon (§3.6).
-    runs-on: macos-14
+    # `macos-latest` é Apple Silicon. A versão mínima do macOS que o binário
+    # aceita vem de MACOSX_DEPLOYMENT_TARGET, não da imagem do runner: 11.0, a
+    # primeira com Apple Silicon (§3.6). O passo de verificação confere isso.
+    # Não fixe uma imagem antiga: o GitHub cancela o job sem runner quando ela
+    # é aposentada (aconteceu com a macos-14).
+    runs-on: macos-latest
     timeout-minutes: 90
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
