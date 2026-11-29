@@ -1,5 +1,5 @@
 # Geração sob demanda (`workflow_dispatch`) dos pacotes portáteis e instaladores
-# do Neoveg no GitHub Actions (Windows e Linux), sem `target-cpu=native`
+# do Neoveg no GitHub Actions (Windows, Linux e macOS arm64), sem `target-cpu=native`
 # (AGENTS.md §3.4 item 5 e §3.6).
 #
 # Por quê: permite gerar `dist/` empacotado, instalador próprio e somas SHA-256
@@ -23,6 +23,14 @@ on:
         description: "Gerar pacote portátil e instalador para Linux (x86_64)"
         type: boolean
         default: false
+      macos:
+        description: "Gerar pacote portátil para macOS (Apple Silicon, arm64)"
+        type: boolean
+        default: false
+      ref:
+        description: "Tag ou commit compilado no job do macOS (vazio = a branch escolhida)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -177,6 +185,89 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: neoveg-linux-x86_64
+          path: dist-installer/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # Pacote portátil para macOS em Apple Silicon (aarch64-apple-darwin).
+  # Por quê: a CI não tinha pacote para macOS, e o Mac de testes do projeto é
+  # Intel, então ele não gera nem testa o binário arm64. `ref` permite
+  # compilar uma tag já lançada (ex.: v0.5.0) com este workflow, que não existia
+  # nela. O pacote é o mesmo do build_portable.py, sem `.app`: o usuário extrai
+  # e executa `./neoveg`. O linker do Rust assina o binário arm64 ad hoc, sem o
+  # que o macOS não o executa; o passo de verificação confere isso.
+  package-macos:
+    name: Pacote (macOS Apple Silicon)
+    if: ${{ inputs.macos }}
+    # Fixo, nunca `macos-latest`: o SDK do runner define com que versões do
+    # macOS o binário é compatível. MACOSX_DEPLOYMENT_TARGET mantém o mínimo
+    # em 11.0, a primeira versão com Apple Silicon (§3.6).
+    runs-on: macos-14
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-arm64
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Auditoria de licenças
+        run: python tools/check_licenses.py
+
+      # Os portões do macOS ainda não estão no ci.yml. Sem eles, nada testa o
+      # código arm64 antes do pacote, inclusive o VideoToolbox, que só compila
+      # no macOS. Mesmas fixtures dos outros sistemas (§2.3: ffmpeg só como
+      # gerador). ffmpeg-full: a fórmula `ffmpeg` vem sem libvorbis.
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Ferramentas das fixtures
+        run: |
+          brew install ffmpeg-full
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+          python -m pip install pyaaf2==1.7.1
+
+      - name: Gerar fixtures
+        run: |
+          python tools/gen_media_fixtures.py target/fixtures
+          python tools/gen_aaf_fixtures.py target/fixtures
+
+      - name: cargo test
+        run: cargo test --workspace -- --test-threads=1
+
+      - name: Gerar pacote portátil
+        run: python build_portable.py --keep-target --no-gh-fallback
+
+      - name: Verificar binário, empacotar .tar.gz e gerar SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          file dist/neoveg | tee /dev/stderr | grep -q 'arm64'
+          codesign --verify --strict dist/neoveg
+          otool -l dist/neoveg | grep -A3 LC_BUILD_VERSION | grep -q 'minos 11.0'
+          top="Neoveg-${version}-macos-arm64"
+          mkdir -p dist-installer staging
+          cp -R dist "staging/${top}"
+          tar -C staging -czf "dist-installer/${top}.tar.gz" "${top}"
+          tar -tzf "dist-installer/${top}.tar.gz" > /dev/null
+          (cd dist-installer && shasum -a 256 "${top}.tar.gz" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Publicar artefatos macOS
+        uses: actions/upload-artifact@v4
+        with:
+          name: neoveg-macos-arm64
           path: dist-installer/*
           if-no-files-found: error
           retention-days: 14
