@@ -130,7 +130,7 @@ pub fn run_gui(
     open: Option<PathBuf>,
     crash_reports: Vec<neoveg_engine::session_marker::CrashReport>,
 ) -> eframe::Result<()> {
-    run_gui_in(open, crash_reports, None)
+    run_gui_in(open, crash_reports, None, false)
 }
 
 struct GuiActiveGuard;
@@ -148,16 +148,19 @@ impl Drop for GuiActiveGuard {
     }
 }
 
-/// Versão de [`run_gui`] com idioma inicial explícito (por exemplo `--lang` na CLI).
+/// Versão de [`run_gui`] com idioma inicial explícito (por exemplo `--lang` na
+/// CLI) e `no_logo` (`--nologo`): abre sem a tela de abertura, sem mudar a
+/// preferência.
 pub fn run_gui_in(
     open: Option<PathBuf>,
     crash_reports: Vec<neoveg_engine::session_marker::CrashReport>,
     initial_lang: Option<neoveg_common::Language>,
+    no_logo: bool,
 ) -> eframe::Result<()> {
     let _gui_guard = GuiActiveGuard::enter();
     let open_wgpu = open.clone();
     let crash_wgpu = crash_reports.clone();
-    let splash_window = Preferences::load_or_default().show_splash;
+    let splash_window = Preferences::load_or_default().show_splash && !no_logo;
     match eframe::run_native(
         "Neoveg",
         native_options(eframe::Renderer::Wgpu, splash_window),
@@ -165,6 +168,9 @@ pub fn run_gui_in(
             let mut app = App::with_context_in(&cc.egui_ctx, open_wgpu.clone(), initial_lang);
             app.set_crash_reports(crash_wgpu.clone());
             app.set_startup_splash_window(splash_window);
+            if no_logo {
+                app.dismiss_splash();
+            }
             Ok(Box::new(app))
         }),
     ) {
@@ -180,6 +186,9 @@ pub fn run_gui_in(
                     let mut app = App::with_context_in(&cc.egui_ctx, open.clone(), initial_lang);
                     app.set_crash_reports(crash_reports.clone());
                     app.set_startup_splash_window(splash_window);
+                    if no_logo {
+                        app.dismiss_splash();
+                    }
                     let lang = app.lang();
                     app.set_status(neoveg_common::tr(
                         lang,

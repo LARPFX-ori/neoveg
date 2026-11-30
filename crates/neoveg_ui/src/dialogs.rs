@@ -7053,6 +7053,14 @@ fn prefs_general(
             ),
         );
         ui.checkbox(
+            &mut draft.reopen_last_project,
+            tr(lang, "Abrir automaticamente o último projeto ao iniciar"),
+        )
+        .on_hover_text(tr(
+            lang,
+            "Reabre o projeto que estava aberto quando o programa foi fechado",
+        ));
+        ui.checkbox(
             &mut draft.double_click_loads_trimmer,
             tr(
                 lang,

@@ -536,6 +536,8 @@ impl App {
         let (loader_tx, loader_rx) = channel();
         let explorer_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let recovery_offer = recovery::has_pending_recovery();
+        // o último projeto reaberto conta como um arquivo pedido: sem boas-vindas
+        let open = open.or_else(|| prefs.startup_reopen_project(recovery_offer));
         let splash = crate::splash::SplashState::startup(prefs.show_splash && !recovery_offer);
         let want_welcome = prefs.show_welcome && open.is_none() && !recovery_offer;
         let welcome_open = want_welcome && !splash.active;
@@ -5676,6 +5678,14 @@ impl eframe::App for App {
         self.capture.save_settings();
         self.capture.shutdown();
         recovery::clear_recovery();
+        // lembra o projeto aberto para *Abrir automaticamente o último projeto*
+        let last = self.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        if self.prefs.last_session_project != last {
+            self.prefs.last_session_project = last;
+            if let Err(e) = self.prefs.save() {
+                util::log_warn(&format!("falha ao lembrar o último projeto: {e}"));
+            }
+        }
         util::log_info("Neoveg encerrado normalmente");
     }
 }

@@ -1875,7 +1875,6 @@
   "Nenhum plug-in externo encontrado nas pastas padrão.": "Nenhum plug-in externo encontrado nas pastas padrão.",
   "Nenhum plug-in na cadeia": "Nenhum plug-in na cadeia",
   "Nenhum plug-in nesta pasta.": "Nenhum plug-in nesta pasta.",
-  "Nenhum projeto recente registrado ainda.": "Nenhum projeto recente registrado ainda.",
   "Nenhum trecho acima do limiar foi detectado na trilha gatilho.": "Nenhum trecho acima do limiar foi detectado na trilha gatilho.",
   "Nenhuma": "Nenhuma",
   "Nenhuma (crossfade)": "Nenhuma (crossfade)",
@@ -2933,7 +2932,7 @@
   "Usar taxa do arquivo": "Usar taxa do arquivo",
   "Use Ctrl+I ou a aba Mídia do Projeto para adicionar vídeo, áudio ou imagens à timeline.": "Use Ctrl+I ou a aba Mídia do Projeto para adicionar vídeo, áudio ou imagens à timeline.",
   "Uso": "Uso",
-  "Uso:\n  neoveg [--lang <código>] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "Uso:\n  neoveg [--lang <código>] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON",
+  "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON",
   "Utilitários": "Utilitários",
   "Utilitários de Cor": "Utilitários de Cor",
   "VEGAS Ardósia Azul": "VEGAS Ardósia Azul",
@@ -3264,5 +3263,8 @@
   "Rolar para a esquerda": "Rolar para a esquerda",
   "Rolar para a direita": "Rolar para a direita",
   "Ampliar a linha do tempo (Ctrl+roda)": "Ampliar a linha do tempo (Ctrl+roda)",
-  "Reduzir a linha do tempo (Ctrl+roda)": "Reduzir a linha do tempo (Ctrl+roda)"
+  "Reduzir a linha do tempo (Ctrl+roda)": "Reduzir a linha do tempo (Ctrl+roda)",
+  "Abrir automaticamente o último projeto ao iniciar": "Abrir automaticamente o último projeto ao iniciar",
+  "Reabre o projeto que estava aberto quando o programa foi fechado": "Reabre o projeto que estava aberto quando o programa foi fechado",
+  "Nenhum projeto recente ainda. Escolha o layout da janela:": "Nenhum projeto recente ainda. Escolha o layout da janela:"
 }

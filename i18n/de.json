@@ -1875,7 +1875,6 @@
   "Nenhum plug-in externo encontrado nas pastas padrão.": "Keine externen Plug-ins in den Standardordnern gefunden.",
   "Nenhum plug-in na cadeia": "Keine Plug-Ins in der Kette",
   "Nenhum plug-in nesta pasta.": "Keine Plug-ins in diesem Ordner.",
-  "Nenhum projeto recente registrado ainda.": "Noch keine letzten Projekte vorhanden.",
   "Nenhum trecho acima do limiar foi detectado na trilha gatilho.": "Kein Signal oberhalb der Schwelle auf der Triggerspur erkannt.",
   "Nenhuma": "Keine",
   "Nenhuma (crossfade)": "Keine (Überblenden)",
@@ -2933,7 +2932,7 @@
   "Usar taxa do arquivo": "Dateibildrate verwenden",
   "Use Ctrl+I ou a aba Mídia do Projeto para adicionar vídeo, áudio ou imagens à timeline.": "Nutzen Sie Strg+I oder Projektmedien, um Video, Audio oder Bilder einzufügen.",
   "Uso": "Verwendung",
-  "Uso:\n  neoveg [--lang <código>] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "Verwendung:\n  neoveg [--lang <Code>] [--open] [projekt.neoveg | Medien]   öffnet die grafische Oberfläche\n  neoveg [--lang <Code>] --render projekt.neoveg ausgabe.ext rendert headless\n  neoveg [--lang <Code>] --encode eingabe ausgabe [vorlage]  transkodiert mit Neoveg Encoder\n  neoveg [--lang <Code>] --run-script skript.<cs|dll>        führt C#/.NET-Skript (ScriptPortal.Vegas) via netcorehost aus\n  neoveg [--lang <Code>] --command <id> [projekt [ausgabe]]  führt Befehl ohne GUI aus\n  neoveg [--lang <Code>] --list-commands                     listet Befehle und Tastenkürzel auf\n  neoveg [--lang <Code>] --probe-integrations                listet ArtCraft/Blender-Anwendungen und RPC-Ports als JSON",
+  "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "Verwendung:\n  neoveg [--lang <Code>] [--nologo] [--open] [projekt.neoveg | Medien]   öffnet die grafische Oberfläche\n  neoveg [--lang <Code>] --render projekt.neoveg ausgabe.ext rendert headless\n  neoveg [--lang <Code>] --encode eingabe ausgabe [vorlage]  transkodiert mit Neoveg Encoder\n  neoveg [--lang <Code>] --run-script skript.<cs|dll>        führt C#/.NET-Skript (ScriptPortal.Vegas) via netcorehost aus\n  neoveg [--lang <Code>] --command <id> [projekt [ausgabe]]  führt Befehl ohne GUI aus\n  neoveg [--lang <Code>] --list-commands                     listet Befehle und Tastenkürzel auf\n  neoveg [--lang <Code>] --probe-integrations                listet ArtCraft/Blender-Anwendungen und RPC-Ports als JSON",
   "Utilitários": "Werkzeuge",
   "Utilitários de Cor": "Farb-Dienstprogramme",
   "VEGAS Ardósia Azul": "VEGAS Schieferblau",
@@ -3264,5 +3263,8 @@
   "Rolar para a esquerda": "Nach links scrollen",
   "Rolar para a direita": "Nach rechts scrollen",
   "Ampliar a linha do tempo (Ctrl+roda)": "Zeitleiste vergrößern (Strg+Mausrad)",
-  "Reduzir a linha do tempo (Ctrl+roda)": "Zeitleiste verkleinern (Strg+Mausrad)"
+  "Reduzir a linha do tempo (Ctrl+roda)": "Zeitleiste verkleinern (Strg+Mausrad)",
+  "Abrir automaticamente o último projeto ao iniciar": "Letztes Projekt beim Start automatisch öffnen",
+  "Reabre o projeto que estava aberto quando o programa foi fechado": "Öffnet das Projekt erneut, das beim Schließen des Programms geöffnet war",
+  "Nenhum projeto recente ainda. Escolha o layout da janela:": "Noch keine zuletzt verwendeten Projekte. Fensterlayout wählen:"
 }
