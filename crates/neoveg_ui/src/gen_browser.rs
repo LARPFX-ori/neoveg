@@ -510,13 +510,22 @@ impl App {
                                         let (r, _) =
                                             ui.allocate_exact_size(size, egui::Sense::hover());
                                         thumb_rect = r;
-                                        // fundo escuro: texto e áreas transparentes
-                                        // somem no fundo do painel sem ele
-                                        ui.painter().rect_filled(
-                                            r,
-                                            2.0,
-                                            egui::Color32::from_gray(16),
-                                        );
+                                        // Xadrez alfa sob geradores de texto/créditos (como no VEGAS Pro),
+                                        // reutilizando a função protegida de `project_media` para destacar
+                                        // fundos transparentes em vez de quadrados pretos.
+                                        if matches!(spec, GenSpec::Text(_) | GenSpec::CreditRoll(_))
+                                        {
+                                            crate::project_media::paint_alpha_checkerboard(
+                                                ui.painter(),
+                                                r,
+                                            );
+                                        } else {
+                                            ui.painter().rect_filled(
+                                                r,
+                                                2.0,
+                                                egui::Color32::from_gray(16),
+                                            );
+                                        }
                                         let thumb = if ui.rect_contains_pointer(r) {
                                             any_hovered = true;
                                             let fonts = self

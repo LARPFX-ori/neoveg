@@ -1399,7 +1399,7 @@ impl App {
                 ip.text(
                     pos2(lx + ico_sz + 4.0, y1),
                     egui::Align2::LEFT_TOP,
-                    format!("{w_s}×{h_s}; {fps_s}p"),
+                    format!("{w_s}×{h_s}; {fps_s}"),
                     font.clone(),
                     fg,
                 );
@@ -1413,7 +1413,7 @@ impl App {
                 ip.text(
                     pos2(lx + ico_sz + 4.0, y2),
                     egui::Align2::LEFT_TOP,
-                    format!("{pw_s}×{ph_s}; {fps_s}p"),
+                    format!("{pw_s}×{ph_s}; {fps_s}"),
                     font.clone(),
                     fg,
                 );
@@ -1464,7 +1464,7 @@ impl App {
                     egui::Align2::LEFT_TOP,
                     tr_args(
                         lang,
-                        "Projeto: {w}x{h}; {fps}p",
+                        "Projeto: {w}x{h}; {fps}",
                         &[("w", &w_s), ("h", &h_s), ("fps", &fps_s)],
                     ),
                     font.clone(),
@@ -1475,7 +1475,7 @@ impl App {
                     egui::Align2::LEFT_TOP,
                     tr_args(
                         lang,
-                        "Prévia: {w}x{h}; {fps}p",
+                        "Prévia: {w}x{h}; {fps}",
                         &[("w", &pw_s), ("h", &ph_s), ("fps", &fps_s)],
                     ),
                     font.clone(),
@@ -5125,7 +5125,7 @@ impl App {
                         .small()
                         .color(meter_col(val, ref_db)),
                 );
-                let (rect, _) = ui.allocate_exact_size(vec2(34.0, 114.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(34.0, LOUDNESS_BAR_H), Sense::hover());
                 let p = ui.painter_at(rect);
                 p.rect_filled(rect, 2.0, self.theme.extreme_bg);
                 p.rect_stroke(
@@ -5134,14 +5134,7 @@ impl App {
                     Stroke::new(1.0_f32, self.theme.border),
                     StrokeKind::Inside,
                 );
-                let norm = |v: f64| -> f32 {
-                    if !v.is_finite() {
-                        0.0
-                    } else {
-                        ((v - min_db) / (max_db - min_db).max(1.0)).clamp(0.0, 1.0) as f32
-                    }
-                };
-                let fill_n = norm(val);
+                let fill_n = loudness_bar_norm(val, min_db, max_db);
                 if fill_n > 0.0 {
                     let fill_h = (rect.height() - 2.0) * fill_n;
                     let fr = Rect::from_min_max(
@@ -5165,7 +5158,9 @@ impl App {
                     };
                     p.rect_filled(fr, 1.0, bar_col);
                 }
-                let ref_y = rect.bottom() - 1.0 - (rect.height() - 2.0) * norm(ref_db);
+                let ref_y = rect.bottom()
+                    - 1.0
+                    - (rect.height() - 2.0) * loudness_bar_norm(ref_db, min_db, max_db);
                 // Marca de alvo fica na faixa esquerda da barra para não cortar o número da escala
                 p.line_segment(
                     [
@@ -5182,10 +5177,10 @@ impl App {
                 };
                 let mut last_y = f32::INFINITY;
                 for &tk in ticks {
-                    let y = rect.bottom() - 1.0 - (rect.height() - 2.0) * norm(f64::from(tk));
+                    let y = loudness_tick_y(rect, tk, min_db, max_db);
                     if y >= rect.top() + 6.0
                         && y <= rect.bottom() - 5.0
-                        && (last_y - y).abs() >= 12.0
+                        && (last_y - y).abs() >= LOUDNESS_TICK_MIN_GAP_PX
                     {
                         p.text(
                             pos2(rect.right() - 2.0, y),
@@ -5312,7 +5307,6 @@ impl App {
                     // Banco de 6 barras verticais graduadas (M, S, I, LRA, TP L, TP R — p. 64)
                     let lu_ticks = [-42, -36, -30, -23, -18, -12, -6];
                     let lra_ticks = [0, 5, 10, 15, 20];
-                    let tp_ticks = [-48, -36, -24, -12, -6, -3, 0];
                     draw_vert_bar(
                         ui,
                         "M",
@@ -5357,20 +5351,20 @@ impl App {
                         ui,
                         "TP L",
                         snap.true_peak_dbtp[0],
-                        -57.0,
-                        3.0,
+                        TP_MIN_DB,
+                        TP_MAX_DB,
                         max_tp,
-                        &tp_ticks,
+                        &TP_TICKS,
                         true,
                     );
                     draw_vert_bar(
                         ui,
                         "TP R",
                         snap.true_peak_dbtp[1],
-                        -57.0,
-                        3.0,
+                        TP_MIN_DB,
+                        TP_MAX_DB,
                         max_tp,
-                        &tp_ticks,
+                        &TP_TICKS,
                         true,
                     );
                 });
@@ -5829,6 +5823,31 @@ fn waveform_graticule_labels(
 
 /// Linhas de efeito mostradas por canal na seção *Inserir FX*.
 const MIXER_FX_ROWS: usize = 4;
+
+/// Altura das barras verticais graduadas do painel *Medidores de Loudness*.
+const LOUDNESS_BAR_H: f32 = 168.0;
+/// Distância mínima em pixels entre rótulos consecutivos na barra de Loudness.
+const LOUDNESS_TICK_MIN_GAP_PX: f32 = 11.0;
+/// Limite inferior da barra de True Peak (dBTP).
+const TP_MIN_DB: f64 = -57.0;
+/// Limite superior da barra de True Peak (dBTP).
+const TP_MAX_DB: f64 = 3.0;
+/// Marcas da escala de True Peak (dBTP), espaçadas para não colidirem.
+const TP_TICKS: [i32; 6] = [-48, -36, -24, -12, -6, 0];
+
+fn loudness_bar_norm(v: f64, min_db: f64, max_db: f64) -> f32 {
+    if !v.is_finite() {
+        0.0
+    } else {
+        ((v - min_db) / (max_db - min_db).max(1.0)).clamp(0.0, 1.0) as f32
+    }
+}
+
+fn loudness_tick_y(rect: Rect, tick_db: i32, min_db: f64, max_db: f64) -> f32 {
+    rect.bottom()
+        - 1.0
+        - (rect.height() - 2.0) * loudness_bar_norm(f64::from(tick_db), min_db, max_db)
+}
 
 /// Seções visíveis de um canal do Console de Mixagem (para calcular a altura
 /// que sobra para o fader).
@@ -6477,5 +6496,26 @@ mod safe_guide_tests {
 
         // Retângulo degenerado nunca entra em pânico
         assert!(waveform_graticule_labels(WaveformScale::Ire, Rect::NOTHING).is_empty());
+    }
+
+    #[test]
+    fn marcas_true_peak_nao_colidem_no_medidor_de_loudness() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(34.0, LOUDNESS_BAR_H));
+        let ys: Vec<f32> = TP_TICKS
+            .iter()
+            .map(|&tk| loudness_tick_y(rect, tk, TP_MIN_DB, TP_MAX_DB))
+            .collect();
+        for &y in &ys {
+            assert!(
+                y >= rect.top() + 6.0 && y <= rect.bottom() - 5.0,
+                "marca de True Peak fora da área útil da barra: {y}"
+            );
+        }
+        for pair in ys.windows(2) {
+            assert!(
+                (pair[0] - pair[1]).abs() >= LOUDNESS_TICK_MIN_GAP_PX,
+                "marcas de True Peak muito próximas: {pair:?}"
+            );
+        }
     }
 }
