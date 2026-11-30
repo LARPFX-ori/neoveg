@@ -3236,5 +3236,17 @@
   "Modo de composição: {mode}": "Modo de composição: {mode}",
   "Entrada": "Entrada",
   "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas": "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas",
-  "Duplo clique: abrir no Trimmer": "Duplo clique: abrir no Trimmer"
+  "Duplo clique: abrir no Trimmer": "Duplo clique: abrir no Trimmer",
+  "Máscara retangular ou quadrada: arraste (Shift quadrado, Ctrl a partir do centro, Alt cantos arredondados)": "Máscara retangular ou quadrada: arraste (Shift quadrado, Ctrl a partir do centro, Alt cantos arredondados)",
+  "Máscara oval ou circular: arraste (Shift círculo, Ctrl a partir do centro)": "Máscara oval ou circular: arraste (Shift círculo, Ctrl a partir do centro)",
+  "Máscara positiva": "Máscara positiva",
+  "Máscara negativa": "Máscara negativa",
+  "Suavizar dentro": "Suavizar dentro",
+  "Suavizar nos dois lados": "Suavizar nos dois lados",
+  "Suavizar fora": "Suavizar fora",
+  "Suavização da máscara": "Suavização da máscara",
+  "Tipo de suavização:": "Tipo de suavização:",
+  "Dentro": "Dentro",
+  "Nos dois lados": "Nos dois lados",
+  "Fora": "Fora"
 }

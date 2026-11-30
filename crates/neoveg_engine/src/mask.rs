@@ -556,6 +556,30 @@ fn default_opacity() -> f32 {
     1.0
 }
 
+/// De que lado da borda a suavização acontece (Pan/Crop do VEGAS Pro).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaskFeatherType {
+    /// A transição fica toda dentro da forma.
+    Inside,
+    /// A transição fica centrada na borda (comportamento anterior).
+    #[default]
+    Both,
+    /// A transição fica toda fora da forma.
+    Outside,
+}
+
+impl MaskFeatherType {
+    /// Quanto a forma cresce (ou encolhe) antes de borrar com raio `feather`,
+    /// para a transição cair do lado escolhido.
+    pub fn expansion_shift(self, feather: f32) -> f32 {
+        match self {
+            Self::Inside => -feather,
+            Self::Both => 0.0,
+            Self::Outside => feather,
+        }
+    }
+}
+
 /// Dados completos do efeito de Máscara Bézier.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BezierMaskData {
@@ -572,6 +596,8 @@ pub struct BezierMaskData {
     pub expansion: f32,
     #[serde(default)]
     pub invert: bool,
+    #[serde(default)]
+    pub feather_type: MaskFeatherType,
 }
 
 impl Default for BezierMaskData {
@@ -584,6 +610,7 @@ impl Default for BezierMaskData {
             opacity: 1.0,
             expansion: 0.0,
             invert: false,
+            feather_type: MaskFeatherType::Both,
         }
     }
 }
@@ -606,8 +633,14 @@ impl BezierMaskData {
             return false;
         }
         let poly = path.flatten(16);
-        let mut mask = rasterize_mask(&poly, f.w, f.h, expansion);
-        if feather > 0.5 {
+        let feathered = feather > 0.5;
+        let shift = if feathered {
+            self.feather_type.expansion_shift(feather)
+        } else {
+            0.0
+        };
+        let mut mask = rasterize_mask(&poly, f.w, f.h, expansion + shift);
+        if feathered {
             apply_feather(&mut mask, f.w, f.h, feather);
         }
         apply_mask_to_frame(f, &mask, self.mode, opacity, self.invert);
@@ -1116,6 +1149,38 @@ mod tests {
             frame.px[(h / 2) * w + w / 2][3] > 0.9,
             "dentro continua visível"
         );
+    }
+
+    /// Suavizar dentro, nos dois lados ou fora (Pan/Crop do VEGAS Pro): a
+    /// transição anda para dentro ou para fora da borda da forma.
+    #[test]
+    fn tipo_de_suavizacao_move_a_transicao_para_o_lado_escolhido() {
+        let (w, h) = (40, 40);
+        let alfa = |tipo: MaskFeatherType, x: usize| {
+            let md = BezierMaskData {
+                default_path: MaskPath::rect([0.25, 0.25], [0.75, 0.75]),
+                feather: 4.0,
+                feather_type: tipo,
+                ..BezierMaskData::default()
+            };
+            let mut f = Frame::new(w, h);
+            f.px.fill([1.0, 1.0, 1.0, 1.0]);
+            assert!(md.apply_to_frame(&mut f, Ticks::ZERO));
+            f.px[(h / 2) * w + x][3]
+        };
+        // borda direita em x = 30: um pixel dentro (28) e um fora (31)
+        for x in [28, 31] {
+            let (i, b, o) = (
+                alfa(MaskFeatherType::Inside, x),
+                alfa(MaskFeatherType::Both, x),
+                alfa(MaskFeatherType::Outside, x),
+            );
+            assert!(i < b && b < o, "x={x}: dentro {i}, ambos {b}, fora {o}");
+        }
+        // projetos antigos (sem o campo) continuam com a borda centrada
+        let antigo: BezierMaskData =
+            serde_json::from_str(r#"{"default_path":{"vertices":[]}}"#).expect("json");
+        assert_eq!(antigo.feather_type, MaskFeatherType::Both);
     }
 
     #[test]
