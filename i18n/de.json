@@ -3260,5 +3260,9 @@
   "Posição X:": "Position X:",
   "Posição Y:": "Position Y:",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Beschränkt Event-Effekte auf den maskierten Bereich, statt das Video freizustellen",
-  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Seitenverhältnis sperren (Strg beim Ziehen halten zum Umschalten)"
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Seitenverhältnis sperren (Strg beim Ziehen halten zum Umschalten)",
+  "Rolar para a esquerda": "Nach links scrollen",
+  "Rolar para a direita": "Nach rechts scrollen",
+  "Ampliar a linha do tempo (Ctrl+roda)": "Zeitleiste vergrößern (Strg+Mausrad)",
+  "Reduzir a linha do tempo (Ctrl+roda)": "Zeitleiste verkleinern (Strg+Mausrad)"
 }

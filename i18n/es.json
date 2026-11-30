@@ -3260,5 +3260,9 @@
   "Posição X:": "Posición X:",
   "Posição Y:": "Posición Y:",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Restringe los efectos del evento al área enmascarada en lugar de recortar el vídeo",
-  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Bloquear relación de aspecto (mantén Ctrl al arrastrar para alternar)"
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Bloquear relación de aspecto (mantén Ctrl al arrastrar para alternar)",
+  "Rolar para a esquerda": "Desplazar a la izquierda",
+  "Rolar para a direita": "Desplazar a la derecha",
+  "Ampliar a linha do tempo (Ctrl+roda)": "Ampliar la línea de tiempo (Ctrl+rueda)",
+  "Reduzir a linha do tempo (Ctrl+roda)": "Reducir la línea de tiempo (Ctrl+rueda)"
 }
