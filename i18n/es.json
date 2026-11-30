@@ -3248,5 +3248,17 @@
   "Tipo de suavização:": "Tipo de suavizado:",
   "Dentro": "Dentro",
   "Nos dois lados": "Ambos lados",
-  "Fora": "Fuera"
+  "Fora": "Fuera",
+  "Aplicar a FX:": "Aplicar a FX:",
+  "Dimensionar em torno do centro (segure Alt ao arrastar para alternar)": "Escalar desde el centro (mantén Alt al arrastrar para alternar)",
+  "Duplicar a máscara selecionada": "Duplicar la máscara seleccionada",
+  "Duplicar máscara": "Duplicar máscara",
+  "Excluir máscara": "Eliminar máscara",
+  "Máscara {n}": "Máscara {n}",
+  "Máscara:": "Máscara:",
+  "Nova máscara": "Nueva máscara",
+  "Posição X:": "Posición X:",
+  "Posição Y:": "Posición Y:",
+  "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Restringe los efectos del evento al área enmascarada en lugar de recortar el vídeo",
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Bloquear relación de aspecto (mantén Ctrl al arrastrar para alternar)"
 }

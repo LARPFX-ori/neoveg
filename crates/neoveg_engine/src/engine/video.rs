@@ -632,7 +632,11 @@ fn event_layer_eye(
     if e.reduce_flicker {
         reduce_interlace_flicker(&mut f);
     }
-    if e.pan_crop_mask_enabled {
+    let mask_apply_to_fx = e.pan_crop_mask_enabled
+        && e.pan_crop_mask
+            .as_deref()
+            .is_some_and(|m| m.apply_to_fx && m.has_any_area(local));
+    if e.pan_crop_mask_enabled && !mask_apply_to_fx {
         if let Some(mask_data) = e.pan_crop_mask.as_deref() {
             mask_data.apply_to_frame(&mut f, local);
         }
@@ -644,6 +648,7 @@ fn event_layer_eye(
     if opts.bypass_fx {
         return Some(f);
     }
+    let fx_orig = (mask_apply_to_fx && e.fx.iter().any(|fx| fx.enabled)).then(|| f.clone());
     for fx in &e.fx {
         if fx.enabled && fx.kind == FxKind::Stabilization {
             let vals = fx.values(local);
@@ -689,6 +694,9 @@ fn event_layer_eye(
         } else {
             vfx::apply(fx, &mut f, local, p.settings.fps);
         }
+    }
+    if let (Some(orig), Some(mask_data)) = (fx_orig.as_ref(), e.pan_crop_mask.as_deref()) {
+        mask_data.blend_fx_with_mask(orig, &mut f, local);
     }
     Some(f)
 }
@@ -2136,5 +2144,79 @@ mod flicker_tests {
         };
         reduce_interlace_flicker(&mut broken);
         assert_eq!(broken.px.len(), 3);
+    }
+
+    #[test]
+    fn mascara_aplicar_a_fx_e_varias_mascaras_no_evento() {
+        let mut p = Project::new_default();
+        p.tracks.clear();
+        let m = MediaItem {
+            id: new_id(),
+            name: "vermelho".into(),
+            source: MediaSource::Generated(GenSpec::SolidColor {
+                color: [1.0, 0.0, 0.0, 1.0],
+            }),
+            duration: Some(Ticks::from_secs_i64(4)),
+            has_video: true,
+            has_audio: false,
+            width: 20,
+            height: 20,
+            fps: None,
+            info: String::new(),
+            proxy_path: None,
+        };
+        let mut ev = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(4));
+        ev.fx.push(FxInstance::new(FxKind::Invert));
+        ev.pan_crop_mask_enabled = true;
+        // Máscara 1 (positiva): retângulo central [0.2..0.8]
+        // Máscara 2 (negativa): buraco interno [0.4..0.6]
+        let mut mask = crate::mask::BezierMaskData {
+            default_path: crate::mask::MaskPath::rect([0.2, 0.2], [0.8, 0.8]),
+            apply_to_fx: true,
+            ..crate::mask::BezierMaskData::default()
+        };
+        mask.add_mask(crate::mask::MaskLayer {
+            path: crate::mask::MaskPath::rect([0.4, 0.4], [0.6, 0.6]),
+            invert: true,
+            ..crate::mask::MaskLayer::empty()
+        });
+        ev.pan_crop_mask = Some(Box::new(mask));
+
+        let mut tr = Track::new(TrackKind::Video, "V1");
+        tr.events.push(ev);
+        p.media.push(m);
+        p.tracks.push(tr);
+
+        let media = MediaCache::default();
+        let f_fx = render_frame(&p, &media, Ticks::from_secs_i64(1), 20, 20);
+        // Fora das máscaras (1, 1): vídeo original vermelho preservado (sem recorte de alfa nem Invert)
+        let p_out = f_fx.px[20 + 1];
+        assert!(
+            p_out[0] > 0.95 && p_out[1] < 0.05 && p_out[3] > 0.95,
+            "fora da máscara com Aplicar a FX deve manter original: {p_out:?}"
+        );
+        // Dentro da máscara positiva e fora da negativa (5, 5 -> 0.275): Invert aplicado (ciano)
+        let p_ring = f_fx.px[5 * 20 + 5];
+        assert!(
+            p_ring[0] < 0.05 && p_ring[1] > 0.95 && p_ring[2] > 0.95 && p_ring[3] > 0.95,
+            "dentro do anel deve receber Invert: {p_ring:?}"
+        );
+        // Dentro do buraco negativo (10, 10 -> 0.525): vídeo original vermelho preservado
+        let p_hole = f_fx.px[10 * 20 + 10];
+        assert!(
+            p_hole[0] > 0.95 && p_hole[1] < 0.05 && p_hole[3] > 0.95,
+            "buraco negativo não deve receber FX: {p_hole:?}"
+        );
+
+        // Com apply_to_fx = false, fora da máscara fica transparente (preto no compositor sobre fundo preto)
+        if let Some(md) = p.tracks[0].events[0].pan_crop_mask.as_deref_mut() {
+            md.apply_to_fx = false;
+        }
+        let f_cut = render_frame(&p, &media, Ticks::from_secs_i64(1), 20, 20);
+        let p_cut_out = f_cut.px[20 + 1];
+        assert!(
+            p_cut_out[0] < 0.05 && p_cut_out[1] < 0.05 && p_cut_out[2] < 0.05,
+            "sem Aplicar a FX, fora da máscara recorta o evento: {p_cut_out:?}"
+        );
     }
 }

@@ -51,8 +51,23 @@ enum MaskDrag {
     NewShape {
         start: Vec2,
         oval: bool,
+        /// Quando `true`, o primeiro quadro válido cria uma nova máscara em vez de
+        /// substituir a máscara já preenchida.
+        add_new: bool,
     },
     Whole {
+        start_ptr: Vec2,
+        start_path: neoveg_engine::mask::MaskPath,
+    },
+    /// Arrasto de uma das 8 alças da caixa envolvente da máscara selecionada.
+    BoxResize {
+        handle: usize,
+        start_box: BoxGeom,
+        start_path: neoveg_engine::mask::MaskPath,
+    },
+    /// Arrasto no círculo de rotação da máscara selecionada.
+    BoxRotate {
+        center_px: Vec2,
         start_ptr: Vec2,
         start_path: neoveg_engine::mask::MaskPath,
     },
@@ -87,6 +102,14 @@ pub(crate) struct PanCropUi {
     pub compact_header: bool,
     /// Nome digitado para salvar nova predefinição própria.
     pub preset_name_draft: String,
+    /// Índice da máscara ativa quando o evento possui múltiplas máscaras (`0..`).
+    pub selected_mask: usize,
+    /// Exibe a caixa de 8 alças e o círculo de rotação na máscara selecionada.
+    pub mask_box_selected: bool,
+    /// Ângulo acumulado no controle numérico / arraste de rotação da máscara.
+    pub mask_rot_deg: f32,
+    /// Solicita expandir e rolar até a seção *Máscara Bézier* (duplo clique na máscara).
+    pub scroll_to_mask_props: bool,
     /// Vértice Bézier selecionado para exibir alças tangentes e atalho Delete.
     pub selected_mask_vertex: Option<usize>,
     /// Arrasto ativo na máscara Bézier.
@@ -114,6 +137,10 @@ impl Default for PanCropUi {
             mask_mode: false,
             compact_header: false,
             preset_name_draft: String::new(),
+            selected_mask: 0,
+            mask_box_selected: false,
+            mask_rot_deg: 0.0,
+            scroll_to_mask_props: false,
             selected_mask_vertex: None,
             drag_mask: None,
             mask_menu_vertex: None,
@@ -284,6 +311,69 @@ fn dashed_closed(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
         v.push(*first);
     }
     painter.extend(Shape::dashed_line(&v, stroke, 4.0, 3.0));
+}
+
+/// Abre o painel de propriedades focado na seção *Máscara Bézier* para a máscara `mask_idx`
+/// (duplo clique sobre a máscara na área de trabalho).
+fn open_mask_properties(st: &mut PanCropUi, mask_idx: usize) {
+    st.selected_mask = mask_idx;
+    st.mask_box_selected = true;
+    st.mask_mode = true;
+    st.show_props = true;
+    st.scroll_to_mask_props = true;
+}
+
+/// Cores do caminho do movimento desenhado na área de trabalho.
+struct MotionPathStyle {
+    line: Color32,
+    dot: Color32,
+    active: Color32,
+    outline: Color32,
+}
+
+/// Desenha o caminho do movimento entre quadros-chave na área de trabalho:
+/// segmentos interpolados, marcas de velocidade ao longo do percurso e losangos nos quadros-chave.
+fn paint_motion_path(
+    painter: &egui::Painter,
+    pts: &[pan_crop_geom::MotionPathPoint],
+    active_key_idx: Option<usize>,
+    to_screen: impl Fn(Vec2) -> Pos2,
+    style: MotionPathStyle,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let stroke = Stroke::new(1.5_f32, style.line);
+    let hold_stroke = Stroke::new(1.0_f32, style.line.gamma_multiply(0.55));
+    for pair in pts.windows(2) {
+        let a = to_screen(pair[0].pos);
+        let b = to_screen(pair[1].pos);
+        if pair[1].is_hold {
+            painter.extend(Shape::dashed_line(&[a, b], hold_stroke, 3.0, 4.0));
+        } else {
+            painter.line_segment([a, b], stroke);
+        }
+    }
+    for pt in pts {
+        let sp = to_screen(pt.pos);
+        if pt.is_keyframe {
+            let is_active = active_key_idx.is_some() && active_key_idx == pt.key_index;
+            let r = if is_active { 5.0_f32 } else { 4.0_f32 };
+            let diamond = vec![
+                pos2(sp.x, sp.y - r),
+                pos2(sp.x + r, sp.y),
+                pos2(sp.x, sp.y + r),
+                pos2(sp.x - r, sp.y),
+            ];
+            painter.add(Shape::convex_polygon(
+                diamond,
+                if is_active { style.active } else { style.dot },
+                Stroke::new(1.0_f32, style.outline),
+            ));
+        } else {
+            painter.circle_filled(sp, 2.0_f32, style.dot);
+        }
+    }
 }
 
 impl App {
@@ -752,13 +842,19 @@ impl App {
                     st.snap = !st.snap;
                 }
                 if icons::icon_button(ui, Icon::LockClosed, None, st.lock_aspect, true, th)
-                    .on_hover_text(tr(lang, "Travar proporção"))
+                    .on_hover_text(tr(
+                        lang,
+                        "Travar proporção (segure Ctrl ao arrastar para alternar)",
+                    ))
                     .clicked()
                 {
                     st.lock_aspect = !st.lock_aspect;
                 }
                 if icons::icon_button(ui, Icon::ScaleAboutCenter, None, st.about_center, true, th)
-                    .on_hover_text(tr(lang, "Dimensionar em torno do centro"))
+                    .on_hover_text(tr(
+                        lang,
+                        "Dimensionar em torno do centro (segure Alt ao arrastar para alternar)",
+                    ))
                     .clicked()
                 {
                     st.about_center = !st.about_center;
@@ -1061,9 +1157,15 @@ impl App {
             });
         });
         if st.mask_mode || ev.pan_crop_mask_enabled {
+            let mask_sec_id = sec("mask");
+            if st.scroll_to_mask_props {
+                ui.data_mut(|d| d.insert_temp(mask_sec_id, true));
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+                st.scroll_to_mask_props = false;
+            }
             kf_window::prop_section(
                 ui,
-                sec("mask"),
+                mask_sec_id,
                 tr(lang, "Máscara Bézier"),
                 true,
                 th,
@@ -1079,135 +1181,315 @@ impl App {
                         .as_deref()
                         .cloned()
                         .unwrap_or_else(neoveg_engine::mask::BezierMaskData::empty);
-                    let (mut cur_path, mut cur_feather, mut cur_opacity, mut cur_expansion) =
-                        md.evaluate_at(local);
                     let mut m_changed = false;
-                    let mut path_or_vals_changed = false;
-                    kf_window::prop_row(ui, tr(lang, "Modo:"), |ui| {
-                        let lbl = if md.invert {
-                            tr(lang, "Negativa (recorte)")
-                        } else {
-                            tr(lang, "Positiva (manter interior)")
-                        };
-                        egui::ComboBox::from_id_salt("pc_mask_inv")
-                            .selected_text(lbl)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(
-                                        !md.invert,
-                                        tr(lang, "Positiva (manter interior)"),
-                                    )
-                                    .clicked()
-                                {
-                                    md.invert = false;
-                                    m_changed = true;
-                                }
-                                if ui
-                                    .selectable_label(md.invert, tr(lang, "Negativa (recorte)"))
-                                    .clicked()
-                                {
-                                    md.invert = true;
-                                    m_changed = true;
-                                }
-                            });
+                    let mut layers_changed = false;
+                    kf_window::prop_row(ui, tr(lang, "Aplicar a FX:"), |ui| {
+                        if ui
+                            .checkbox(&mut md.apply_to_fx, "")
+                            .on_hover_text(tr(
+                                lang,
+                                "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo",
+                            ))
+                            .changed()
+                        {
+                            m_changed = true;
+                        }
                     });
-                    if kf_window::prop_num(
-                        ui,
-                        tr(lang, "Suavização:"),
-                        &mut cur_feather,
-                        0.5,
-                        1,
-                        0.0..=100.0,
-                    ) {
-                        path_or_vals_changed = true;
+                    let mut layers = md.evaluate_layers_at(local);
+                    if layers.is_empty() {
+                        layers.push(neoveg_engine::mask::MaskLayer::empty());
                     }
-                    kf_window::prop_row(ui, tr(lang, "Tipo de suavização:"), |ui| {
-                        let nome = |t: MaskFeatherType| match t {
-                            MaskFeatherType::Inside => tr(lang, "Dentro"),
-                            MaskFeatherType::Both => tr(lang, "Nos dois lados"),
-                            MaskFeatherType::Outside => tr(lang, "Fora"),
-                        };
-                        egui::ComboBox::from_id_salt("pc_mask_feather_type")
-                            .selected_text(nome(md.feather_type))
+                    let sel_idx = st.selected_mask.min(layers.len().saturating_sub(1));
+                    st.selected_mask = sel_idx;
+
+                    // Seletor de múltiplas máscaras por evento (+, Duplicar, ×)
+                    kf_window::prop_row(ui, tr(lang, "Máscara:"), |ui| {
+                        let sel_n = (sel_idx + 1).to_string();
+                        let sel_lbl = tr_args(lang, "Máscara {n}", &[("n", &sel_n)]);
+                        egui::ComboBox::from_id_salt("pc_mask_sel")
+                            .width(86.0)
+                            .selected_text(sel_lbl)
                             .show_ui(ui, |ui| {
-                                for t in [
-                                    MaskFeatherType::Inside,
-                                    MaskFeatherType::Both,
-                                    MaskFeatherType::Outside,
-                                ] {
-                                    if ui.selectable_label(md.feather_type == t, nome(t)).clicked()
-                                    {
-                                        md.feather_type = t;
-                                        m_changed = true;
+                                for (i, l) in layers.iter().enumerate() {
+                                    let n = (i + 1).to_string();
+                                    let lbl = tr_args(lang, "Máscara {n}", &[("n", &n)]);
+                                    if ui.selectable_label(sel_idx == i, lbl).clicked() {
+                                        st.selected_mask = i;
+                                        st.selected_mask_vertex = None;
+                                        st.mask_rot_deg = 0.0;
+                                        st.mask_box_selected =
+                                            l.path.closed && l.path.vertices.len() >= 2;
                                     }
                                 }
                             });
                     });
-                    let mut op_pct = cur_opacity * 100.0;
-                    if kf_window::prop_num(
-                        ui,
-                        tr(lang, "Opacidade (%):"),
-                        &mut op_pct,
-                        1.0,
-                        0,
-                        0.0..=100.0,
-                    ) {
-                        cur_opacity = (op_pct * 0.01).clamp(0.0, 1.0);
-                        path_or_vals_changed = true;
-                    }
-                    if kf_window::prop_num(
-                        ui,
-                        tr(lang, "Expansão:"),
-                        &mut cur_expansion,
-                        0.5,
-                        1,
-                        -100.0..=100.0,
-                    ) {
-                        path_or_vals_changed = true;
-                    }
-                    kf_window::prop_row(ui, tr(lang, "Fechar caminho:"), |ui| {
-                        if ui.checkbox(&mut cur_path.closed, "").changed() {
-                            path_or_vals_changed = true;
-                        }
-                    });
                     ui.horizontal_wrapped(|ui| {
-                        if ui.small_button(tr(lang, "Retângulo")).clicked() {
-                            cur_path = neoveg_engine::mask::MaskPath::rect([0.2, 0.2], [0.8, 0.8]);
+                        let can_add = md.mask_count() < neoveg_engine::mask::MAX_MASKS_PER_EVENT;
+                        if ui
+                            .add_enabled(
+                                can_add,
+                                egui::Button::new(tr(lang, "Nova máscara")).small(),
+                            )
+                            .clicked()
+                        {
+                            let ni = md.add_mask(neoveg_engine::mask::MaskLayer::empty());
+                            layers = md.evaluate_layers_at(local);
+                            st.selected_mask = ni;
                             st.selected_mask_vertex = None;
-                            path_or_vals_changed = true;
-                        }
-                        if ui.small_button(tr(lang, "Elipse")).clicked() {
-                            cur_path =
-                                neoveg_engine::mask::MaskPath::ellipse([0.5, 0.5], [0.35, 0.30]);
-                            st.selected_mask_vertex = None;
-                            path_or_vals_changed = true;
-                        }
-                        if ui.small_button(tr(lang, "Arredondado")).clicked() {
-                            cur_path = neoveg_engine::mask::MaskPath::rounded_rect(
-                                [0.2, 0.2],
-                                [0.8, 0.8],
-                                0.08,
-                            );
-                            st.selected_mask_vertex = None;
-                            path_or_vals_changed = true;
-                        }
-                        if ui.small_button(tr(lang, "Limpar (desenhar)")).clicked() {
-                            cur_path = neoveg_engine::mask::MaskPath::freeform(Vec::new(), true);
-                            st.selected_mask_vertex = None;
+                            st.mask_box_selected = false;
+                            st.mask_rot_deg = 0.0;
                             st.mask_mode = true;
                             st.mask_tool = MaskTool::AddAnchor;
-                            path_or_vals_changed = true;
+                            m_changed = true;
+                        }
+                        if ui
+                            .add_enabled(can_add, egui::Button::new(tr(lang, "Duplicar")).small())
+                            .on_hover_text(tr(lang, "Duplicar a máscara selecionada"))
+                            .clicked()
+                        {
+                            if let Some(ni) = md.duplicate_mask(sel_idx, local, [0.03, 0.03]) {
+                                layers = md.evaluate_layers_at(local);
+                                st.selected_mask = ni;
+                                st.selected_mask_vertex = None;
+                                st.mask_box_selected = true;
+                                st.mask_rot_deg = 0.0;
+                                m_changed = true;
+                            }
+                        }
+                        if ui.small_button(tr(lang, "Excluir máscara")).clicked() {
+                            let next = md.remove_mask(sel_idx);
+                            layers = md.evaluate_layers_at(local);
+                            st.selected_mask = next;
+                            st.selected_mask_vertex = None;
+                            st.mask_box_selected = false;
+                            st.mask_rot_deg = 0.0;
+                            m_changed = true;
                         }
                     });
-                    if path_or_vals_changed {
-                        md.set_at(
-                            local,
-                            tol,
-                            cur_path,
-                            cur_feather,
-                            cur_opacity,
-                            cur_expansion,
-                        );
+
+                    let sel_idx = st.selected_mask.min(layers.len().saturating_sub(1));
+                    st.selected_mask = sel_idx;
+                    if let Some(layer) = layers.get_mut(sel_idx) {
+                        kf_window::prop_row(ui, tr(lang, "Modo:"), |ui| {
+                            let lbl = if layer.invert {
+                                tr(lang, "Negativa (recorte)")
+                            } else {
+                                tr(lang, "Positiva (manter interior)")
+                            };
+                            egui::ComboBox::from_id_salt("pc_mask_inv")
+                                .selected_text(lbl)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            !layer.invert,
+                                            tr(lang, "Positiva (manter interior)"),
+                                        )
+                                        .clicked()
+                                    {
+                                        layer.invert = false;
+                                        layers_changed = true;
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            layer.invert,
+                                            tr(lang, "Negativa (recorte)"),
+                                        )
+                                        .clicked()
+                                    {
+                                        layer.invert = true;
+                                        layers_changed = true;
+                                    }
+                                });
+                        });
+                        if let Some(mb) = pan_crop_geom::mask_box_geom(&layer.path, frame) {
+                            let big = frame.x.max(frame.y) * 4.0;
+                            let mut px = mb.center.x;
+                            let mut py = mb.center.y;
+                            let mut mw = mb.half.x * 2.0;
+                            let mut mh = mb.half.y * 2.0;
+                            let fw = frame.x.max(1.0);
+                            let fh = frame.y.max(1.0);
+                            if kf_window::prop_num(
+                                ui,
+                                tr(lang, "Posição X:"),
+                                &mut px,
+                                1.0,
+                                1,
+                                -big..=big,
+                            ) {
+                                layer.path.translate((px - mb.center.x) / fw, 0.0);
+                                layers_changed = true;
+                            }
+                            if kf_window::prop_num(
+                                ui,
+                                tr(lang, "Posição Y:"),
+                                &mut py,
+                                1.0,
+                                1,
+                                -big..=big,
+                            ) {
+                                layer.path.translate(0.0, (py - mb.center.y) / fh);
+                                layers_changed = true;
+                            }
+                            if kf_window::prop_num(
+                                ui,
+                                tr(lang, "Largura:"),
+                                &mut mw,
+                                1.0,
+                                1,
+                                2.0..=big,
+                            ) {
+                                let sx = mw / (mb.half.x * 2.0).max(1.0);
+                                let sy = if st.lock_aspect { sx } else { 1.0 };
+                                layer.path.scale_about(
+                                    [mb.center.x / fw, mb.center.y / fh],
+                                    sx,
+                                    sy,
+                                );
+                                layers_changed = true;
+                            }
+                            if kf_window::prop_num(
+                                ui,
+                                tr(lang, "Altura:"),
+                                &mut mh,
+                                1.0,
+                                1,
+                                2.0..=big,
+                            ) {
+                                let sy = mh / (mb.half.y * 2.0).max(1.0);
+                                let sx = if st.lock_aspect { sy } else { 1.0 };
+                                layer.path.scale_about(
+                                    [mb.center.x / fw, mb.center.y / fh],
+                                    sx,
+                                    sy,
+                                );
+                                layers_changed = true;
+                            }
+                            let mut rot = st.mask_rot_deg;
+                            if kf_window::prop_num(
+                                ui,
+                                tr(lang, "Ângulo:"),
+                                &mut rot,
+                                0.5,
+                                1,
+                                -360.0..=360.0,
+                            ) {
+                                let delta = rot - st.mask_rot_deg;
+                                st.mask_rot_deg = rot;
+                                layer.path.rotate_in_frame(
+                                    [mb.center.x / fw, mb.center.y / fh],
+                                    delta,
+                                    fw,
+                                    fh,
+                                );
+                                layers_changed = true;
+                            }
+                        }
+                        if kf_window::prop_num(
+                            ui,
+                            tr(lang, "Suavização:"),
+                            &mut layer.feather,
+                            0.5,
+                            1,
+                            0.0..=100.0,
+                        ) {
+                            layers_changed = true;
+                        }
+                        kf_window::prop_row(ui, tr(lang, "Tipo de suavização:"), |ui| {
+                            let nome = |t: MaskFeatherType| match t {
+                                MaskFeatherType::Inside => tr(lang, "Dentro"),
+                                MaskFeatherType::Both => tr(lang, "Nos dois lados"),
+                                MaskFeatherType::Outside => tr(lang, "Fora"),
+                            };
+                            egui::ComboBox::from_id_salt("pc_mask_feather_type")
+                                .selected_text(nome(md.feather_type))
+                                .show_ui(ui, |ui| {
+                                    for t in [
+                                        MaskFeatherType::Inside,
+                                        MaskFeatherType::Both,
+                                        MaskFeatherType::Outside,
+                                    ] {
+                                        if ui
+                                            .selectable_label(md.feather_type == t, nome(t))
+                                            .clicked()
+                                        {
+                                            md.feather_type = t;
+                                            m_changed = true;
+                                        }
+                                    }
+                                });
+                        });
+                        let mut op_pct = layer.opacity * 100.0;
+                        if kf_window::prop_num(
+                            ui,
+                            tr(lang, "Opacidade (%):"),
+                            &mut op_pct,
+                            1.0,
+                            0,
+                            0.0..=100.0,
+                        ) {
+                            layer.opacity = (op_pct * 0.01).clamp(0.0, 1.0);
+                            layers_changed = true;
+                        }
+                        if kf_window::prop_num(
+                            ui,
+                            tr(lang, "Expansão:"),
+                            &mut layer.expansion,
+                            0.5,
+                            1,
+                            -100.0..=100.0,
+                        ) {
+                            layers_changed = true;
+                        }
+                        kf_window::prop_row(ui, tr(lang, "Fechar caminho:"), |ui| {
+                            if ui.checkbox(&mut layer.path.closed, "").changed() {
+                                layers_changed = true;
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.small_button(tr(lang, "Retângulo")).clicked() {
+                                layer.path =
+                                    neoveg_engine::mask::MaskPath::rect([0.2, 0.2], [0.8, 0.8]);
+                                st.selected_mask_vertex = None;
+                                st.mask_box_selected = true;
+                                st.mask_rot_deg = 0.0;
+                                layers_changed = true;
+                            }
+                            if ui.small_button(tr(lang, "Elipse")).clicked() {
+                                layer.path = neoveg_engine::mask::MaskPath::ellipse(
+                                    [0.5, 0.5],
+                                    [0.35, 0.30],
+                                );
+                                st.selected_mask_vertex = None;
+                                st.mask_box_selected = true;
+                                st.mask_rot_deg = 0.0;
+                                layers_changed = true;
+                            }
+                            if ui.small_button(tr(lang, "Arredondado")).clicked() {
+                                layer.path = neoveg_engine::mask::MaskPath::rounded_rect(
+                                    [0.2, 0.2],
+                                    [0.8, 0.8],
+                                    0.08,
+                                );
+                                st.selected_mask_vertex = None;
+                                st.mask_box_selected = true;
+                                st.mask_rot_deg = 0.0;
+                                layers_changed = true;
+                            }
+                            if ui.small_button(tr(lang, "Limpar (desenhar)")).clicked() {
+                                layer.path =
+                                    neoveg_engine::mask::MaskPath::freeform(Vec::new(), true);
+                                st.selected_mask_vertex = None;
+                                st.mask_box_selected = false;
+                                st.mask_rot_deg = 0.0;
+                                st.mask_mode = true;
+                                st.mask_tool = MaskTool::AddAnchor;
+                                layers_changed = true;
+                            }
+                        });
+                    }
+                    if layers_changed {
+                        md.set_layers_at(local, tol, layers);
                         m_changed = true;
                     }
                     if m_changed {
@@ -1321,6 +1603,32 @@ impl App {
             1.0_f32
         };
         let thin = Stroke::new(stroke_w, ink);
+
+        // caminho do movimento entre quadros-chave de posição (desenhado sob o retângulo atual)
+        if !st.mask_mode && ev.pan_crop.keys.len() >= 2 {
+            let path_pts = pan_crop_geom::sample_pan_crop_motion_path(&ev.pan_crop, frame, 24);
+            let active_ki = ev.pan_crop.keys.iter().rposition(|k| k.t <= local + tol);
+            let (line_col, dot_col) = if self.theme.high_contrast {
+                (self.theme.accent, self.theme.text_primary)
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(40, 125, 220, 210),
+                    Color32::from_rgb(70, 165, 255),
+                )
+            };
+            paint_motion_path(
+                &painter,
+                &path_pts,
+                active_ki,
+                sc,
+                MotionPathStyle {
+                    line: line_col,
+                    dot: dot_col,
+                    active: self.theme.accent,
+                    outline: ink,
+                },
+            );
+        }
         let ptr_screen = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
         let ptr = ptr_screen.map(|p| ws.to_frame(rect, frame, p));
         let tol_px = ws.frame_len(13.0);
@@ -1387,97 +1695,205 @@ impl App {
             );
         }
 
-        // contorno da máscara Bézier (desenhado quando habilitada ou em modo Máscara)
+        // contorno das máscaras Bézier (desenhado quando habilitada ou em modo Máscara)
         if ev.pan_crop_mask_enabled || st.mask_mode {
             let mask_data = ev
                 .pan_crop_mask
                 .as_deref()
                 .cloned()
                 .unwrap_or_else(neoveg_engine::mask::BezierMaskData::empty);
-            let (mpath, _, _, _) = mask_data.evaluate_at(local);
-            let poly = mpath.flatten(16);
-            // como no VEGAS Pro, a área de trabalho escurece o que a máscara fechada esconde
-            if ev.pan_crop_mask_enabled && mpath.has_area() {
-                let spoly: Vec<Pos2> = poly
-                    .iter()
-                    .map(|p| sc(vec2(p[0] * frame.x, p[1] * frame.y)))
-                    .collect();
-                let fr = Rect::from_two_pos(sc(Vec2::ZERO), sc(frame)).intersect(rect);
-                let shade = Color32::from_black_alpha(130);
-                let mut y = fr.top();
-                while y < fr.bottom() {
-                    let y1 = (y + MASK_SHADE_ROW).min(fr.bottom());
-                    let mid = (y + y1) * 0.5;
-                    for (xa, xb) in
-                        scanline_spans(&spoly, mid, fr.left(), fr.right(), mask_data.invert)
-                    {
-                        painter.rect_filled(
-                            Rect::from_min_max(pos2(xa, y), pos2(xb, y1)),
-                            0.0,
-                            shade,
-                        );
+            let layers = mask_data.evaluate_layers_at(local);
+            let sel_idx = st.selected_mask.min(layers.len().saturating_sub(1));
+
+            // como no VEGAS Pro, a área de trabalho escurece o que a máscara selecionada esconde
+            if let Some(active_layer) = layers.get(sel_idx) {
+                if ev.pan_crop_mask_enabled && active_layer.path.has_area() {
+                    let spoly: Vec<Pos2> = active_layer
+                        .path
+                        .flatten(16)
+                        .iter()
+                        .map(|p| sc(vec2(p[0] * frame.x, p[1] * frame.y)))
+                        .collect();
+                    let fr = Rect::from_two_pos(sc(Vec2::ZERO), sc(frame)).intersect(rect);
+                    let shade = Color32::from_black_alpha(130);
+                    let mut y = fr.top();
+                    while y < fr.bottom() {
+                        let y1 = (y + MASK_SHADE_ROW).min(fr.bottom());
+                        let mid = (y + y1) * 0.5;
+                        for (xa, xb) in
+                            scanline_spans(&spoly, mid, fr.left(), fr.right(), active_layer.invert)
+                        {
+                            painter.rect_filled(
+                                Rect::from_min_max(pos2(xa, y), pos2(xb, y1)),
+                                0.0,
+                                shade,
+                            );
+                        }
+                        y = y1;
                     }
-                    y = y1;
                 }
             }
-            if poly.len() >= 2 {
+
+            // caminho do movimento da máscara selecionada entre quadros-chave
+            if st.mask_mode && mask_data.keyframes.len() >= 2 {
+                let m_pts = pan_crop_geom::sample_mask_motion_path(&mask_data, sel_idx, frame, 24);
+                let active_mki = mask_data.active_key_index(local, tol);
+                let m_line = if self.theme.high_contrast {
+                    self.theme.accent
+                } else {
+                    Color32::from_rgba_unmultiplied(235, 165, 30, 200)
+                };
+                paint_motion_path(
+                    &painter,
+                    &m_pts,
+                    active_mki,
+                    sc,
+                    MotionPathStyle {
+                        line: m_line,
+                        dot: Color32::from_rgb(255, 205, 70),
+                        active: self.theme.accent,
+                        outline: ink,
+                    },
+                );
+            }
+
+            let mcol_active = if self.theme.high_contrast {
+                self.theme.accent
+            } else {
+                Color32::from_rgb(240, 175, 40)
+            };
+            let mcol_inactive = if self.theme.high_contrast {
+                self.theme.text_muted
+            } else {
+                Color32::from_rgba_unmultiplied(200, 155, 55, 150)
+            };
+            for (mi, layer) in layers.iter().enumerate() {
+                let poly = layer.path.flatten(16);
+                if poly.len() < 2 {
+                    continue;
+                }
                 let pts: Vec<Pos2> = poly
                     .iter()
                     .map(|p| sc(vec2(p[0] * frame.x, p[1] * frame.y)))
                     .collect();
-                let mcol = if self.theme.high_contrast {
-                    self.theme.accent
+                let is_active_mask = mi == sel_idx;
+                let col = if is_active_mask {
+                    mcol_active
                 } else {
-                    Color32::from_rgb(240, 175, 40)
+                    mcol_inactive
                 };
-                if mpath.closed {
-                    dashed_closed(&painter, &pts, Stroke::new(1.8_f32, mcol));
+                let w = if is_active_mask { 1.8_f32 } else { 1.2_f32 };
+                if layer.path.closed {
+                    dashed_closed(&painter, &pts, Stroke::new(w, col));
                 } else {
-                    painter.extend(Shape::dashed_line(
-                        &pts,
-                        Stroke::new(1.8_f32, mcol),
-                        4.0,
-                        3.0,
-                    ));
+                    painter.extend(Shape::dashed_line(&pts, Stroke::new(w, col), 4.0, 3.0));
                 }
             }
+
             if st.mask_mode {
-                let vcol = Color32::from_rgb(255, 200, 60);
-                let tan_col = Color32::from_rgb(70, 195, 255);
-                for (vi, v) in mpath.vertices.iter().enumerate() {
-                    let vp = sc(vec2(v.point[0] * frame.x, v.point[1] * frame.y));
-                    let is_sel = st.selected_mask_vertex == Some(vi);
-                    // desenha alças tangentes Bézier quando não nulas ou vértice selecionado
-                    for h in [v.handle_in, v.handle_out] {
-                        if h[0].abs() > 1e-4 || h[1].abs() > 1e-4 {
-                            let hp = sc(vec2(
-                                (v.point[0] + h[0]) * frame.x,
-                                (v.point[1] + h[1]) * frame.y,
+                if let Some(sel_layer) = layers.get(sel_idx) {
+                    let mpath = &sel_layer.path;
+                    // caixa de 8 alças e círculo de rotação da máscara selecionada
+                    let show_box = mpath.closed
+                        && mpath.vertices.len() >= 2
+                        && (st.mask_box_selected
+                            || matches!(
+                                st.drag_mask,
+                                Some(MaskDrag::BoxResize { .. } | MaskDrag::BoxRotate { .. })
                             ));
-                            painter.line_segment([vp, hp], Stroke::new(1.2_f32, tan_col));
-                            painter.circle_filled(hp, if is_sel { 4.5 } else { 3.5 }, tan_col);
-                            painter.circle_stroke(hp, if is_sel { 4.5 } else { 3.5 }, thin);
+                    if show_box {
+                        if let Some(mb) = pan_crop_geom::mask_box_geom(mpath, frame) {
+                            let box_stroke = Stroke::new(
+                                stroke_w,
+                                if self.theme.high_contrast {
+                                    self.theme.accent
+                                } else {
+                                    Color32::from_rgb(205, 130, 15)
+                                },
+                            );
+                            let mb_corners: Vec<Pos2> =
+                                mb.corners().iter().map(|p| sc(*p)).collect();
+                            dashed_closed(&painter, &mb_corners, box_stroke);
+                            let mr = ws.frame_len(1.0).recip() * mb.rotate_radius();
+                            let mring: Vec<Pos2> = (0..64)
+                                .map(|i| {
+                                    let a = i as f32 / 64.0 * std::f32::consts::TAU;
+                                    sc(mb.center) + vec2(a.cos(), a.sin()) * mr
+                                })
+                                .collect();
+                            dashed_closed(&painter, &mring, box_stroke);
+                            painter.circle_stroke(sc(mb.center), 3.5, box_stroke);
+
+                            let mb_hot = match &st.drag_mask {
+                                Some(MaskDrag::BoxResize { handle, .. }) => {
+                                    Some(Hit::Handle(*handle))
+                                }
+                                Some(MaskDrag::BoxRotate { .. }) => Some(Hit::Rotate),
+                                None if st.mask_tool == MaskTool::Normal => {
+                                    ptr.and_then(|p| pan_crop_geom::hit_mask_box(&mb, p, tol_px))
+                                }
+                                _ => None,
+                            };
+                            for hi in 0..8 {
+                                let is_hot = mb_hot == Some(Hit::Handle(hi));
+                                let sz = if is_hot { 10.0 } else { 8.0 };
+                                let hr = Rect::from_center_size(sc(mb.handle(hi)), vec2(sz, sz));
+                                painter.rect_filled(
+                                    hr,
+                                    0.0,
+                                    if is_hot {
+                                        self.theme.accent
+                                    } else {
+                                        handle_fill
+                                    },
+                                );
+                                painter.rect_stroke(
+                                    hr,
+                                    0.0,
+                                    Stroke::new(if is_hot { 1.5_f32 } else { stroke_w }, ink),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
                         }
                     }
-                    // como no VEGAS Pro: âncoras vazadas, a selecionada preenchida
-                    let vsz = if is_sel { 9.0 } else { 7.0 };
-                    let vr = Rect::from_center_size(vp, vec2(vsz, vsz));
-                    if is_sel {
-                        let sel = if self.theme.high_contrast {
-                            self.theme.accent
+
+                    let vcol = Color32::from_rgb(255, 200, 60);
+                    let tan_col = Color32::from_rgb(70, 195, 255);
+                    for (vi, v) in mpath.vertices.iter().enumerate() {
+                        let vp = sc(vec2(v.point[0] * frame.x, v.point[1] * frame.y));
+                        let is_sel = st.selected_mask_vertex == Some(vi);
+                        // desenha alças tangentes Bézier quando não nulas ou vértice selecionado
+                        for h in [v.handle_in, v.handle_out] {
+                            if h[0].abs() > 1e-4 || h[1].abs() > 1e-4 {
+                                let hp = sc(vec2(
+                                    (v.point[0] + h[0]) * frame.x,
+                                    (v.point[1] + h[1]) * frame.y,
+                                ));
+                                painter.line_segment([vp, hp], Stroke::new(1.2_f32, tan_col));
+                                painter.circle_filled(hp, if is_sel { 4.5 } else { 3.5 }, tan_col);
+                                painter.circle_stroke(hp, if is_sel { 4.5 } else { 3.5 }, thin);
+                            }
+                        }
+                        // como no VEGAS Pro: âncoras vazadas, a selecionada preenchida
+                        let vsz = if is_sel { 9.0 } else { 7.0 };
+                        let vr = Rect::from_center_size(vp, vec2(vsz, vsz));
+                        if is_sel {
+                            let sel = if self.theme.high_contrast {
+                                self.theme.accent
+                            } else {
+                                vcol
+                            };
+                            painter.rect_filled(vr, 0.0, sel);
+                            painter.rect_stroke(vr, 0.0, thin, egui::StrokeKind::Inside);
                         } else {
-                            vcol
-                        };
-                        painter.rect_filled(vr, 0.0, sel);
-                        painter.rect_stroke(vr, 0.0, thin, egui::StrokeKind::Inside);
-                    } else {
-                        painter.rect_filled(vr, 0.0, Color32::from_black_alpha(120));
-                        painter.rect_stroke(
-                            vr,
-                            0.0,
-                            Stroke::new(1.0_f32, Color32::WHITE),
-                            egui::StrokeKind::Inside,
-                        );
+                            painter.rect_filled(vr, 0.0, Color32::from_black_alpha(120));
+                            painter.rect_stroke(
+                                vr,
+                                0.0,
+                                Stroke::new(1.0_f32, Color32::WHITE),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                     }
                 }
             }
@@ -1543,14 +1959,27 @@ impl App {
                 .as_deref()
                 .cloned()
                 .unwrap_or_else(neoveg_engine::mask::BezierMaskData::empty);
-            let (mut mpath, mut feather, opacity, expansion) = md.evaluate_at(local);
+            let mut layers = md.evaluate_layers_at(local);
+            if layers.is_empty() {
+                layers.push(neoveg_engine::mask::MaskLayer::empty());
+            }
+            let mut sel_idx = st.selected_mask.min(layers.len().saturating_sub(1));
+            st.selected_mask = sel_idx;
+            let mut mpath = layers
+                .get(sel_idx)
+                .map(|l| l.path.clone())
+                .unwrap_or_else(neoveg_engine::mask::MaskPath::empty);
             let fw = frame.x.max(1.0);
             let fh = frame.y.max(1.0);
             let v_tol = ws.frame_len(11.5);
             let h_tol = ws.frame_len(9.5);
-            let shift = ui.input(|i| i.modifiers.shift);
-            let alt = ui.input(|i| i.modifiers.alt);
-            let ctrl = ui.input(|i| i.modifiers.command);
+            let (shift, alt, ctrl) = ui.input(|i| {
+                (
+                    i.modifiers.shift,
+                    i.modifiers.alt,
+                    i.modifiers.ctrl || i.modifiers.command,
+                )
+            });
 
             // detecta alça tangente sob o ponteiro
             let hit_handle = ptr.and_then(|p| {
@@ -1582,11 +2011,44 @@ impl App {
                     .map(|(i, _)| i)
             });
             let ptr_norm = ptr.map(|p| [(p.x / fw).clamp(-1.0, 2.0), (p.y / fh).clamp(-1.0, 2.0)]);
+            let outline_tol_x = ws.frame_len(8.0) / fw;
+            let outline_tol_y = ws.frame_len(8.0) / fh;
+            let mask_hits = |path: &neoveg_engine::mask::MaskPath, pn: [f32; 2]| -> bool {
+                (path.closed && path.contains_point(pn))
+                    || path.hit_outline(pn, outline_tol_x, outline_tol_y)
+            };
+            let hit_any_mask = ptr_norm.and_then(|pn| {
+                if mask_hits(&mpath, pn) {
+                    return Some(sel_idx);
+                }
+                layers
+                    .iter()
+                    .enumerate()
+                    .find(|(mi, l)| *mi != sel_idx && mask_hits(&l.path, pn))
+                    .map(|(mi, _)| mi)
+            });
             let inside_mask = ptr_norm.is_some_and(|pn| mpath.contains_point(pn));
+            let mask_box = pan_crop_geom::mask_box_geom(&mpath, frame);
+            let hit_box =
+                if st.mask_box_selected && mpath.closed && st.mask_tool == MaskTool::Normal {
+                    mask_box.and_then(|mb| {
+                        ptr.and_then(|p| pan_crop_geom::hit_mask_box(&mb, p, tol_px))
+                    })
+                } else {
+                    None
+                };
 
+            let handle_cursor = |hi: usize| match hi {
+                1 | 5 => crate::cursors::NeovegCursor::System(CursorIcon::ResizeVertical),
+                3 | 7 => crate::cursors::NeovegCursor::System(CursorIcon::ResizeHorizontal),
+                0 | 4 => crate::cursors::NeovegCursor::System(CursorIcon::ResizeNwSe),
+                _ => crate::cursors::NeovegCursor::System(CursorIcon::ResizeNeSw),
+            };
             if (resp.hovered() && !over_zoom_bar) || st.drag_mask.is_some() {
                 let cur = match (&st.drag_mask, st.mask_tool) {
                     (Some(MaskDrag::Whole { .. }), _) => crate::cursors::NeovegCursor::Move,
+                    (Some(MaskDrag::BoxResize { handle, .. }), _) => handle_cursor(*handle),
+                    (Some(MaskDrag::BoxRotate { .. }), _) => crate::cursors::NeovegCursor::Rotate,
                     (Some(_), _) => crate::cursors::NeovegCursor::MaskVertex,
                     (None, MaskTool::AddAnchor) => crate::cursors::NeovegCursor::MaskPenAdd,
                     (None, MaskTool::DelAnchor) => crate::cursors::NeovegCursor::MaskPenDel,
@@ -1601,10 +2063,16 @@ impl App {
                             crate::cursors::NeovegCursor::MaskPenDel
                         } else if hit_v.is_some() {
                             crate::cursors::NeovegCursor::MaskVertex
-                        } else if inside_mask {
+                        } else if let Some(Hit::Handle(hi)) = hit_box {
+                            handle_cursor(hi)
+                        } else if hit_box == Some(Hit::Rotate) {
+                            crate::cursors::NeovegCursor::Rotate
+                        } else if inside_mask || hit_any_mask.is_some() {
                             crate::cursors::NeovegCursor::Move
-                        } else {
+                        } else if !mpath.closed || mpath.vertices.is_empty() {
                             crate::cursors::NeovegCursor::MaskPenAdd
+                        } else {
+                            crate::cursors::NeovegCursor::System(CursorIcon::Default)
                         }
                     }
                 };
@@ -1616,7 +2084,8 @@ impl App {
                 );
             }
 
-            let mut mask_dirty = false;
+            let mut layers_dirty = false;
+            let mut md_dirty = false;
             // tecla Delete/Backspace remove vértice selecionado (se > 3 vértices)
             if !ui.ctx().wants_keyboard_input()
                 && ui.input(|i| {
@@ -1627,7 +2096,7 @@ impl App {
                     if vi < mpath.vertices.len() && mpath.vertices.len() > 3 {
                         mpath.vertices.remove(vi);
                         st.selected_mask_vertex = None;
-                        mask_dirty = true;
+                        layers_dirty = true;
                     }
                 }
             }
@@ -1647,16 +2116,62 @@ impl App {
                                 } else if let Some(vi) = hit_v {
                                     st.selected_mask_vertex = Some(vi);
                                     st.drag_mask = Some(MaskDrag::Vertex(vi));
-                                } else if inside_mask && mpath.closed {
-                                    st.drag_mask = Some(MaskDrag::Whole {
+                                } else if let (Some(Hit::Handle(hi)), Some(mb)) =
+                                    (hit_box, mask_box)
+                                {
+                                    st.drag_mask = Some(MaskDrag::BoxResize {
+                                        handle: hi,
+                                        start_box: mb,
+                                        start_path: mpath.clone(),
+                                    });
+                                } else if let (Some(Hit::Rotate), Some(mb)) = (hit_box, mask_box) {
+                                    st.drag_mask = Some(MaskDrag::BoxRotate {
+                                        center_px: mb.center,
                                         start_ptr: p,
                                         start_path: mpath.clone(),
                                     });
+                                } else if let Some(mi) = hit_any_mask {
+                                    let is_closed = layers.get(mi).is_some_and(|l| l.path.closed);
+                                    if is_closed {
+                                        if ctrl {
+                                            if let Some(dup_i) =
+                                                md.duplicate_mask(mi, local, [0.0, 0.0])
+                                            {
+                                                layers = md.evaluate_layers_at(local);
+                                                sel_idx = dup_i.min(layers.len().saturating_sub(1));
+                                                st.selected_mask = sel_idx;
+                                                mpath = layers
+                                                    .get(sel_idx)
+                                                    .map(|l| l.path.clone())
+                                                    .unwrap_or_else(
+                                                        neoveg_engine::mask::MaskPath::empty,
+                                                    );
+                                                md_dirty = true;
+                                            }
+                                        } else {
+                                            sel_idx = mi;
+                                            st.selected_mask = mi;
+                                            mpath = layers
+                                                .get(sel_idx)
+                                                .map(|l| l.path.clone())
+                                                .unwrap_or_else(
+                                                    neoveg_engine::mask::MaskPath::empty,
+                                                );
+                                        }
+                                        st.selected_mask_vertex = None;
+                                        st.mask_box_selected = true;
+                                        st.mask_rot_deg = 0.0;
+                                        st.drag_mask = Some(MaskDrag::Whole {
+                                            start_ptr: p,
+                                            start_path: mpath.clone(),
+                                        });
+                                    }
                                 }
                             }
                             MaskTool::AddAnchor => {
                                 if mpath.close_on_first(hit_v) {
-                                    mask_dirty = true;
+                                    st.mask_box_selected = true;
+                                    layers_dirty = true;
                                 } else if let Some(vi) = hit_v {
                                     st.selected_mask_vertex = Some(vi);
                                     st.drag_mask = Some(MaskDrag::Vertex(vi));
@@ -1664,7 +2179,7 @@ impl App {
                                     let idx = mpath.add_anchor(pn);
                                     st.selected_mask_vertex = Some(idx);
                                     st.drag_mask = Some(MaskDrag::NewAnchorTangents(idx));
-                                    mask_dirty = true;
+                                    layers_dirty = true;
                                 }
                             }
                             MaskTool::SplitTangent => {
@@ -1683,10 +2198,14 @@ impl App {
                                 let start = ui
                                     .input(|i| i.pointer.press_origin())
                                     .map_or(p, |o| ws.to_frame(rect, frame, o));
+                                let add_new = mpath.has_area()
+                                    && md.mask_count() < neoveg_engine::mask::MAX_MASKS_PER_EVENT;
                                 st.selected_mask_vertex = None;
+                                st.mask_box_selected = false;
                                 st.drag_mask = Some(MaskDrag::NewShape {
                                     start,
                                     oval: st.mask_tool == MaskTool::Oval,
+                                    add_new,
                                 });
                             }
                             MaskTool::DelAnchor => {}
@@ -1707,7 +2226,7 @@ impl App {
                             MaskDrag::Vertex(vi) => {
                                 if let Some(v) = mpath.vertices.get_mut(vi) {
                                     v.point = pn;
-                                    mask_dirty = true;
+                                    layers_dirty = true;
                                 }
                             }
                             MaskDrag::HandleIn(vi) => {
@@ -1718,7 +2237,7 @@ impl App {
                                     if !alt && st.mask_tool != MaskTool::SplitTangent {
                                         v.handle_out = [-dx, -dy];
                                     }
-                                    mask_dirty = true;
+                                    layers_dirty = true;
                                 }
                             }
                             MaskDrag::HandleOut(vi) => {
@@ -1729,7 +2248,7 @@ impl App {
                                     if !alt && st.mask_tool != MaskTool::SplitTangent {
                                         v.handle_in = [-dx, -dy];
                                     }
-                                    mask_dirty = true;
+                                    layers_dirty = true;
                                 }
                             }
                             MaskDrag::NewAnchorTangents(vi) => {
@@ -1738,12 +2257,14 @@ impl App {
                                     let dy = (pn[1] - v.point[1]).clamp(-1.5, 1.5);
                                     v.handle_out = [dx, dy];
                                     v.handle_in = [-dx, -dy];
-                                    mask_dirty = true;
+                                    layers_dirty = true;
                                 }
                             }
-                            MaskDrag::NewShape { start, oval } => {
-                                // shortcut: uma máscara por evento; a forma nova substitui
-                                // a atual até existirem várias máscaras
+                            MaskDrag::NewShape {
+                                start,
+                                oval,
+                                add_new,
+                            } => {
                                 if let Some(path) = mask_shape_from_drag(
                                     oval,
                                     start,
@@ -1753,8 +2274,26 @@ impl App {
                                     ctrl,
                                     alt,
                                 ) {
+                                    if add_new
+                                        && md.mask_count()
+                                            < neoveg_engine::mask::MAX_MASKS_PER_EVENT
+                                    {
+                                        let ni = md.add_mask(
+                                            neoveg_engine::mask::MaskLayer::from_path(path.clone()),
+                                        );
+                                        layers = md.evaluate_layers_at(local);
+                                        sel_idx = ni;
+                                        st.selected_mask = sel_idx;
+                                        st.drag_mask = Some(MaskDrag::NewShape {
+                                            start,
+                                            oval,
+                                            add_new: false,
+                                        });
+                                    }
                                     mpath = path;
-                                    mask_dirty = true;
+                                    st.mask_box_selected = true;
+                                    st.mask_rot_deg = 0.0;
+                                    layers_dirty = true;
                                 }
                             }
                             MaskDrag::Whole {
@@ -1770,7 +2309,50 @@ impl App {
                                 let mut moved = start_path;
                                 moved.translate(delta.x / fw, delta.y / fh);
                                 mpath = moved;
-                                mask_dirty = true;
+                                layers_dirty = true;
+                            }
+                            MaskDrag::BoxResize {
+                                handle,
+                                start_box,
+                                start_path,
+                            } => {
+                                let (eff_lock, eff_center) = pan_crop_geom::effective_resize_flags(
+                                    st.lock_aspect,
+                                    st.about_center,
+                                    ctrl,
+                                    alt,
+                                );
+                                let new_box = start_box.resize(handle, p, eff_lock, eff_center);
+                                mpath = pan_crop_geom::apply_box_resize_to_mask(
+                                    &start_path,
+                                    start_box,
+                                    new_box,
+                                    frame,
+                                );
+                                layers_dirty = true;
+                            }
+                            MaskDrag::BoxRotate {
+                                center_px,
+                                start_ptr,
+                                start_path,
+                            } => {
+                                let a0 = start_ptr - center_px;
+                                let a1 = p - center_px;
+                                if a0.length() >= 1e-3 && a1.length() >= 1e-3 {
+                                    let delta = (a1.y.atan2(a1.x) - a0.y.atan2(a0.x)).to_degrees();
+                                    if delta.is_finite() {
+                                        let mut rotated = start_path;
+                                        rotated.rotate_in_frame(
+                                            [center_px.x / fw, center_px.y / fh],
+                                            delta,
+                                            fw,
+                                            fh,
+                                        );
+                                        st.mask_rot_deg = (delta + 180.0).rem_euclid(360.0) - 180.0;
+                                        mpath = rotated;
+                                        layers_dirty = true;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1780,10 +2362,17 @@ impl App {
                 }
 
                 if resp.double_clicked() {
-                    if let Some(vi) = hit_v {
-                        mpath.toggle_vertex_tangent(vi);
-                        st.selected_mask_vertex = Some(vi);
-                        mask_dirty = true;
+                    if st.mask_tool == MaskTool::SplitTangent {
+                        if let Some(vi) = hit_v {
+                            mpath.toggle_vertex_tangent(vi);
+                            st.selected_mask_vertex = Some(vi);
+                            layers_dirty = true;
+                        }
+                    } else if let Some(mi) = hit_any_mask.or_else(|| hit_v.map(|_| sel_idx)) {
+                        // Duplo clique na máscara: seleciona a máscara e abre suas propriedades
+                        sel_idx = mi;
+                        open_mask_properties(st, mi);
+                        st.mask_rot_deg = 0.0;
                     }
                 } else if resp.clicked() {
                     match st.mask_tool {
@@ -1791,25 +2380,26 @@ impl App {
                             if let Some(vi) = hit_v.filter(|_| mpath.vertices.len() > 3) {
                                 mpath.vertices.remove(vi);
                                 st.selected_mask_vertex = None;
-                                mask_dirty = true;
+                                layers_dirty = true;
                             }
                         }
                         MaskTool::SplitTangent => {
                             if let Some(vi) = hit_v {
                                 mpath.toggle_vertex_tangent(vi);
                                 st.selected_mask_vertex = Some(vi);
-                                mask_dirty = true;
+                                layers_dirty = true;
                             }
                         }
                         MaskTool::Rect | MaskTool::Oval => {}
                         MaskTool::AddAnchor => {
                             if mpath.close_on_first(hit_v) {
-                                mask_dirty = true;
+                                st.mask_box_selected = true;
+                                layers_dirty = true;
                             } else if let Some(pn) = ptr_norm {
                                 if hit_v.is_none() {
                                     let idx = mpath.add_anchor(pn);
                                     st.selected_mask_vertex = Some(idx);
-                                    mask_dirty = true;
+                                    layers_dirty = true;
                                 } else {
                                     st.selected_mask_vertex = hit_v;
                                 }
@@ -1817,21 +2407,37 @@ impl App {
                         }
                         MaskTool::Normal => {
                             if mpath.close_on_first(hit_v) {
-                                mask_dirty = true;
+                                st.mask_box_selected = true;
+                                layers_dirty = true;
                             } else if let Some(vi) = hit_v {
                                 if shift && mpath.vertices.len() > 3 {
                                     mpath.vertices.remove(vi);
                                     st.selected_mask_vertex = None;
-                                    mask_dirty = true;
+                                    layers_dirty = true;
                                 } else {
                                     st.selected_mask_vertex = Some(vi);
+                                    if mpath.closed {
+                                        st.mask_box_selected = true;
+                                    }
                                 }
-                            } else if !mpath.closed || !inside_mask {
+                            } else if hit_box.is_some() {
+                                // clique simples sobre alça/círculo mantém a caixa selecionada
+                            } else if let Some(mi) = hit_any_mask {
+                                sel_idx = mi;
+                                st.selected_mask = mi;
+                                st.selected_mask_vertex = None;
+                                st.mask_box_selected =
+                                    layers.get(mi).is_some_and(|l| l.path.closed);
+                                st.mask_rot_deg = 0.0;
+                            } else if !mpath.closed || mpath.vertices.is_empty() {
                                 if let Some(pn) = ptr_norm {
                                     let idx = mpath.add_anchor(pn);
                                     st.selected_mask_vertex = Some(idx);
-                                    mask_dirty = true;
+                                    layers_dirty = true;
                                 }
+                            } else {
+                                st.mask_box_selected = false;
+                                st.selected_mask_vertex = None;
                             }
                         }
                     }
@@ -1839,6 +2445,17 @@ impl App {
             }
 
             if resp.secondary_clicked() {
+                if let Some(mi) = hit_any_mask.filter(|&mi| mi != sel_idx) {
+                    sel_idx = mi;
+                    st.selected_mask = mi;
+                    mpath = layers
+                        .get(sel_idx)
+                        .map(|l| l.path.clone())
+                        .unwrap_or_else(neoveg_engine::mask::MaskPath::empty);
+                    st.selected_mask_vertex = None;
+                    st.mask_box_selected = mpath.closed;
+                    st.mask_rot_deg = 0.0;
+                }
                 st.mask_menu_vertex = hit_v;
                 st.mask_menu_pos = ptr_norm;
             }
@@ -1850,7 +2467,7 @@ impl App {
                     {
                         mpath.toggle_vertex_tangent(vi);
                         st.selected_mask_vertex = Some(vi);
-                        mask_dirty = true;
+                        layers_dirty = true;
                         ui.close_menu();
                     }
                     if ui
@@ -1862,7 +2479,7 @@ impl App {
                     {
                         mpath.vertices.remove(vi);
                         st.selected_mask_vertex = None;
-                        mask_dirty = true;
+                        layers_dirty = true;
                         ui.close_menu();
                     }
                     ui.separator();
@@ -1870,28 +2487,110 @@ impl App {
                     if ui.button(tr(lang, "Adicionar âncora aqui")).clicked() {
                         let idx = mpath.add_anchor(pn);
                         st.selected_mask_vertex = Some(idx);
-                        mask_dirty = true;
+                        layers_dirty = true;
                         ui.close_menu();
                     }
                     ui.separator();
                 }
+                let has_pts = mpath.vertices.len() >= 2;
+                if ui
+                    .add_enabled(has_pts, egui::Button::new(tr(lang, "Inverter máscara")))
+                    .clicked()
+                {
+                    if let Some(l) = layers.get_mut(sel_idx) {
+                        l.invert = !l.invert;
+                        layers_dirty = true;
+                    }
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        has_pts,
+                        egui::Button::new(tr(lang, "Inverter na horizontal")),
+                    )
+                    .clicked()
+                {
+                    mpath.flip_horizontal();
+                    layers_dirty = true;
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(has_pts, egui::Button::new(tr(lang, "Inverter na vertical")))
+                    .clicked()
+                {
+                    mpath.flip_vertical();
+                    layers_dirty = true;
+                    ui.close_menu();
+                }
+                let can_add = md.mask_count() < neoveg_engine::mask::MAX_MASKS_PER_EVENT;
+                if ui
+                    .add_enabled(
+                        has_pts && can_add,
+                        egui::Button::new(tr(lang, "Duplicar máscara")),
+                    )
+                    .clicked()
+                {
+                    if let Some(ni) = md.duplicate_mask(sel_idx, local, [0.03, 0.03]) {
+                        st.selected_mask = ni;
+                        st.selected_mask_vertex = None;
+                        st.mask_box_selected = true;
+                        st.mask_rot_deg = 0.0;
+                        md_dirty = true;
+                    }
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(can_add, egui::Button::new(tr(lang, "Nova máscara")))
+                    .clicked()
+                {
+                    let ni = md.add_mask(neoveg_engine::mask::MaskLayer::empty());
+                    st.selected_mask = ni;
+                    st.selected_mask_vertex = None;
+                    st.mask_box_selected = false;
+                    st.mask_rot_deg = 0.0;
+                    st.mask_tool = MaskTool::AddAnchor;
+                    md_dirty = true;
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        has_pts || md.mask_count() > 1,
+                        egui::Button::new(tr(lang, "Excluir máscara")),
+                    )
+                    .clicked()
+                {
+                    let next = md.remove_mask(sel_idx);
+                    st.selected_mask = next;
+                    st.selected_mask_vertex = None;
+                    st.mask_box_selected = false;
+                    st.mask_rot_deg = 0.0;
+                    md_dirty = true;
+                    ui.close_menu();
+                }
+                ui.separator();
                 if ui.button(tr(lang, "Retângulo")).clicked() {
                     mpath = neoveg_engine::mask::MaskPath::rect([0.2, 0.2], [0.8, 0.8]);
                     st.selected_mask_vertex = None;
-                    mask_dirty = true;
+                    st.mask_box_selected = true;
+                    st.mask_rot_deg = 0.0;
+                    layers_dirty = true;
                     ui.close_menu();
                 }
                 if ui.button(tr(lang, "Elipse")).clicked() {
                     mpath = neoveg_engine::mask::MaskPath::ellipse([0.5, 0.5], [0.35, 0.30]);
                     st.selected_mask_vertex = None;
-                    mask_dirty = true;
+                    st.mask_box_selected = true;
+                    st.mask_rot_deg = 0.0;
+                    layers_dirty = true;
                     ui.close_menu();
                 }
                 if ui.button(tr(lang, "Arredondado")).clicked() {
                     mpath =
                         neoveg_engine::mask::MaskPath::rounded_rect([0.2, 0.2], [0.8, 0.8], 0.08);
                     st.selected_mask_vertex = None;
-                    mask_dirty = true;
+                    st.mask_box_selected = true;
+                    st.mask_rot_deg = 0.0;
+                    layers_dirty = true;
                     ui.close_menu();
                 }
                 ui.separator();
@@ -1904,92 +2603,99 @@ impl App {
                 }
             });
 
-            // barrinha flutuante sob a máscara fechada, como no VEGAS Pro:
+            // barrinha flutuante sob a máscara fechada selecionada, como no VEGAS Pro:
             // positiva/negativa, tipo de suavização e quantidade
             if mpath.has_area() && st.drag_mask.is_none() {
-                let pts: Vec<Pos2> = mpath
-                    .flatten(8)
-                    .iter()
-                    .map(|q| ws.to_screen(rect, frame, vec2(q[0] * fw, q[1] * fh)))
-                    .collect();
-                let bar = mask_bar_rect(Rect::from_points(&pts), rect);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .inner_margin(3.0)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
-                            ui.horizontal(|ui| {
-                                for (neg, icon, tip) in [
-                                    (false, Icon::MaskPositive, "Máscara positiva"),
-                                    (true, Icon::MaskNegative, "Máscara negativa"),
-                                ] {
-                                    if icons::icon_button(
-                                        ui,
-                                        icon,
-                                        None,
-                                        md.invert == neg,
-                                        true,
-                                        &self.theme,
-                                    )
-                                    .on_hover_text(tr(lang, tip))
-                                    .clicked()
-                                        && md.invert != neg
-                                    {
-                                        md.invert = neg;
-                                        mask_dirty = true;
+                if let Some(active_layer) = layers.get_mut(sel_idx) {
+                    let pts: Vec<Pos2> = mpath
+                        .flatten(8)
+                        .iter()
+                        .map(|q| ws.to_screen(rect, frame, vec2(q[0] * fw, q[1] * fh)))
+                        .collect();
+                    let bar = mask_bar_rect(Rect::from_points(&pts), rect);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+                        egui::Frame::popup(ui.style())
+                            .inner_margin(3.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
+                                ui.horizontal(|ui| {
+                                    for (neg, icon, tip) in [
+                                        (false, Icon::MaskPositive, "Máscara positiva"),
+                                        (true, Icon::MaskNegative, "Máscara negativa"),
+                                    ] {
+                                        if icons::icon_button(
+                                            ui,
+                                            icon,
+                                            None,
+                                            active_layer.invert == neg,
+                                            true,
+                                            &self.theme,
+                                        )
+                                        .on_hover_text(tr(lang, tip))
+                                        .clicked()
+                                            && active_layer.invert != neg
+                                        {
+                                            active_layer.invert = neg;
+                                            layers_dirty = true;
+                                        }
                                     }
-                                }
-                                ui.add_space(8.0);
-                                for (ft, icon, tip) in [
-                                    (
-                                        MaskFeatherType::Inside,
-                                        Icon::FeatherInside,
-                                        "Suavizar dentro",
-                                    ),
-                                    (
-                                        MaskFeatherType::Both,
-                                        Icon::FeatherBoth,
-                                        "Suavizar nos dois lados",
-                                    ),
-                                    (
-                                        MaskFeatherType::Outside,
-                                        Icon::FeatherOutside,
-                                        "Suavizar fora",
-                                    ),
-                                ] {
-                                    if icons::icon_button(
-                                        ui,
-                                        icon,
-                                        None,
-                                        md.feather_type == ft,
-                                        true,
-                                        &self.theme,
-                                    )
-                                    .on_hover_text(tr(lang, tip))
-                                    .clicked()
-                                        && md.feather_type != ft
-                                    {
-                                        md.feather_type = ft;
-                                        mask_dirty = true;
+                                    ui.add_space(8.0);
+                                    for (ft, icon, tip) in [
+                                        (
+                                            MaskFeatherType::Inside,
+                                            Icon::FeatherInside,
+                                            "Suavizar dentro",
+                                        ),
+                                        (
+                                            MaskFeatherType::Both,
+                                            Icon::FeatherBoth,
+                                            "Suavizar nos dois lados",
+                                        ),
+                                        (
+                                            MaskFeatherType::Outside,
+                                            Icon::FeatherOutside,
+                                            "Suavizar fora",
+                                        ),
+                                    ] {
+                                        if icons::icon_button(
+                                            ui,
+                                            icon,
+                                            None,
+                                            md.feather_type == ft,
+                                            true,
+                                            &self.theme,
+                                        )
+                                        .on_hover_text(tr(lang, tip))
+                                        .clicked()
+                                            && md.feather_type != ft
+                                        {
+                                            md.feather_type = ft;
+                                            md_dirty = true;
+                                        }
                                     }
+                                });
+                                ui.spacing_mut().slider_width = MASK_BAR_SIZE.x - 12.0;
+                                let mut fv = active_layer.feather;
+                                if ui
+                                    .add(egui::Slider::new(&mut fv, 0.0..=100.0).show_value(false))
+                                    .on_hover_text(tr(lang, "Suavização da máscara"))
+                                    .changed()
+                                {
+                                    active_layer.feather = fv;
+                                    layers_dirty = true;
                                 }
                             });
-                            ui.spacing_mut().slider_width = MASK_BAR_SIZE.x - 12.0;
-                            let mut fv = feather;
-                            if ui
-                                .add(egui::Slider::new(&mut fv, 0.0..=100.0).show_value(false))
-                                .on_hover_text(tr(lang, "Suavização da máscara"))
-                                .changed()
-                            {
-                                feather = fv;
-                                mask_dirty = true;
-                            }
-                        });
-                });
+                    });
+                }
             }
 
-            if mask_dirty {
-                md.set_at(local, tol, mpath, feather, opacity, expansion);
+            if layers_dirty {
+                if let Some(layer) = layers.get_mut(sel_idx) {
+                    layer.path = mpath;
+                }
+                md.set_layers_at(local, tol, layers);
+                actions.push(PcAction::UpdateMask(md));
+            } else if md_dirty {
                 actions.push(PcAction::UpdateMask(md));
             }
             return None;
@@ -2044,13 +2750,25 @@ impl App {
                     let ng = match d.hit {
                         Hit::Inside => d.start.moved(p - d.start_ptr, st.move_mode, snap),
                         Hit::Handle(i) => {
+                            let (ctrl, alt) = ui.input(|inp| {
+                                (
+                                    inp.modifiers.ctrl || inp.modifiers.command,
+                                    inp.modifiers.alt,
+                                )
+                            });
+                            let (eff_lock, eff_center) = pan_crop_geom::effective_resize_flags(
+                                st.lock_aspect,
+                                st.about_center,
+                                ctrl,
+                                alt,
+                            );
                             let p = match snap {
                                 Some(gs) if gs >= 1.0 => {
                                     vec2((p.x / gs).round() * gs, (p.y / gs).round() * gs)
                                 }
                                 _ => p,
                             };
-                            d.start.resize(i, p, st.lock_aspect, st.about_center)
+                            d.start.resize(i, p, eff_lock, eff_center)
                         }
                         Hit::Rotate => d.start.rotate(d.start_ptr, p),
                     };
@@ -2272,7 +2990,12 @@ impl App {
                     let md = e.pan_crop_mask.get_or_insert_with(|| {
                         Box::new(neoveg_engine::mask::BezierMaskData::empty())
                     });
-                    let (path, feather, opacity, expansion) = md.evaluate_at(local);
+                    let mut layers = md.evaluate_layers_at(local);
+                    let first = if layers.is_empty() {
+                        neoveg_engine::mask::MaskLayer::empty()
+                    } else {
+                        layers.remove(0)
+                    };
                     let (curve, smoothness) = md
                         .active_key_index(local, tol)
                         .and_then(|i| md.keyframes.get(i))
@@ -2281,12 +3004,13 @@ impl App {
                     md.keyframes.retain(|k| k.time.abs_diff(local) > tol);
                     md.keyframes.push(neoveg_engine::mask::MaskKeyframe {
                         time: local,
-                        path,
-                        feather,
-                        opacity,
-                        expansion,
+                        path: first.path,
+                        feather: first.feather,
+                        opacity: first.opacity,
+                        expansion: first.expansion,
                         curve,
                         smoothness,
+                        extra_masks: layers,
                     });
                     md.keyframes.sort_by_key(|k| k.time);
                     e.pan_crop_mask_enabled = true;
@@ -2692,5 +3416,56 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn duplo_clique_na_mascara_abre_propriedades_e_seleciona_caixa() {
+        let mut st = PanCropUi {
+            show_props: false,
+            mask_box_selected: false,
+            mask_mode: false,
+            selected_mask: 0,
+            scroll_to_mask_props: false,
+            ..PanCropUi::default()
+        };
+        open_mask_properties(&mut st, 2);
+        assert!(st.show_props);
+        assert!(st.mask_box_selected);
+        assert!(st.mask_mode);
+        assert!(st.scroll_to_mask_props);
+        assert_eq!(st.selected_mask, 2);
+    }
+
+    #[test]
+    fn varias_mascaras_e_aplicar_a_fx_persistem_nos_quadros_chave() {
+        let (mut app, eid) = app_with_event();
+        let len = app.project.event(eid).unwrap().length;
+        let mid = len.div_i64(2);
+        let mut md = neoveg_engine::mask::BezierMaskData {
+            default_path: neoveg_engine::mask::MaskPath::rect([0.1, 0.1], [0.4, 0.4]),
+            apply_to_fx: true,
+            ..neoveg_engine::mask::BezierMaskData::default()
+        };
+        md.duplicate_mask(0, Ticks::ZERO, [0.4, 0.4]);
+        assert!(apply(
+            &mut app,
+            eid,
+            Ticks::ZERO,
+            &[PcAction::UpdateMask(md)]
+        ));
+        assert!(apply(&mut app, eid, Ticks::ZERO, &[PcAction::AddMaskKey]));
+        assert!(apply(&mut app, eid, mid, &[PcAction::AddMaskKey]));
+        let saved = app
+            .project
+            .event(eid)
+            .unwrap()
+            .pan_crop_mask
+            .as_deref()
+            .unwrap();
+        assert!(saved.apply_to_fx);
+        assert_eq!(saved.mask_count(), 2);
+        assert_eq!(saved.keyframes.len(), 2);
+        assert_eq!(saved.keyframes[0].extra_masks.len(), 1);
+        assert_eq!(saved.keyframes[1].extra_masks.len(), 1);
     }
 }

@@ -3248,5 +3248,17 @@
   "Tipo de suavização:": "Type d'adoucissement :",
   "Dentro": "Intérieur",
   "Nos dois lados": "Des deux côtés",
-  "Fora": "Extérieur"
+  "Fora": "Extérieur",
+  "Aplicar a FX:": "Appliquer aux effets :",
+  "Dimensionar em torno do centro (segure Alt ao arrastar para alternar)": "Redimensionner autour du centre (maintenez Alt en glissant pour inverser)",
+  "Duplicar a máscara selecionada": "Dupliquer le masque sélectionné",
+  "Duplicar máscara": "Dupliquer le masque",
+  "Excluir máscara": "Supprimer le masque",
+  "Máscara {n}": "Masque {n}",
+  "Máscara:": "Masque :",
+  "Nova máscara": "Nouveau masque",
+  "Posição X:": "Position X :",
+  "Posição Y:": "Position Y :",
+  "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Limite les effets d'événement à la zone masquée au lieu de découper la vidéo",
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Verrouiller les proportions (maintenez Ctrl en glissant pour inverser)"
 }

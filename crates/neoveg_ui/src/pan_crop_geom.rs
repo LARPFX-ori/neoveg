@@ -7,7 +7,10 @@
 //! y para baixo). Sem estado de interface: só contas, para testar sem janela.
 
 use eframe::egui::{vec2, Vec2};
-use neoveg_engine::model::PanCropKey;
+use neoveg_common::curve::{Curve, Keyframes};
+use neoveg_common::time::Ticks;
+use neoveg_engine::mask::{BezierMaskData, MaskPath};
+use neoveg_engine::model::{eval_pan_crop_smooth, PanCropKey};
 
 /// Menor meia-largura/meia-altura aceita, em pixels do quadro.
 const MIN_HALF: f32 = 1.0;
@@ -305,6 +308,244 @@ pub(crate) fn match_source_aspect(k: &PanCropKey, frame: Vec2, src: Vec2) -> Pan
     }
 }
 
+/// Modificadores temporários do Pan/Crop ao redimensionar:
+/// `Ctrl` alterna *Travar proporção* e `Alt` alterna *Dimensionar em torno do centro*
+/// (manual do VEGAS Pro: com os botões ligados, segurar Ctrl ou Alt desliga-os durante o arraste).
+pub(crate) fn effective_resize_flags(
+    lock_aspect: bool,
+    about_center: bool,
+    ctrl: bool,
+    alt: bool,
+) -> (bool, bool) {
+    (lock_aspect ^ ctrl, about_center ^ alt)
+}
+
+/// Calcula a caixa envolvente (8 alças + círculo de rotação) de uma máscara em pixels do quadro.
+pub(crate) fn mask_box_geom(path: &MaskPath, frame: Vec2) -> Option<BoxGeom> {
+    if path.vertices.len() < 2
+        || !frame.x.is_finite()
+        || !frame.y.is_finite()
+        || frame.x <= 0.0
+        || frame.y <= 0.0
+    {
+        return None;
+    }
+    let (lo, hi) = path.bounds()?;
+    let min_px = vec2(lo[0] * frame.x, lo[1] * frame.y);
+    let max_px = vec2(hi[0] * frame.x, hi[1] * frame.y);
+    let center = (min_px + max_px) * 0.5;
+    let half = vec2(
+        ((max_px.x - min_px.x) * 0.5).max(MIN_HALF),
+        ((max_px.y - min_px.y) * 0.5).max(MIN_HALF),
+    );
+    if !center.x.is_finite() || !center.y.is_finite() {
+        return None;
+    }
+    Some(BoxGeom {
+        center,
+        half,
+        rot_deg: 0.0,
+    })
+}
+
+/// Testa acerto nas 8 alças de escala ou na faixa do círculo de rotação da máscara selecionada.
+/// Devolve `None` fora das alças e do círculo para não interferir com vértices ou desenho.
+pub(crate) fn hit_mask_box(g: &BoxGeom, p: Vec2, tol: f32) -> Option<Hit> {
+    if !p.x.is_finite() || !p.y.is_finite() || !tol.is_finite() || tol < 0.0 {
+        return None;
+    }
+    let closest_in = |indices: &[usize]| -> Option<usize> {
+        indices
+            .iter()
+            .copied()
+            .filter_map(|i| {
+                let d = (g.handle(i) - p).length();
+                (d <= tol).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    };
+    if let Some(i) = closest_in(&[0, 2, 4, 6]) {
+        return Some(Hit::Handle(i));
+    }
+    if let Some(i) = closest_in(&[1, 3, 5, 7]) {
+        return Some(Hit::Handle(i));
+    }
+    let r = g.rotate_radius();
+    let dist = (p - g.center).length();
+    if r > 1.0 && (dist - r).abs() <= tol {
+        return Some(Hit::Rotate);
+    }
+    None
+}
+
+/// Aplica o redimensionamento de `start_box` para `new_box` sobre os vértices e tangentes
+/// de `start_path`, preservando o pivô (centro ou lado oposto ancorado).
+pub(crate) fn apply_box_resize_to_mask(
+    start_path: &MaskPath,
+    start_box: BoxGeom,
+    new_box: BoxGeom,
+    frame: Vec2,
+) -> MaskPath {
+    let mut out = start_path.clone();
+    if !frame.x.is_finite() || !frame.y.is_finite() || frame.x <= 0.0 || frame.y <= 0.0 {
+        return out;
+    }
+    let sx = (new_box.half.x / start_box.half.x.max(MIN_HALF)).clamp(0.01, 100.0);
+    let sy = (new_box.half.y / start_box.half.y.max(MIN_HALF)).clamp(0.01, 100.0);
+    let pivot = [start_box.center.x / frame.x, start_box.center.y / frame.y];
+    out.scale_about(pivot, sx, sy);
+    let dx = (new_box.center.x - start_box.center.x) / frame.x;
+    let dy = (new_box.center.y - start_box.center.y) / frame.y;
+    out.translate(dx, dy);
+    out
+}
+
+/// Ponto amostrado do caminho do movimento entre quadros-chave (em pixels do quadro).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MotionPathPoint {
+    pub pos: Vec2,
+    pub is_keyframe: bool,
+    pub key_index: Option<usize>,
+    /// `true` quando o segmento que chega neste ponto veio de curva `Hold`.
+    pub is_hold: bool,
+}
+
+/// Amostra a trajetória do centro do retângulo de Pan/Crop entre os quadros-chave de posição.
+pub(crate) fn sample_pan_crop_motion_path(
+    kf: &Keyframes<PanCropKey>,
+    frame: Vec2,
+    samples_per_seg: usize,
+) -> Vec<MotionPathPoint> {
+    if kf.keys.len() < 2
+        || !frame.x.is_finite()
+        || !frame.y.is_finite()
+        || frame.x <= 0.0
+        || frame.y <= 0.0
+    {
+        return Vec::new();
+    }
+    let steps = samples_per_seg.clamp(2, 64);
+    let seg_count = kf.keys.len() - 1;
+    let mut pts = Vec::with_capacity(seg_count * steps + 1);
+    let to_px = |k: &PanCropKey| -> Vec2 {
+        vec2(
+            finite_or(k.cx, 0.5) * frame.x,
+            finite_or(k.cy, 0.5) * frame.y,
+        )
+    };
+
+    pts.push(MotionPathPoint {
+        pos: to_px(&kf.keys[0].value),
+        is_keyframe: true,
+        key_index: Some(0),
+        is_hold: false,
+    });
+
+    for i in 0..seg_count {
+        let a = &kf.keys[i];
+        let b = &kf.keys[i + 1];
+        let span = b.t.0.saturating_sub(a.t.0);
+        if a.curve == Curve::Hold || span <= 0 {
+            pts.push(MotionPathPoint {
+                pos: to_px(&b.value),
+                is_keyframe: true,
+                key_index: Some(i + 1),
+                is_hold: a.curve == Curve::Hold,
+            });
+            continue;
+        }
+        for s in 1..steps {
+            let dt = ((i128::from(span) * s as i128) / steps as i128) as i64;
+            let t = Ticks::from_raw(a.t.0.saturating_add(dt));
+            let k = eval_pan_crop_smooth(kf, t);
+            pts.push(MotionPathPoint {
+                pos: to_px(&k),
+                is_keyframe: false,
+                key_index: None,
+                is_hold: false,
+            });
+        }
+        pts.push(MotionPathPoint {
+            pos: to_px(&b.value),
+            is_keyframe: true,
+            key_index: Some(i + 1),
+            is_hold: false,
+        });
+    }
+    pts
+}
+
+/// Amostra a trajetória do centro da máscara `mask_idx` entre os quadros-chave da máscara.
+pub(crate) fn sample_mask_motion_path(
+    md: &BezierMaskData,
+    mask_idx: usize,
+    frame: Vec2,
+    samples_per_seg: usize,
+) -> Vec<MotionPathPoint> {
+    if md.keyframes.len() < 2
+        || !frame.x.is_finite()
+        || !frame.y.is_finite()
+        || frame.x <= 0.0
+        || frame.y <= 0.0
+    {
+        return Vec::new();
+    }
+    let steps = samples_per_seg.clamp(2, 64);
+    let seg_count = md.keyframes.len() - 1;
+    let center_at = |t: Ticks| -> Option<Vec2> {
+        let layers = md.evaluate_layers_at(t);
+        let c = layers.get(mask_idx)?.path.center()?;
+        Some(vec2(c[0] * frame.x, c[1] * frame.y))
+    };
+    let mut pts = Vec::with_capacity(seg_count * steps + 1);
+    if let Some(p0) = center_at(md.keyframes[0].time) {
+        pts.push(MotionPathPoint {
+            pos: p0,
+            is_keyframe: true,
+            key_index: Some(0),
+            is_hold: false,
+        });
+    }
+    for i in 0..seg_count {
+        let a = &md.keyframes[i];
+        let b = &md.keyframes[i + 1];
+        let span = b.time.0.saturating_sub(a.time.0);
+        if a.curve == Curve::Hold || span <= 0 {
+            if let Some(pb) = center_at(b.time) {
+                pts.push(MotionPathPoint {
+                    pos: pb,
+                    is_keyframe: true,
+                    key_index: Some(i + 1),
+                    is_hold: a.curve == Curve::Hold,
+                });
+            }
+            continue;
+        }
+        for s in 1..steps {
+            let dt = ((i128::from(span) * s as i128) / steps as i128) as i64;
+            let t = Ticks::from_raw(a.time.0.saturating_add(dt));
+            if let Some(pm) = center_at(t) {
+                pts.push(MotionPathPoint {
+                    pos: pm,
+                    is_keyframe: false,
+                    key_index: None,
+                    is_hold: false,
+                });
+            }
+        }
+        if let Some(pb) = center_at(b.time) {
+            pts.push(MotionPathPoint {
+                pos: pb,
+                is_keyframe: true,
+                key_index: Some(i + 1),
+                is_hold: false,
+            });
+        }
+    }
+    pts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +674,114 @@ mod tests {
                 assert!(r.rot_deg.is_finite() && (-180.0..=180.0).contains(&r.rot_deg));
             }
         }
+    }
+
+    #[test]
+    fn ctrl_e_alt_alternam_proporcao_e_centro_temporariamente() {
+        // Com ambos ligados (padrão), Ctrl desliga proporção e Alt desliga centro
+        assert_eq!(
+            effective_resize_flags(true, true, false, false),
+            (true, true)
+        );
+        assert_eq!(
+            effective_resize_flags(true, true, true, false),
+            (false, true)
+        );
+        assert_eq!(
+            effective_resize_flags(true, true, false, true),
+            (true, false)
+        );
+        assert_eq!(
+            effective_resize_flags(true, true, true, true),
+            (false, false)
+        );
+        // Com ambos desligados, Ctrl/Alt ligam temporariamente
+        assert_eq!(
+            effective_resize_flags(false, false, true, true),
+            (true, true)
+        );
+
+        // Efeito real no redimensionamento com Ctrl e Alt pressionados:
+        let g = BoxGeom::from_key(&PanCropKey::default(), F);
+        let (lock, center) = effective_resize_flags(true, true, true, true);
+        let r = g.resize(4, vec2(960.0, 810.0), lock, center);
+        // Canto oposto (0,0) ancorado e proporção livre
+        assert!(close(r.handle(0), Vec2::ZERO));
+        assert!(close(r.handle(4), vec2(960.0, 810.0)));
+    }
+
+    #[test]
+    fn caixa_da_mascara_alcas_rotacao_e_escala() {
+        let p = MaskPath::rect([0.25, 0.25], [0.75, 0.75]);
+        let g = mask_box_geom(&p, F).expect("caixa da máscara");
+        assert!(close(g.center, vec2(960.0, 540.0)));
+        assert!(close(g.half, vec2(480.0, 270.0)));
+        // Alça de canto, lateral, círculo de rotação e interior (= None)
+        assert_eq!(hit_mask_box(&g, g.handle(0), 10.0), Some(Hit::Handle(0)));
+        assert_eq!(hit_mask_box(&g, g.handle(3), 10.0), Some(Hit::Handle(3)));
+        let ring_pt = g.center + vec2(g.rotate_radius(), 0.0);
+        assert_eq!(hit_mask_box(&g, ring_pt, 10.0), Some(Hit::Rotate));
+        assert_eq!(hit_mask_box(&g, g.center, 10.0), None);
+
+        // Escala via caixa ancora o lado oposto quando about_center = false
+        let resized_box = g.resize(4, g.center, false, false);
+        let scaled_path = apply_box_resize_to_mask(&p, g, resized_box, F);
+        let (lo, hi) = scaled_path.bounds().expect("bounds");
+        assert!((lo[0] - 0.25).abs() < 1e-3 && (lo[1] - 0.25).abs() < 1e-3);
+        assert!((hi[0] - 0.50).abs() < 1e-3 && (hi[1] - 0.50).abs() < 1e-3);
+    }
+
+    #[test]
+    fn caminho_do_movimento_amostra_curvas_e_hold() {
+        use neoveg_common::curve::Keyframe;
+
+        let mut kf = Keyframes::<PanCropKey>::default();
+        // Apenas 1 quadro-chave -> sem caminho
+        assert!(sample_pan_crop_motion_path(&kf, F, 16).is_empty());
+
+        kf.keys = vec![
+            Keyframe {
+                t: Ticks::ZERO,
+                value: PanCropKey {
+                    cx: 0.2,
+                    cy: 0.5,
+                    ..PanCropKey::default()
+                },
+                curve: Curve::Fast,
+                ease: None,
+            },
+            Keyframe {
+                t: Ticks::from_secs_i64(2),
+                value: PanCropKey {
+                    cx: 0.8,
+                    cy: 0.5,
+                    ..PanCropKey::default()
+                },
+                curve: Curve::Hold,
+                ease: None,
+            },
+            Keyframe {
+                t: Ticks::from_secs_i64(4),
+                value: PanCropKey {
+                    cx: 0.8,
+                    cy: 0.9,
+                    ..PanCropKey::default()
+                },
+                curve: Curve::Linear,
+                ease: None,
+            },
+        ];
+        let pts = sample_pan_crop_motion_path(&kf, F, 8);
+        // 1 (k0) + 7 intermediários (seg0 Fast) + 1 (k1) + 1 (k2 Hold sem intermediários) = 10
+        assert_eq!(pts.len(), 10);
+        assert!(pts[0].is_keyframe && pts[0].key_index == Some(0));
+        assert!(close(pts[0].pos, vec2(0.2 * F.x, 0.5 * F.y)));
+        // No meio temporal (índice 4), Curve::Fast avançou mais que a metade (0.5 * F.x)
+        assert!(pts[4].pos.x > 0.55 * F.x);
+        assert!(pts[8].is_keyframe && pts[8].key_index == Some(1));
+        assert!(pts[9].is_keyframe && pts[9].is_hold);
+        assert!(close(pts[9].pos, vec2(0.8 * F.x, 0.9 * F.y)));
+        // Quadro hostil não entra em pânico
+        assert!(sample_pan_crop_motion_path(&kf, vec2(f32::NAN, 1080.0), 8).is_empty());
     }
 }
