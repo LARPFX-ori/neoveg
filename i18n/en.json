@@ -1875,7 +1875,6 @@
   "Nenhum plug-in externo encontrado nas pastas padrão.": "No external plug-ins found in standard folders.",
   "Nenhum plug-in na cadeia": "No plug-ins in chain",
   "Nenhum plug-in nesta pasta.": "No plug-ins in this folder.",
-  "Nenhum projeto recente registrado ainda.": "No recent projects yet.",
   "Nenhum trecho acima do limiar foi detectado na trilha gatilho.": "No signal above threshold was detected on the trigger track.",
   "Nenhuma": "None",
   "Nenhuma (crossfade)": "None (crossfade)",
@@ -2933,7 +2932,7 @@
   "Usar taxa do arquivo": "Use file frame rate",
   "Use Ctrl+I ou a aba Mídia do Projeto para adicionar vídeo, áudio ou imagens à timeline.": "Use Ctrl+I or the Project Media tab to add video, audio, or images to the timeline.",
   "Uso": "Use Count",
-  "Uso:\n  neoveg [--lang <código>] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "Usage:\n  neoveg [--lang <code>] [--open] [project.neoveg | media]   launch graphical editor\n  neoveg [--lang <code>] --render project.neoveg out.ext     render headless\n  neoveg [--lang <code>] --encode input out [preset]         transcode via Neoveg Encoder\n  neoveg [--lang <code>] --run-script script.<cs|dll>        run C#/.NET script (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <code>] --command <id> [project [out]]      run Command Table action headless\n  neoveg [--lang <code>] --list-commands                     list available commands and shortcuts\n  neoveg [--lang <code>] --probe-integrations                list ArtCraft/Blender apps and RPC ports as JSON",
+  "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "Usage:\n  neoveg [--lang <code>] [--nologo] [--open] [project.neoveg | media]   launch graphical editor\n  neoveg [--lang <code>] --render project.neoveg out.ext     render headless\n  neoveg [--lang <code>] --encode input out [preset]         transcode via Neoveg Encoder\n  neoveg [--lang <code>] --run-script script.<cs|dll>        run C#/.NET script (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <code>] --command <id> [project [out]]      run Command Table action headless\n  neoveg [--lang <code>] --list-commands                     list available commands and shortcuts\n  neoveg [--lang <code>] --probe-integrations                list ArtCraft/Blender apps and RPC ports as JSON",
   "Utilitários": "Utilities",
   "Utilitários de Cor": "Color Utilities",
   "VEGAS Ardósia Azul": "VEGAS Slate Blue",
@@ -3260,5 +3259,8 @@
   "Posição X:": "Position X:",
   "Posição Y:": "Position Y:",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Restricts event effects to the masked area instead of cropping video alpha",
-  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Lock aspect ratio (hold Ctrl while dragging to toggle)"
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Lock aspect ratio (hold Ctrl while dragging to toggle)",
+  "Abrir automaticamente o último projeto ao iniciar": "Automatically open last project on startup",
+  "Reabre o projeto que estava aberto quando o programa foi fechado": "Reopens the project that was open when the program was closed",
+  "Nenhum projeto recente ainda. Escolha o layout da janela:": "No recent projects yet. Choose the window layout:"
 }

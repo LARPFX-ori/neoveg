@@ -1875,7 +1875,6 @@
   "Nenhum plug-in externo encontrado nas pastas padrão.": "No se encontraron complementos externos en rutas estándar.",
   "Nenhum plug-in na cadeia": "Ningún complemento en la cadena",
   "Nenhum plug-in nesta pasta.": "No hay plug-ins en esta carpeta.",
-  "Nenhum projeto recente registrado ainda.": "Aún no hay proyectos recientes registrados.",
   "Nenhum trecho acima do limiar foi detectado na trilha gatilho.": "No se detectó señal por encima del umbral en la pista de disparo.",
   "Nenhuma": "Ninguna",
   "Nenhuma (crossfade)": "Ninguna (fundido cruzado)",
@@ -2933,7 +2932,7 @@
   "Usar taxa do arquivo": "Usar tasa del archivo",
   "Use Ctrl+I ou a aba Mídia do Projeto para adicionar vídeo, áudio ou imagens à timeline.": "Use Ctrl+I o la pestaña Medios del proyecto para añadir vídeo, audio o imágenes.",
   "Uso": "Uso",
-  "Uso:\n  neoveg [--lang <código>] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "Uso:\n  neoveg [--lang <código>] [--open] [proyecto.neoveg | medio] abre la interfaz gráfica\n  neoveg [--lang <código>] --render proyecto.neoveg salida.ext renderiza sin interfaz\n  neoveg [--lang <código>] --encode entrada salida [predefinicion] transcodifica con Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       ejecuta script C#/.NET (ScriptPortal.Vegas) vía netcorehost\n  neoveg [--lang <código>] --command <id> [proyecto [salida]] ejecuta comando de la Tabla Única sin interfaz\n  neoveg [--lang <código>] --list-commands                    lista los comandos y atajos disponibles\n  neoveg [--lang <código>] --probe-integrations              lista aplicaciones ArtCraft/Blender y puertos RPC en JSON",
+  "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [proyecto.neoveg | medio] abre la interfaz gráfica\n  neoveg [--lang <código>] --render proyecto.neoveg salida.ext renderiza sin interfaz\n  neoveg [--lang <código>] --encode entrada salida [predefinicion] transcodifica con Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       ejecuta script C#/.NET (ScriptPortal.Vegas) vía netcorehost\n  neoveg [--lang <código>] --command <id> [proyecto [salida]] ejecuta comando de la Tabla Única sin interfaz\n  neoveg [--lang <código>] --list-commands                    lista los comandos y atajos disponibles\n  neoveg [--lang <código>] --probe-integrations              lista aplicaciones ArtCraft/Blender y puertos RPC en JSON",
   "Utilitários": "Utilidades",
   "Utilitários de Cor": "Utilidades de color",
   "VEGAS Ardósia Azul": "VEGAS Pizarra Azul",
@@ -3260,5 +3259,8 @@
   "Posição X:": "Posición X:",
   "Posição Y:": "Posición Y:",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Restringe los efectos del evento al área enmascarada en lugar de recortar el vídeo",
-  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Bloquear relación de aspecto (mantén Ctrl al arrastrar para alternar)"
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Bloquear relación de aspecto (mantén Ctrl al arrastrar para alternar)",
+  "Abrir automaticamente o último projeto ao iniciar": "Abrir automáticamente el último proyecto al iniciar",
+  "Reabre o projeto que estava aberto quando o programa foi fechado": "Vuelve a abrir el proyecto que estaba abierto al cerrar el programa",
+  "Nenhum projeto recente ainda. Escolha o layout da janela:": "Aún no hay proyectos recientes. Elija el diseño de la ventana:"
 }

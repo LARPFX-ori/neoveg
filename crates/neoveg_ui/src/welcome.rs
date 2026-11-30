@@ -14,7 +14,7 @@ use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Shape,
     Stroke, StrokeKind, Vec2,
 };
-use neoveg_common::{tr, tr_args, Language};
+use neoveg_common::{tr, tr_args, Language, WorkflowMode};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -326,6 +326,7 @@ enum WelcomeAction {
     RemoveRecent(String),
     ClearRecents,
     RecoverSession,
+    SetWorkflow(WorkflowMode),
     OpenLayoutProps,
     OpenPrefs,
     OpenShortcuts,
@@ -862,6 +863,7 @@ impl App {
 
         let workers = self.prefs.effective_worker_threads();
         let recents = self.prefs.recent_projects.clone();
+        let workflow = self.prefs.workflow_mode;
         let has_recovery = crate::recovery::has_pending_recovery();
         let mut show_on_startup = self.prefs.show_welcome;
         let show_before = show_on_startup;
@@ -1036,6 +1038,7 @@ impl App {
                             WelcomeSection::OpenProject => draw_open_project_pane(
                                 &mut right_ui,
                                 &recents,
+                                workflow,
                                 has_recovery,
                                 &theme,
                                 lang,
@@ -1154,6 +1157,17 @@ impl App {
                     self.set_status(tr_args(
                         lang,
                         "Aviso ao limpar recentes: {err}",
+                        &[("err", &err_s)],
+                    ));
+                }
+            }
+            WelcomeAction::SetWorkflow(m) => {
+                self.prefs.workflow_mode = m;
+                if let Err(e) = self.prefs.save() {
+                    let err_s = e.to_string();
+                    self.set_status(tr_args(
+                        lang,
+                        "Aviso ao salvar preferências: {err}",
                         &[("err", &err_s)],
                     ));
                 }
@@ -1363,6 +1377,7 @@ fn draw_new_project_pane(
 fn draw_open_project_pane(
     ui: &mut egui::Ui,
     recents: &[String],
+    workflow: WorkflowMode,
     has_recovery: bool,
     theme: &ThemeColors,
     lang: Language,
@@ -1426,12 +1441,38 @@ fn draw_open_project_pane(
             );
             ui.add_space(4.0);
             if recents.is_empty() {
-                ui.group(|ui| {
-                    ui.label(
-                        RichText::new(tr(lang, "Nenhum projeto recente registrado ainda."))
-                            .color(theme.text_muted),
-                    );
-                });
+                // como no VEGAS Pro: sem projetos recentes, a tela oferece a
+                // escolha entre os dois layouts de janela
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Nenhum projeto recente ainda. Escolha o layout da janela:",
+                    ))
+                    .color(theme.text_muted),
+                );
+                ui.add_space(4.0);
+                for m in WorkflowMode::ALL {
+                    let resp = ui.group(|ui| {
+                        ui.set_width(ui.available_width());
+                        let radio = ui
+                            .radio(workflow == m, RichText::new(m.label_in(lang)).strong())
+                            .clicked();
+                        ui.label(
+                            RichText::new(m.description_in(lang))
+                                .small()
+                                .color(theme.text_muted),
+                        );
+                        radio
+                    });
+                    let card = resp
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked();
+                    if (resp.inner || card) && workflow != m {
+                        act = WelcomeAction::SetWorkflow(m);
+                    }
+                }
             } else {
                 egui::ScrollArea::vertical()
                     .id_salt("welcome_recents_scroll")

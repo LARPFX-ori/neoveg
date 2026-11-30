@@ -956,6 +956,13 @@ pub struct Preferences {
     /// Exibe a tela de boas-vindas com ações rápidas e projetos recentes ao iniciar.
     #[serde(default = "default_show_welcome")]
     pub show_welcome: bool,
+    /// Reabre na inicialização o projeto que estava aberto quando o programa
+    /// foi fechado (VEGAS Pro: *Automatically open last project on startup*).
+    #[serde(default)]
+    pub reopen_last_project: bool,
+    /// Projeto que estava aberto na última vez que o programa foi fechado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_session_project: Option<String>,
     /// Duplo clique num arquivo de mídia (Explorer ou Mídia do Projeto) abre
     /// o arquivo no Trimmer em vez de criar eventos nas trilhas (VEGAS Pro:
     /// *Double-click on media file loads into Trimmer instead of tracks*).
@@ -1657,6 +1664,8 @@ impl Default for Preferences {
             display: DisplayPrefs::default(),
             ui_scale_pct: default_ui_scale_pct(),
             show_welcome: default_show_welcome(),
+            reopen_last_project: false,
+            last_session_project: None,
             double_click_loads_trimmer: false,
             recent_projects: Vec::new(),
             render_favorites: Vec::new(),
@@ -1709,6 +1718,17 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    /// Projeto a reabrir na inicialização com *Abrir automaticamente o último
+    /// projeto*: só sem recuperação pendente e se o projeto que estava aberto
+    /// ao sair ainda existe.
+    pub fn startup_reopen_project(&self, recovery_pending: bool) -> Option<PathBuf> {
+        if !self.reopen_last_project || recovery_pending {
+            return None;
+        }
+        let p = PathBuf::from(self.last_session_project.as_deref()?);
+        p.is_file().then_some(p)
+    }
+
     pub fn file_path() -> PathBuf {
         util::base_dir().join("preferencias.json")
     }
@@ -1909,6 +1929,34 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reabrir_o_ultimo_projeto_so_quando_pedido_e_se_ele_existe() {
+        let dir = std::env::temp_dir().join(format!("neoveg_reabrir_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("pasta");
+        let proj = dir.join("ultimo.neoveg");
+        std::fs::write(&proj, b"x").expect("grava");
+        let mut p = Preferences {
+            last_session_project: Some(proj.to_string_lossy().into_owned()),
+            ..Preferences::default()
+        };
+        // desligado por padrão, como no VEGAS Pro
+        assert!(!p.reopen_last_project);
+        assert_eq!(p.startup_reopen_project(false), None);
+        p.reopen_last_project = true;
+        assert_eq!(p.startup_reopen_project(false), Some(proj.clone()));
+        // recuperação pendente tem prioridade
+        assert_eq!(p.startup_reopen_project(true), None);
+        // projeto apagado ou nenhum projeto aberto ao sair: nada a reabrir
+        std::fs::remove_file(&proj).expect("apaga");
+        assert_eq!(p.startup_reopen_project(false), None);
+        p.last_session_project = None;
+        assert_eq!(p.startup_reopen_project(false), None);
+        // preferências antigas, sem os campos, abrem com a opção desligada
+        let antigo: Preferences = serde_json::from_str("{}").expect("json");
+        assert!(!antigo.reopen_last_project && antigo.last_session_project.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn preferencias_hostis_sao_saneadas() {

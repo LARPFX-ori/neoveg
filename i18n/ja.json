@@ -1875,7 +1875,6 @@
   "Nenhum plug-in externo encontrado nas pastas padrão.": "標準フォルダーに外部プラグインが見つかりませんでした。",
   "Nenhum plug-in na cadeia": "チェーンにプラグインがありません",
   "Nenhum plug-in nesta pasta.": "このフォルダーにプラグインはありません。",
-  "Nenhum projeto recente registrado ainda.": "最近使ったプロジェクトはまだありません。",
   "Nenhum trecho acima do limiar foi detectado na trilha gatilho.": "トリガートラックでしきい値を超える信号が検出されませんでした。",
   "Nenhuma": "なし",
   "Nenhuma (crossfade)": "なし (クロスフェード)",
@@ -2933,7 +2932,7 @@
   "Usar taxa do arquivo": "ファイルのフレームレートを使用",
   "Use Ctrl+I ou a aba Mídia do Projeto para adicionar vídeo, áudio ou imagens à timeline.": "Ctrl+I または「プロジェクト メディア」タブから動画・音声・画像をタイムラインに追加します。",
   "Uso": "使用回数",
-  "Uso:\n  neoveg [--lang <código>] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "使い方:\n  neoveg [--lang <コード>] [--open] [project.neoveg | メディア] GUI エディターを起動\n  neoveg [--lang <コード>] --render project.neoveg out.ext     ヘッドレスレンダリング\n  neoveg [--lang <コード>] --encode input out [preset]         Neoveg Encoder でトランスコード\n  neoveg [--lang <コード>] --run-script script.<cs|dll>        netcorehost 経由で C#/.NET スクリプトを実行\n  neoveg [--lang <コード>] --command <id> [project [out]]      コマンドをヘッドレス実行\n  neoveg [--lang <コード>] --list-commands                     利用可能なコマンドとショートカット一覧を表示\n  neoveg [--lang <コード>] --probe-integrations              ArtCraft/Blender アプリと RPC ポートを JSON で一覧表示",
+  "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON": "使い方:\n  neoveg [--lang <コード>] [--nologo] [--open] [project.neoveg | メディア] GUI エディターを起動\n  neoveg [--lang <コード>] --render project.neoveg out.ext     ヘッドレスレンダリング\n  neoveg [--lang <コード>] --encode input out [preset]         Neoveg Encoder でトランスコード\n  neoveg [--lang <コード>] --run-script script.<cs|dll>        netcorehost 経由で C#/.NET スクリプトを実行\n  neoveg [--lang <コード>] --command <id> [project [out]]      コマンドをヘッドレス実行\n  neoveg [--lang <コード>] --list-commands                     利用可能なコマンドとショートカット一覧を表示\n  neoveg [--lang <コード>] --probe-integrations              ArtCraft/Blender アプリと RPC ポートを JSON で一覧表示",
   "Utilitários": "ユーティリティ",
   "Utilitários de Cor": "カラーユーティリティ",
   "VEGAS Ardósia Azul": "VEGAS スレートブルー",
@@ -3260,5 +3259,8 @@
   "Posição X:": "位置 X:",
   "Posição Y:": "位置 Y:",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "映像を切り抜く代わりにイベント FX の適用範囲をマスク内に限定します",
-  "Travar proporção (segure Ctrl ao arrastar para alternar)": "縦横比を固定（ドラッグ中に Ctrl で一時切替）"
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "縦横比を固定（ドラッグ中に Ctrl で一時切替）",
+  "Abrir automaticamente o último projeto ao iniciar": "起動時に前回のプロジェクトを自動で開く",
+  "Reabre o projeto que estava aberto quando o programa foi fechado": "プログラム終了時に開いていたプロジェクトを再び開きます",
+  "Nenhum projeto recente ainda. Escolha o layout da janela:": "最近のプロジェクトはまだありません。ウィンドウのレイアウトを選択してください:"
 }

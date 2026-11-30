@@ -46,6 +46,12 @@ enum Cli {
     CrashDialog(PathBuf),
 }
 
+/// `--nologo` (ou `/NOLOGO`, como no VEGAS Pro): abre a interface sem a tela
+/// de abertura, sem mudar a preferência.
+fn is_nologo(arg: &str) -> bool {
+    arg.eq_ignore_ascii_case("--nologo") || arg.eq_ignore_ascii_case("/nologo")
+}
+
 fn help_text(lang: Language) -> &'static str {
     tr(lang, HELP)
 }
@@ -65,6 +71,10 @@ fn parse_args_in(args: &[String], fallback: Language) -> Result<(Option<Language
     let mut i = 0;
     while i < raw.len() {
         let arg = raw[i];
+        if is_nologo(arg) {
+            i += 1;
+            continue;
+        }
         if arg == "--lang" {
             let Some(&code) = raw.get(i + 1) else {
                 let l = lang_override.unwrap_or(fallback);
@@ -282,7 +292,7 @@ fn encode_cli(
     Ok(())
 }
 
-const HELP: &str = "Uso:\n  neoveg [--lang <código>] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON";
+const HELP: &str = "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [projeto.neoveg | mídia]  abre a interface gráfica\n  neoveg [--lang <código>] --render projeto.neoveg saida.ext  renderiza sem interface\n  neoveg [--lang <código>] --encode entrada saida [predefinicao]  transcodifica via Neoveg Encoder\n  neoveg [--lang <código>] --run-script script.<cs|dll>       executa script C#/.NET (ScriptPortal.Vegas) via netcorehost\n  neoveg [--lang <código>] --command <id> [projeto [saida]]   executa comando da Tabela Única sem interface\n  neoveg [--lang <código>] --list-commands                    lista os comandos e atalhos disponíveis\n  neoveg [--lang <código>] --probe-integrations               lista aplicativos ArtCraft/Blender e portas RPC em JSON";
 
 /// Imprime o resultado de uma sondagem em JSON e devolve o código de saída.
 fn print_probe<T: serde::Serialize>(res: Result<T, String>) -> i32 {
@@ -484,7 +494,8 @@ fn main() -> anyhow::Result<()> {
     // plug-in não criam); detecta sessões anteriores que não fecharam
     // normalmente e mostra o relatório na janela
     let crash_reports = neoveg_engine::session_marker::begin(env!("CARGO_PKG_VERSION"));
-    let result = neoveg_ui::run_gui_in(open, crash_reports, explicit_lang)
+    let no_logo = args.iter().skip(1).any(|a| is_nologo(a));
+    let result = neoveg_ui::run_gui_in(open, crash_reports, explicit_lang, no_logo)
         .map_err(|e| anyhow::anyhow!("{e}"));
     // saída normal da janela; um pânico na thread principal não chega aqui
     neoveg_engine::session_marker::end();
@@ -494,6 +505,21 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nologo_e_aceito_como_no_vegas_e_nao_atrapalha_o_resto() {
+        let a = |s: &[&str]| s.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        for flag in ["--nologo", "/NOLOGO", "/nologo", "--NoLogo"] {
+            assert!(is_nologo(flag), "{flag}");
+            assert_eq!(parse_args(&a(&["neoveg", flag])), Ok(Cli::Gui(None)));
+            assert_eq!(
+                parse_args(&a(&["neoveg", flag, "x.neoveg"])),
+                Ok(Cli::Gui(Some(PathBuf::from("x.neoveg"))))
+            );
+        }
+        assert!(!is_nologo("--logo"));
+        assert!(!is_nologo("nologo.neoveg"));
+    }
 
     fn a(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| (*x).to_string()).collect()
