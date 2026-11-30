@@ -128,8 +128,51 @@ fn zip_err(e: zip::result::ZipError) -> String {
     format!("pacote .neoveg inválido: {e}")
 }
 
+fn format_byte_limit(limit: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if limit >= MIB && limit.is_multiple_of(MIB) {
+        format!("{} MiB", limit / MIB)
+    } else {
+        format!("{limit} bytes")
+    }
+}
+
+fn check_entry_limits(
+    name: &str,
+    len: u64,
+    total: &mut u64,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<(), String> {
+    if len > max_entry_bytes {
+        return Err(format!(
+            "pacote .neoveg excede o limite por entrada ({name}: {len} bytes, limite de {})",
+            format_byte_limit(max_entry_bytes)
+        ));
+    }
+    let next_total = total
+        .checked_add(len)
+        .ok_or_else(|| "pacote .neoveg excede o limite total de conteúdo".to_string())?;
+    if next_total > max_total_bytes {
+        return Err(format!(
+            "pacote .neoveg excede o limite total de conteúdo ({next_total} bytes, limite de {})",
+            format_byte_limit(max_total_bytes)
+        ));
+    }
+    *total = next_total;
+    Ok(())
+}
+
 /// Grava o projeto como pacote `.neoveg`.
 pub fn write_package(p: &Project) -> Result<Vec<u8>, String> {
+    write_package_with_limits(p, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES)
+}
+
+fn write_package_with_limits(
+    p: &Project,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<Vec<u8>, String> {
     let mut c = p.clone();
     c.ensure_sequences();
     let active = c.take_active_sequence(crate::time::Ticks::ZERO, crate::time::Ticks::ZERO, 100.0);
@@ -139,6 +182,11 @@ pub fn write_package(p: &Project) -> Result<Vec<u8>, String> {
             .into_iter()
             .map(|s| (s, false)),
     );
+    if seqs.len().saturating_add(2) > MAX_ENTRIES {
+        return Err(format!(
+            "pacote .neoveg excede o limite de {MAX_ENTRIES} entradas"
+        ));
+    }
     // na ordem das abas
     let order = c.sequence_order.clone();
     seqs.sort_by_key(|(s, _)| {
@@ -156,6 +204,7 @@ pub fn write_package(p: &Project) -> Result<Vec<u8>, String> {
     };
     let mut used = HashSet::new();
     let mut seq_entries = Vec::with_capacity(seqs.len());
+    let mut total_bytes = 0u64;
     for (sequence, active) in seqs {
         let entry = sequence_entry_name(&sequence.name, &mut used);
         manifest.sequences.push(ManifestSequence {
@@ -171,12 +220,33 @@ pub fn write_package(p: &Project) -> Result<Vec<u8>, String> {
         };
         let json = serde_json::to_vec_pretty(&file)
             .map_err(|e| format!("erro ao serializar sequência: {e}"))?;
+        check_entry_limits(
+            &entry,
+            json.len() as u64,
+            &mut total_bytes,
+            max_entry_bytes,
+            max_total_bytes,
+        )?;
         seq_entries.push((entry, json));
     }
     let manifest_json = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| format!("erro ao serializar manifesto: {e}"))?;
+    check_entry_limits(
+        MANIFEST_ENTRY,
+        manifest_json.len() as u64,
+        &mut total_bytes,
+        max_entry_bytes,
+        max_total_bytes,
+    )?;
     let project_json =
         serde_json::to_vec_pretty(&c).map_err(|e| format!("erro ao serializar projeto: {e}"))?;
+    check_entry_limits(
+        PROJECT_ENTRY,
+        project_json.len() as u64,
+        &mut total_bytes,
+        max_entry_bytes,
+        max_total_bytes,
+    )?;
 
     let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
     // compressão moderada: salvar é rápido mesmo em máquina fraca (§3.6)
@@ -421,9 +491,10 @@ pub fn export_standalone_sequence_file(
         }
     }
     let tmp = path.with_extension("nvegseq.tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("erro ao gravar .nvegseq: {e}"))?;
+    crate::recovery::write_file_synced(&tmp, &bytes)
+        .map_err(|e| format!("erro ao gravar .nvegseq: {e}"))?;
     std::fs::rename(&tmp, path)
-        .or_else(|_| std::fs::write(path, &bytes))
+        .or_else(|_| crate::recovery::write_file_synced(path, &bytes))
         .map_err(|e| format!("erro ao finalizar .nvegseq: {e}"))
 }
 
@@ -903,5 +974,79 @@ mod tests {
             let res = std::panic::catch_unwind(|| read_standalone_sequence(&mutated));
             assert!(res.is_ok());
         }
+    }
+
+    #[test]
+    fn write_package_recusa_entrada_e_total_acima_dos_limites() {
+        // 1. Entrada única acima de MAX_ENTRY_BYTES falha explicitamente em write_package
+        let mut oversized = Project::new_default();
+        oversized.notes = "x".repeat(MAX_ENTRY_BYTES as usize + 1);
+        let err_single = write_package(&oversized).unwrap_err();
+        assert!(
+            err_single.contains("limite por entrada") && err_single.contains("MiB"),
+            "erro inesperado: {err_single}"
+        );
+
+        // 2. Total acumulado excedido quando cada entrada individual cabe no limite
+        let mut multi = projeto_com_tres_sequencias();
+        multi.notes = "n".repeat(4096);
+        let pkg_bytes = write_package(&multi).unwrap();
+        let mut za = zip::ZipArchive::new(Cursor::new(pkg_bytes.as_slice())).unwrap();
+        let mut max_entry = 0u64;
+        let mut total_uncompressed = 0u64;
+        for i in 0..za.len() {
+            let entry = za.by_index(i).unwrap();
+            max_entry = max_entry.max(entry.size());
+            total_uncompressed = total_uncompressed.saturating_add(entry.size());
+        }
+        assert!(total_uncompressed > max_entry);
+        // No limite exato grava normalmente
+        assert!(write_package_with_limits(&multi, max_entry, total_uncompressed).is_ok());
+        // 1 byte abaixo do limite de entrada falha por entrada
+        let err_entry =
+            write_package_with_limits(&multi, max_entry - 1, total_uncompressed).unwrap_err();
+        assert!(
+            err_entry.contains("limite por entrada"),
+            "erro inesperado para entrada individual: {err_entry}"
+        );
+        // Cada entrada cabe em max_entry, mas 1 byte abaixo do total falha pelo acumulado
+        let err_total =
+            write_package_with_limits(&multi, max_entry, total_uncompressed - 1).unwrap_err();
+        assert!(
+            err_total.contains("limite total"),
+            "erro inesperado para total acumulado: {err_total}"
+        );
+
+        // 3. Verificação direta dos limites reais MAX_ENTRY_BYTES / MAX_TOTAL_BYTES e overflow
+        let mut acc = 0u64;
+        assert!(check_entry_limits(
+            "a",
+            MAX_ENTRY_BYTES + 1,
+            &mut acc,
+            MAX_ENTRY_BYTES,
+            MAX_TOTAL_BYTES
+        )
+        .is_err());
+        acc = 0;
+        for i in 0..4 {
+            check_entry_limits(
+                &format!("seq_{i}"),
+                MAX_ENTRY_BYTES,
+                &mut acc,
+                MAX_ENTRY_BYTES,
+                MAX_TOTAL_BYTES,
+            )
+            .unwrap();
+        }
+        assert_eq!(acc, MAX_TOTAL_BYTES);
+        let err_cum =
+            check_entry_limits("seq_extra", 1, &mut acc, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES)
+                .unwrap_err();
+        assert!(err_cum.contains("limite total"), "{err_cum}");
+
+        let mut max_acc = u64::MAX;
+        assert!(
+            check_entry_limits("overflow", 1, &mut max_acc, MAX_ENTRY_BYTES, u64::MAX).is_err()
+        );
     }
 }

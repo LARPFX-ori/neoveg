@@ -5744,41 +5744,8 @@ fn paint_scope_graticule_labels(
             }
         }
         ScopeViewLayout::Waveform | ScopeViewLayout::RgbParade => {
-            let marks: &[(&str, f32)] = match cfg.waveform_scale {
-                neoveg_engine::scopes::WaveformScale::Ire => &[
-                    ("100", 1.0),
-                    ("75", 0.75),
-                    ("50", 0.5),
-                    ("25", 0.25),
-                    ("0", 0.0),
-                ],
-                neoveg_engine::scopes::WaveformScale::MilliVolts => {
-                    &[("700", 1.0), ("350", 0.5), ("0", 0.0)]
-                }
-                neoveg_engine::scopes::WaveformScale::Digital8Bit => &[
-                    ("255", 1.0),
-                    ("235", 235.0 / 255.0),
-                    ("128", 0.5),
-                    ("16", 16.0 / 255.0),
-                    ("0", 0.0),
-                ],
-                neoveg_engine::scopes::WaveformScale::Float => {
-                    &[("1.0", 1.0), ("0.5", 0.5), ("0.0", 0.0)]
-                }
-            };
-            let mut last_y = f32::NEG_INFINITY;
-            for &(lbl, frac) in marks {
-                let y = (r.bottom() - frac * r.height()).clamp(r.top() + 6.0, r.bottom() - 6.0);
-                if (y - last_y).abs() >= 11.0 {
-                    p.text(
-                        pos2(r.left() + 3.0, y),
-                        egui::Align2::LEFT_CENTER,
-                        lbl,
-                        font.clone(),
-                        amber,
-                    );
-                    last_y = y;
-                }
+            for (lbl, y, align) in waveform_graticule_labels(cfg.waveform_scale, r) {
+                p.text(pos2(r.left() + 3.0, y), align, lbl, font.clone(), amber);
             }
         }
         ScopeViewLayout::Histogram => {
@@ -5798,6 +5765,66 @@ fn paint_scope_graticule_labels(
         }
         ScopeViewLayout::All => {}
     }
+}
+
+/// Distância vertical mínima (px) entre centros de rótulos na gratícula da
+/// Waveform/RGB Parade para evitar sobreposição.
+const SCOPE_LABEL_MIN_GAP_PX: f32 = 11.0;
+
+/// Calcula a posição vertical exata e o alinhamento dos rótulos da gratícula
+/// da Waveform e RGB Parade a partir de `WaveformScale::grid_lines`,
+/// preservando o mesmo mapeamento `y_frac` (`0.0` no topo, `1.0` na base)
+/// usado na textura em `neoveg_engine::scopes`.
+fn waveform_graticule_labels(
+    scale: neoveg_engine::scopes::WaveformScale,
+    rect: Rect,
+) -> Vec<(&'static str, f32, egui::Align2)> {
+    if !rect.is_finite() || rect.height() <= 0.0 {
+        return Vec::new();
+    }
+    let lines = scale.grid_lines();
+    let label_half_h = 4.5_f32;
+    let layout_line = |y_frac: f32| -> (f32, egui::Align2, f32) {
+        let f = if y_frac.is_finite() {
+            y_frac.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let y = rect.top() + rect.height() * f;
+        if f <= 0.01 {
+            (y, egui::Align2::LEFT_TOP, y + label_half_h)
+        } else if f >= 0.99 {
+            (y, egui::Align2::LEFT_BOTTOM, y - label_half_h)
+        } else {
+            (y, egui::Align2::LEFT_CENTER, y)
+        }
+    };
+
+    let mut placed: Vec<(&'static str, f32, egui::Align2, f32)> = Vec::with_capacity(lines.len());
+    for pass_primary in [true, false] {
+        for line in lines {
+            if line.primary != pass_primary {
+                continue;
+            }
+            let (y, align, center_y) = layout_line(line.y_frac);
+            if !pass_primary
+                && (center_y < rect.top() + label_half_h || center_y > rect.bottom() - label_half_h)
+            {
+                continue;
+            }
+            if placed
+                .iter()
+                .all(|&(_, _, _, py)| (py - center_y).abs() >= SCOPE_LABEL_MIN_GAP_PX)
+            {
+                placed.push((line.label, y, align, center_y));
+            }
+        }
+    }
+    placed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    placed
+        .into_iter()
+        .map(|(lbl, y, align, _)| (lbl, y, align))
+        .collect()
 }
 
 /// Linhas de efeito mostradas por canal na seção *Inserir FX*.
@@ -6401,5 +6428,54 @@ mod safe_guide_tests {
         assert!(centered_aspect_rect(r, f32::NAN).is_none());
         assert!(centered_aspect_rect(r, 0.0).is_none());
         assert!(centered_aspect_rect(Rect::NOTHING, 1.0).is_none());
+    }
+
+    #[test]
+    fn rotulos_da_graticula_da_waveform_usam_mesma_escala_de_scopes() {
+        use neoveg_engine::scopes::WaveformScale;
+
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(256.0, 260.0));
+        // IRE: mapeamento exato y = top + (1.0 - v/100.0) * height
+        let ire = waveform_graticule_labels(WaveformScale::Ire, rect);
+        for (lbl, v) in [
+            ("100", 100.0_f32),
+            ("75", 75.0),
+            ("50", 50.0),
+            ("25", 25.0),
+            ("7.5", 7.5),
+            ("0", 0.0),
+        ] {
+            let &(_, y, _) = ire.iter().find(|&&(l, _, _)| l == lbl).expect("marca IRE");
+            let expected_y = rect.top() + (1.0 - v / 100.0) * rect.height();
+            assert!(
+                (y - expected_y).abs() < 1e-3,
+                "IRE {lbl}: {y} vs {expected_y}"
+            );
+        }
+
+        // Todas as escalas coincidem exatamente com `WaveformScale::grid_lines()`
+        for scale in WaveformScale::ALL {
+            let labels = waveform_graticule_labels(scale, rect);
+            assert_eq!(labels.len(), scale.grid_lines().len(), "{scale:?}");
+            for &(lbl, y, _) in &labels {
+                let line = scale
+                    .grid_lines()
+                    .iter()
+                    .find(|l| l.label == lbl)
+                    .expect("linha correspondente");
+                let expected_y = rect.top() + line.y_frac * rect.height();
+                assert!((y - expected_y).abs() < 1e-3, "{scale:?} {lbl}");
+            }
+        }
+
+        // Em altura compacta, marcas principais ("100" e "0") não são deslocadas por "7.5"
+        let compact = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 80.0));
+        let compact_ire = waveform_graticule_labels(WaveformScale::Ire, compact);
+        assert!(compact_ire.iter().any(|&(l, _, _)| l == "100"));
+        assert!(compact_ire.iter().any(|&(l, _, _)| l == "0"));
+        assert!(!compact_ire.iter().any(|&(l, _, _)| l == "7.5"));
+
+        // Retângulo degenerado nunca entra em pânico
+        assert!(waveform_graticule_labels(WaveformScale::Ire, Rect::NOTHING).is_empty());
     }
 }

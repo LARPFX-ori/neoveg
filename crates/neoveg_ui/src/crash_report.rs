@@ -117,8 +117,8 @@ impl CrashDialogApp {
                 ..Default::default()
             }
         });
-        let has_recovery = payload.recovery_note.is_some()
-            || neoveg_engine::recovery::find_existing_recovery().is_some();
+        let has_recovery =
+            payload.recovery_note.is_some() || neoveg_engine::recovery::has_pending_recovery();
 
         Self {
             payload,
@@ -438,10 +438,6 @@ impl App {
         self.crash_reports = reports;
         self.crash_report_notes.clear();
         self.crash_details_open = false;
-        if neoveg_engine::session_marker::other_instance_active() {
-            // outra instância aberta pode estar gravando em autosave/recuperacao.neoveg
-            self.recovery_offer = false;
-        }
         self.splash.dismiss();
         self.welcome_open = false;
         self.pending_welcome_after_splash = false;

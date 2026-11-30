@@ -18,6 +18,7 @@
 //! pânico que não foi dela.
 
 use crate::util;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -173,6 +174,59 @@ pub fn mark_isolated() {
     }
 }
 
+/// Extrai o PID do nome de um arquivo de marcador (`<pid>-<início>.lock`).
+fn marker_pid_from_path(path: &Path) -> Option<u32> {
+    if path.extension().and_then(|e| e.to_str()) != Some(MARKER_EXT) {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let (pid_part, _) = stem.split_once('-')?;
+    if pid_part.is_empty() || !pid_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid_part.parse::<u32>().ok()
+}
+
+/// Conjunto de PIDs cujos marcadores de sessão em `dir` estão atualmente travados.
+pub fn active_session_pids_in(dir: &Path) -> HashSet<u32> {
+    let mut active = HashSet::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return active;
+    };
+    for path in entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(MARKER_EXT))
+        .take(MAX_MARKERS)
+    {
+        let Some(pid) = marker_pid_from_path(&path) else {
+            continue;
+        };
+        let Ok(f) = OpenOptions::new().read(true).write(true).open(&path) else {
+            continue;
+        };
+        if matches!(f.try_lock(), Err(TryLockError::WouldBlock)) {
+            active.insert(pid);
+        }
+    }
+    active
+}
+
+/// Conjunto de PIDs com marcador de sessão travado na pasta padrão.
+pub fn active_session_pids() -> HashSet<u32> {
+    active_session_pids_in(&sessions_dir())
+}
+
+/// Verdadeiro se `pid` possui algum marcador de sessão travado em `dir`.
+pub fn is_pid_active_in(dir: &Path, pid: u32) -> bool {
+    active_session_pids_in(dir).contains(&pid)
+}
+
+/// Verdadeiro se `pid` possui algum marcador de sessão travado na pasta padrão.
+pub fn is_pid_active(pid: u32) -> bool {
+    is_pid_active_in(&sessions_dir(), pid)
+}
+
 /// Verdadeiro se existe outra instância da interface com marcador travado.
 pub fn other_instance_active() -> bool {
     let own = util::lock(&ACTIVE).as_ref().map(|m| m.path.clone());
@@ -222,9 +276,13 @@ fn field(s: &str) -> String {
 }
 
 pub(crate) fn create_marker(dir: &Path, version: &str) -> std::io::Result<Marker> {
+    create_marker_for_pid(dir, std::process::id(), version)
+}
+
+/// Cria e trava um marcador de sessão em `dir` para o `pid` informado.
+pub fn create_marker_for_pid(dir: &Path, pid: u32, version: &str) -> std::io::Result<Marker> {
     std::fs::create_dir_all(dir)?;
     let millis = chrono::Local::now().timestamp_millis();
-    let pid = std::process::id();
     let path = dir.join(format!("{pid}-{millis}.{MARKER_EXT}"));
     let mut file = OpenOptions::new()
         .create_new(true)
@@ -498,6 +556,25 @@ mod tests {
         assert!(!other_instance_active_in(&d, Some(&m.path)));
         assert!(other_instance_active_in(&d, None));
         drop(m);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn active_session_pids_distinguishes_locked_and_stale_pids() {
+        let d = tmp("pids_ativos");
+        let m_live = create_marker_for_pid(&d, 41001, "0.5.0").expect("marcador vivo");
+        let m_stale = create_marker_for_pid(&d, 41002, "0.5.0").expect("marcador antigo");
+        drop(m_stale);
+
+        let active = active_session_pids_in(&d);
+        assert!(active.contains(&41001));
+        assert!(!active.contains(&41002));
+        assert!(is_pid_active_in(&d, 41001));
+        assert!(!is_pid_active_in(&d, 41002));
+        assert!(!is_pid_active_in(&d, 99999));
+
+        drop(m_live);
+        assert!(!is_pid_active_in(&d, 41001));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

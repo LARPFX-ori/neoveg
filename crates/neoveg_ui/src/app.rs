@@ -535,9 +535,7 @@ impl App {
         );
         let (loader_tx, loader_rx) = channel();
         let explorer_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let recovery_offer = (recovery::find_existing_recovery().is_some()
-            || recovery::nested_recovery_path().exists())
-            && !neoveg_engine::session_marker::other_instance_active();
+        let recovery_offer = recovery::has_pending_recovery();
         let splash = crate::splash::SplashState::startup(prefs.show_splash && !recovery_offer);
         let want_welcome = prefs.show_welcome && open.is_none() && !recovery_offer;
         let welcome_open = want_welcome && !splash.active;
@@ -966,12 +964,20 @@ impl App {
         let lang = self.lang();
         self.recovery_offer = false;
         if recover {
+            let mut had_main = false;
+            let mut recovered_pid = None;
             if let Some(p) = recovery::find_existing_recovery() {
-                self.open_project_path(p);
+                had_main = true;
+                recovered_pid = recovery::parse_recovery_pid(&p);
+                self.open_project_path(p.clone());
+                if self.path.as_deref() == Some(p.as_path()) {
+                    recovery::remove_recovery_file(&p);
+                    let _ = recovery::write_recovery(&self.main_session().project);
+                }
                 self.path = None;
                 self.dirty = true;
             }
-            let nested_n = self.restore_nested_recovery_tabs();
+            let nested_n = self.restore_nested_recovery_tabs_for(had_main, recovered_pid);
             if nested_n > 0 {
                 let n_str = nested_n.to_string();
                 self.set_status(tr_args(
@@ -983,7 +989,7 @@ impl App {
                 self.set_status(tr(lang, "Projeto recuperado. Salve-o com Salvar como..."));
             }
         } else {
-            recovery::clear_recovery();
+            recovery::discard_stale_recoveries();
         }
     }
 
@@ -1601,8 +1607,7 @@ impl App {
                 _ => {}
             }
         }
-        let is_recovery =
-            path == recovery::recovery_path() || path == recovery::legacy_recovery_path();
+        let is_recovery = recovery::is_recovery_file(&path);
         let reopening_main = self
             .main_session()
             .path
@@ -1647,7 +1652,7 @@ impl App {
                         &[("n", &fixes_s)],
                     ));
                 }
-                if path != recovery::recovery_path() && path != recovery::legacy_recovery_path() {
+                if !is_recovery {
                     self.prefs.record_recent_project(&path);
                     let _ = self.prefs.save();
                 }
