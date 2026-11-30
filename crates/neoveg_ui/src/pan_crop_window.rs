@@ -1276,10 +1276,26 @@ impl App {
                             painter.circle_stroke(hp, if is_sel { 4.5 } else { 3.5 }, thin);
                         }
                     }
-                    let vsz = if is_sel { 11.0 } else { 9.0 };
+                    // como no VEGAS Pro: âncoras vazadas, a selecionada preenchida
+                    let vsz = if is_sel { 9.0 } else { 7.0 };
                     let vr = Rect::from_center_size(vp, vec2(vsz, vsz));
-                    painter.rect_filled(vr, 1.0, if is_sel { self.theme.accent } else { vcol });
-                    painter.rect_stroke(vr, 1.0, thin, egui::StrokeKind::Inside);
+                    if is_sel {
+                        let sel = if self.theme.high_contrast {
+                            self.theme.accent
+                        } else {
+                            vcol
+                        };
+                        painter.rect_filled(vr, 0.0, sel);
+                        painter.rect_stroke(vr, 0.0, thin, egui::StrokeKind::Inside);
+                    } else {
+                        painter.rect_filled(vr, 0.0, Color32::from_black_alpha(120));
+                        painter.rect_stroke(
+                            vr,
+                            0.0,
+                            Stroke::new(1.0_f32, Color32::WHITE),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                 }
             }
         }
@@ -1444,7 +1460,7 @@ impl App {
                                 } else if let Some(vi) = hit_v {
                                     st.selected_mask_vertex = Some(vi);
                                     st.drag_mask = Some(MaskDrag::Vertex(vi));
-                                } else if inside_mask {
+                                } else if inside_mask && mpath.closed {
                                     st.drag_mask = Some(MaskDrag::Whole {
                                         start_ptr: p,
                                         start_path: mpath.clone(),
@@ -1452,11 +1468,13 @@ impl App {
                                 }
                             }
                             MaskTool::AddAnchor => {
-                                if let Some(vi) = hit_v {
+                                if mpath.close_on_first(hit_v) {
+                                    mask_dirty = true;
+                                } else if let Some(vi) = hit_v {
                                     st.selected_mask_vertex = Some(vi);
                                     st.drag_mask = Some(MaskDrag::Vertex(vi));
                                 } else {
-                                    let idx = mpath.insert_vertex_on_nearest_segment(pn);
+                                    let idx = mpath.add_anchor(pn);
                                     st.selected_mask_vertex = Some(idx);
                                     st.drag_mask = Some(MaskDrag::NewAnchorTangents(idx));
                                     mask_dirty = true;
@@ -1569,9 +1587,11 @@ impl App {
                             }
                         }
                         MaskTool::AddAnchor => {
-                            if let Some(pn) = ptr_norm {
+                            if mpath.close_on_first(hit_v) {
+                                mask_dirty = true;
+                            } else if let Some(pn) = ptr_norm {
                                 if hit_v.is_none() {
-                                    let idx = mpath.insert_vertex_on_nearest_segment(pn);
+                                    let idx = mpath.add_anchor(pn);
                                     st.selected_mask_vertex = Some(idx);
                                     mask_dirty = true;
                                 } else {
@@ -1580,7 +1600,9 @@ impl App {
                             }
                         }
                         MaskTool::Normal => {
-                            if let Some(vi) = hit_v {
+                            if mpath.close_on_first(hit_v) {
+                                mask_dirty = true;
+                            } else if let Some(vi) = hit_v {
                                 if shift && mpath.vertices.len() > 3 {
                                     mpath.vertices.remove(vi);
                                     st.selected_mask_vertex = None;
@@ -1588,9 +1610,9 @@ impl App {
                                 } else {
                                     st.selected_mask_vertex = Some(vi);
                                 }
-                            } else if !inside_mask {
+                            } else if !mpath.closed || !inside_mask {
                                 if let Some(pn) = ptr_norm {
-                                    let idx = mpath.insert_vertex_on_nearest_segment(pn);
+                                    let idx = mpath.add_anchor(pn);
                                     st.selected_mask_vertex = Some(idx);
                                     mask_dirty = true;
                                 }
@@ -1630,7 +1652,7 @@ impl App {
                     ui.separator();
                 } else if let Some(pn) = st.mask_menu_pos {
                     if ui.button(tr(lang, "Adicionar âncora aqui")).clicked() {
-                        let idx = mpath.insert_vertex_on_nearest_segment(pn);
+                        let idx = mpath.add_anchor(pn);
                         st.selected_mask_vertex = Some(idx);
                         mask_dirty = true;
                         ui.close_menu();
