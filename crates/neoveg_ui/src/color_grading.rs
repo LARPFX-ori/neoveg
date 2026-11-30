@@ -345,112 +345,149 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if active_sec.show_wheels() {
-                        ui.horizontal_wrapped(|ui| {
-                            // 4 rodas tonais (Lift, Gamma, Gain, Offset) + pad Temp × Tinta + Histograma
-                            let wheel_d = 78.0_f32;
-                            if let Some(spec) = specs.first() {
-                                modified |= draw_tone_wheel(
-                                    ui,
-                                    lang,
-                                    "tone_lift",
-                                    tr(lang, "Lift (Sombras)"),
-                                    &mut vals[0],
-                                    spec.min,
-                                    spec.max,
-                                    spec.default,
-                                    Color32::from_rgb(90, 145, 225),
-                                    wheel_d,
-                                    &self.theme,
-                                );
+                        // Grade explícita para as 4 rodas tonais (Lift, Gamma, Gain, Offset)
+                        // e o pad Temp × Tinta, mantendo o Histograma logo abaixo sem esticar
+                        // a primeira roda em `horizontal_wrapped`.
+                        let wheel_d = 78.0_f32;
+                        let avail_w = ui.available_width();
+                        let cols = if avail_w >= 560.0 {
+                            5
+                        } else if avail_w >= 340.0 {
+                            3
+                        } else {
+                            2
+                        };
+                        let mut cell_i = 0usize;
+                        let mut end_cell = |ui: &mut egui::Ui| {
+                            cell_i += 1;
+                            if cell_i.is_multiple_of(cols) {
+                                ui.end_row();
                             }
-                            if let Some(spec) = specs.get(1) {
-                                modified |= draw_tone_wheel(
-                                    ui,
-                                    lang,
-                                    "tone_gamma",
-                                    tr(lang, "Gamma (Médios)"),
-                                    &mut vals[1],
-                                    spec.min,
-                                    spec.max,
-                                    spec.default,
-                                    Color32::from_rgb(95, 200, 145),
-                                    wheel_d,
-                                    &self.theme,
-                                );
-                            }
-                            if let Some(spec) = specs.get(2) {
-                                modified |= draw_tone_wheel(
-                                    ui,
-                                    lang,
-                                    "tone_gain",
-                                    tr(lang, "Gain (Realces)"),
-                                    &mut vals[2],
-                                    spec.min,
-                                    spec.max,
-                                    spec.default,
-                                    Color32::from_rgb(235, 175, 80),
-                                    wheel_d,
-                                    &self.theme,
-                                );
-                            }
-                            let mut offset_lum = fx_work
-                                .color_grade
-                                .as_ref()
-                                .map(|c| c.rl_offset[3])
-                                .unwrap_or(0.0);
-                            if draw_tone_wheel(
-                                ui,
-                                lang,
-                                "tone_offset",
-                                tr(lang, "Offset"),
-                                &mut offset_lum,
-                                -1.0,
-                                1.0,
-                                0.0,
-                                Color32::from_rgb(185, 130, 235),
-                                wheel_d,
-                                &self.theme,
-                            ) {
-                                let cg = fx_work.color_grade.get_or_insert_with(Default::default);
-                                cg.rl_offset[3] = offset_lum;
-                                cg.sanitize();
-                                if cg.is_identity() {
-                                    fx_work.color_grade = None;
+                        };
+                        egui::Grid::new("cg_wheels_grid")
+                            .num_columns(cols)
+                            .spacing([8.0, 8.0])
+                            .show(ui, |ui| {
+                                if let Some(spec) = specs.first() {
+                                    modified |= draw_tone_wheel(
+                                        ui,
+                                        lang,
+                                        "tone_lift",
+                                        tr(lang, "Lift (Sombras)"),
+                                        &mut vals[0],
+                                        spec.min,
+                                        spec.max,
+                                        spec.default,
+                                        Color32::from_rgb(90, 145, 225),
+                                        wheel_d,
+                                        &self.theme,
+                                    );
+                                    end_cell(ui);
                                 }
-                                modified = true;
-                            }
-                            let mut temp = vals[3];
-                            let mut tint = vals[4];
-                            if draw_balance_pad(
-                                ui,
-                                lang,
-                                &mut temp,
-                                &mut tint,
-                                wheel_d,
-                                &self.theme,
-                            ) {
-                                vals[3] = temp;
-                                vals[4] = tint;
-                                modified = true;
-                            }
+                                if let Some(spec) = specs.get(1) {
+                                    modified |= draw_tone_wheel(
+                                        ui,
+                                        lang,
+                                        "tone_gamma",
+                                        tr(lang, "Gamma (Médios)"),
+                                        &mut vals[1],
+                                        spec.min,
+                                        spec.max,
+                                        spec.default,
+                                        Color32::from_rgb(95, 200, 145),
+                                        wheel_d,
+                                        &self.theme,
+                                    );
+                                    end_cell(ui);
+                                }
+                                if let Some(spec) = specs.get(2) {
+                                    modified |= draw_tone_wheel(
+                                        ui,
+                                        lang,
+                                        "tone_gain",
+                                        tr(lang, "Gain (Realces)"),
+                                        &mut vals[2],
+                                        spec.min,
+                                        spec.max,
+                                        spec.default,
+                                        Color32::from_rgb(235, 175, 80),
+                                        wheel_d,
+                                        &self.theme,
+                                    );
+                                    end_cell(ui);
+                                }
+                                let mut offset_lum = fx_work
+                                    .color_grade
+                                    .as_ref()
+                                    .map(|c| c.rl_offset[3])
+                                    .unwrap_or(0.0);
+                                if draw_tone_wheel(
+                                    ui,
+                                    lang,
+                                    "tone_offset",
+                                    tr(lang, "Offset"),
+                                    &mut offset_lum,
+                                    -1.0,
+                                    1.0,
+                                    0.0,
+                                    Color32::from_rgb(185, 130, 235),
+                                    wheel_d,
+                                    &self.theme,
+                                ) {
+                                    let cg =
+                                        fx_work.color_grade.get_or_insert_with(Default::default);
+                                    cg.rl_offset[3] = offset_lum;
+                                    cg.sanitize();
+                                    if cg.is_identity() {
+                                        fx_work.color_grade = None;
+                                    }
+                                    modified = true;
+                                }
+                                end_cell(ui);
+                                let mut temp = vals[3];
+                                let mut tint = vals[4];
+                                if draw_balance_pad(
+                                    ui,
+                                    lang,
+                                    &mut temp,
+                                    &mut tint,
+                                    wheel_d,
+                                    &self.theme,
+                                ) {
+                                    vals[3] = temp;
+                                    vals[4] = tint;
+                                    modified = true;
+                                }
+                                ui.end_row();
+                            });
 
-                            if let Some(sc_tex) = &self.scopes_tex {
-                                ui.group(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_min_width(114.0);
-                                        ui.label(
-                                            egui::RichText::new(tr(lang, "Histograma"))
-                                                .small()
-                                                .weak(),
-                                        );
-                                        let s = sc_tex[0].size_vec2();
-                                        let w = 114.0_f32;
-                                        let h = (w * s.y / s.x.max(1.0)).clamp(60.0, 82.0);
-                                        ui.image((sc_tex[0].id(), vec2(w, h)));
-                                    });
+                        if let Some(sc_tex) = &self.scopes_tex {
+                            ui.add_space(6.0);
+                            ui.group(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(tr(lang, "Histograma")).small().weak(),
+                                    );
+                                    let s = sc_tex[0].size_vec2();
+                                    let w = if avail_w.is_finite() {
+                                        (avail_w - 24.0).clamp(114.0, 256.0)
+                                    } else {
+                                        180.0
+                                    };
+                                    let aspect = if s.x.is_finite()
+                                        && s.x > 1.0
+                                        && s.y.is_finite()
+                                        && s.y > 0.0
+                                    {
+                                        s.y / s.x
+                                    } else {
+                                        120.0 / 256.0
+                                    };
+                                    let h = (w * aspect).clamp(60.0, 96.0);
+                                    ui.image((sc_tex[0].id(), vec2(w, h)));
                                 });
-                            }
-                        });
+                            });
+                        }
 
                         ui.add_space(6.0);
                         egui::Grid::new("cg_sliders")
