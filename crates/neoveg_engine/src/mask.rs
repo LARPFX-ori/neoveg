@@ -1897,12 +1897,20 @@ mod tests {
             true,
         );
         let c0 = tri.center().expect("centro");
+        let p0_before = tri.vertices[0].point[0];
         tri.flip_horizontal();
         assert!((tri.center().unwrap()[0] - c0[0]).abs() < 1e-4);
-        assert!((tri.vertices[0].point[0] - 0.8).abs() < 1e-4);
+        assert!((tri.vertices[0].point[0] - (2.0 * c0[0] - p0_before)).abs() < 1e-4);
         assert!((tri.vertices[0].handle_out[0] - (-0.05)).abs() < 1e-4);
+        let c1 = tri.center().expect("centro 2");
+        let p2_y_before = tri.vertices[2].point[1];
         tri.flip_vertical();
-        assert!((tri.vertices[2].point[1] - 0.2).abs() < 1e-4);
+        assert!((tri.vertices[2].point[1] - (2.0 * c1[1] - p2_y_before)).abs() < 1e-4);
+        // Espelhar duas vezes devolve os pontos originais
+        tri.flip_vertical();
+        tri.flip_horizontal();
+        assert!((tri.vertices[0].point[0] - p0_before).abs() < 1e-3);
+        assert!((tri.vertices[2].point[1] - p2_y_before).abs() < 1e-3);
 
         // Escala em torno do centro mantém o centro e dobra largura/altura
         let mut r = MaskPath::rect([0.4, 0.4], [0.6, 0.6]);
