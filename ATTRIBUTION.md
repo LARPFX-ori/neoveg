@@ -69,10 +69,10 @@ Para preservar a densidade visual e legibilidade do VEGAS Pro sem copiar ou redi
 
 ## Arte vetorial da Tela de abertura / Splash Screen (`crates/neoveg_ui/src/splash.rs`)
 
-- **Recurso:** Emblema `"N"`, marcador/playhead, onda sonora estilizada e indicador animado de carregamento (`draw_original_spinner` / `spinner_inline`) desenhados programaticamente via `egui::Painter`
-- **Autor / Origem:** `original work` (contribuidores do projeto Neoveg, criados do zero em código Rust sem cópia, extração ou traçado de arte proprietária ou referências de terceiros)
+- **Recurso:** Logo `"N"` (emblema azul-marinho de moldura azul, hastes brancas e diagonal em degradê de ciano a laranja), usada no splash, na tela de boas-vindas e no ícone da janela (`draw_neoveg_mark` / `icon_data_sized`), onda sonora estilizada e indicador animado de carregamento (`draw_original_spinner` / `spinner_inline`), desenhados programaticamente via `egui::Painter` e por rasterização própria
+- **Autor / Origem:** `original work`. O desenho da logo foi criado pelo responsável pelo projeto e entregue como imagem de referência em 2026-11-30; ele foi redesenhado em código vetorial, sem embutir o arquivo. O restante foi criado do zero em código Rust pelos contribuidores, sem cópia, extração ou traçado de arte proprietária ou de terceiros
 - **Licença:** `MIT OR Apache-2.0`
-- **Observações:** Adapta-se automaticamente aos 7 temas do Neoveg (incluindo Alto Contraste WCAG AAA) e funciona em hardware limitado (`wgpu` ou fallback `glow`/software).
+- **Observações:** As cores da logo são fixas em todos os temas, como uma marca; o resto se adapta aos 7 temas do Neoveg (incluindo Alto Contraste WCAG AAA) e funciona em hardware limitado (`wgpu` ou fallback `glow`/software).
 
 ## Controles vetoriais de Color Grading e Tela de boas-vindas (`crates/neoveg_ui/src/{color_grading,welcome}.rs`)
 

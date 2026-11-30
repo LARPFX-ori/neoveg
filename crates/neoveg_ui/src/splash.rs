@@ -169,9 +169,31 @@ pub struct SplashOutcome {
     pub pref_changed: bool,
 }
 
-/// Emblema vetorial original do Neoveg: moldura de fotograma + monograma geométrico
-/// com haste diagonal funcionando como cursor de timeline (playhead).
-pub fn draw_neoveg_mark(painter: &egui::Painter, rect: Rect, theme: &ThemeColors) {
+/// Cores da logo do Neoveg (desenho do responsável pelo projeto): moldura
+/// azul, fundo azul-marinho, hastes brancas e diagonal em degradê de ciano a
+/// laranja. São fixas, como uma marca, em qualquer tema.
+const LOGO_BORDER: [u8; 3] = [44, 94, 150];
+const LOGO_FILL: [u8; 3] = [13, 20, 32];
+const LOGO_WHITE: [u8; 3] = [246, 247, 249];
+const LOGO_CYAN: [u8; 3] = [0, 182, 255];
+const LOGO_ORANGE: [u8; 3] = [255, 116, 38];
+
+/// Geometria da logo em frações do lado do emblema (0 a 1).
+const LOGO_BORDER_W: f32 = 0.055;
+const LOGO_CORNER: f32 = 0.18;
+const LOGO_LEFT_X: f32 = 0.28;
+const LOGO_RIGHT_X: f32 = 0.72;
+const LOGO_TOP_Y: f32 = 0.29;
+const LOGO_BOTTOM_Y: f32 = 0.75;
+const LOGO_STROKE_R: f32 = 0.074;
+
+fn logo_rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// Logo do Neoveg: um "N" de hastes brancas arredondadas com a diagonal em
+/// degradê de ciano a laranja, num emblema azul-marinho de moldura azul.
+pub fn draw_neoveg_mark(painter: &egui::Painter, rect: Rect, _theme: &ThemeColors) {
     if rect.width() <= 4.0 || rect.height() <= 4.0 {
         return;
     }
@@ -179,60 +201,44 @@ pub fn draw_neoveg_mark(painter: &egui::Painter, rect: Rect, theme: &ThemeColors
     let sq = Rect::from_center_size(rect.center(), vec2(side, side));
     let pt = |nx: f32, ny: f32| pos2(sq.left() + nx * sq.width(), sq.top() + ny * sq.height());
 
-    let badge_fill = theme.extreme_bg;
-    let frame_border = if theme.high_contrast {
-        theme.accent
-    } else {
-        theme.selection_bg
-    };
-    let bar_primary = theme.accent;
-    let bar_secondary = if theme.high_contrast {
-        theme.text_primary
-    } else {
-        theme.timecode_fg
-    };
-    let needle = if theme.high_contrast {
-        theme.text_primary
-    } else {
-        theme.tl_playhead_live
-    };
-
-    painter.rect_filled(sq, side * 0.18, badge_fill);
-    painter.rect_stroke(
-        sq,
-        side * 0.18,
-        Stroke::new((side * 0.045).max(1.5), frame_border),
-        StrokeKind::Inside,
+    let bw = side * LOGO_BORDER_W;
+    painter.rect_filled(sq, side * LOGO_CORNER, logo_rgb(LOGO_BORDER));
+    painter.rect_filled(
+        sq.shrink(bw),
+        (side * LOGO_CORNER - bw).max(0.0),
+        logo_rgb(LOGO_FILL),
     );
 
-    // Pequenas perfurações laterais estilizadas de película / timeline
-    let perf_w = side * 0.08;
-    let perf_h = side * 0.06;
-    for ny in [0.24_f32, 0.50, 0.76] {
-        for nx in [0.11_f32, 0.89] {
-            let r = Rect::from_center_size(pt(nx, ny), vec2(perf_w, perf_h));
-            painter.rect_filled(r, 1.5_f32, theme.border);
-        }
+    // hastes verticais em pílula
+    let r = side * LOGO_STROKE_R;
+    for nx in [LOGO_LEFT_X, LOGO_RIGHT_X] {
+        let bar = Rect::from_min_max(
+            pt(nx, LOGO_TOP_Y) - vec2(r, r),
+            pt(nx, LOGO_BOTTOM_Y) + vec2(r, r),
+        );
+        painter.rect_filled(bar, r, logo_rgb(LOGO_WHITE));
     }
 
-    // Coluna esquerda e direita do monograma "N" em forma de barras de mídia
-    let stroke_w = (side * 0.105).max(2.0);
-    painter.line_segment(
-        [pt(0.29, 0.76), pt(0.29, 0.25)],
-        Stroke::new(stroke_w, bar_primary),
-    );
-    painter.line_segment(
-        [pt(0.71, 0.76), pt(0.71, 0.25)],
-        Stroke::new(stroke_w, bar_secondary),
-    );
+    // sombra suave da diagonal sobre as hastes
+    let a = pt(LOGO_LEFT_X, LOGO_TOP_Y);
+    let b = pt(LOGO_RIGHT_X, LOGO_BOTTOM_Y);
+    painter.line_segment([a, b], Stroke::new(r * 3.0, Color32::from_black_alpha(46)));
+    painter.line_segment([a, b], Stroke::new(r * 2.5, Color32::from_black_alpha(46)));
 
-    // Diagonal do "N" combinada com ponta superior de agulha de reprodução (playhead)
-    painter.line_segment(
-        [pt(0.29, 0.27), pt(0.71, 0.74)],
-        Stroke::new((side * 0.095).max(2.0), needle),
-    );
-    let head_pts = vec![pt(0.21, 0.17), pt(0.37, 0.17), pt(0.29, 0.28)];
-    painter.add(Shape::convex_polygon(head_pts, needle, Stroke::NONE));
+    // diagonal em degradê: faixa com cores por vértice e pontas redondas
+    let (cyan, orange) = (logo_rgb(LOGO_CYAN), logo_rgb(LOGO_ORANGE));
+    let dir = (b - a).normalized();
+    let n = vec2(-dir.y, dir.x) * r;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(a + n, cyan);
+    mesh.colored_vertex(a - n, cyan);
+    mesh.colored_vertex(b - n, orange);
+    mesh.colored_vertex(b + n, orange);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+    painter.circle_filled(a, r, cyan);
+    painter.circle_filled(b, r, orange);
 }
 
 /// Indicador de carregamento vetorial original do Neoveg: 8 segmentos radiais
@@ -352,51 +358,60 @@ pub(crate) fn icon_data_sized(side: u32) -> egui::IconData {
     let side = side.clamp(ICON_SIDE_RANGE.0, ICON_SIDE_RANGE.1);
     // pixels por unidade da grade de 32
     let s = side as f32 / 32.0;
+    // emblema de 28,4 unidades centrado em 15,5; `u` leva frações a unidades
+    let (half, corner) = (14.2_f32, 5.2_f32);
+    let u = |frac: f32| 15.5 - half + frac * half * 2.0;
+    let bw = LOGO_BORDER_W * half * 2.0;
+    let rad = LOGO_STROKE_R * half * 2.0;
+    let (xl, xr, yt, yb) = (
+        u(LOGO_LEFT_X),
+        u(LOGO_RIGHT_X),
+        u(LOGO_TOP_Y),
+        u(LOGO_BOTTOM_Y),
+    );
+    let ch = |c: [u8; 3]| c.map(f32::from);
+    let (border, fill, white) = (ch(LOGO_BORDER), ch(LOGO_FILL), ch(LOGO_WHITE));
+    let (cyan, orange) = (ch(LOGO_CYAN), ch(LOGO_ORANGE));
+    let mix = |dst: [f32; 3], src: [f32; 3], cov: f32| {
+        [
+            blend_channel(dst[0], src[0], cov),
+            blend_channel(dst[1], src[1], cov),
+            blend_channel(dst[2], src[2], cov),
+        ]
+    };
+    let diag_len2 = ((xr - xl).powi(2) + (yb - yt).powi(2)).max(1e-6);
     let mut rgba = Vec::with_capacity((side as usize) * (side as usize) * 4);
     for y in 0..side {
         let py = (y as f32 + 0.5) / s - 0.5;
         for x in 0..side {
             let px = (x as f32 + 0.5) / s - 0.5;
-            let sd_box = sd_rounded_square(px, py, 14.2, 5.2);
+            let sd_box = sd_rounded_square(px, py, half, corner);
             let outer_cov = (0.75 - sd_box * s).clamp(0.0, 1.0);
             if outer_cov <= 0.0 {
                 rgba.extend_from_slice(&[0, 0, 0, 0]);
                 continue;
             }
+            // moldura azul e fundo azul-marinho
+            let fill_cov = (0.5 - (sd_box + bw) * s).clamp(0.0, 1.0);
+            let mut c = mix(border, fill, fill_cov);
 
-            let grad = ((px + py) / 62.0).clamp(0.0, 1.0);
-            let mut r = blend_channel(24.0, 14.0, grad);
-            let mut g = blend_channel(34.0, 20.0, grad);
-            let mut b = blend_channel(52.0, 32.0, grad);
+            // hastes brancas
+            let d_left = dist_to_segment(px, py, xl, yt, xl, yb) - rad;
+            let d_right = dist_to_segment(px, py, xr, yt, xr, yb) - rad;
+            let bar_cov = (0.75 - d_left.min(d_right) * s).clamp(0.0, 1.0);
+            c = mix(c, white, bar_cov);
 
-            // Borda sutil azul no perímetro do emblema arredondado
-            let border_cov = ((1.0 - (sd_box + 0.85).abs()) * s).clamp(0.0, 1.0);
-            r = blend_channel(r, 72.0, border_cov * 0.90);
-            g = blend_channel(g, 162.0, border_cov * 0.90);
-            b = blend_channel(b, 245.0, border_cov * 0.90);
-
-            // Hastes verticais do "N" em branco frio
-            let d_left = dist_to_segment(px, py, 8.8, 22.2, 8.8, 9.8) - 1.65;
-            let d_right = dist_to_segment(px, py, 23.2, 22.2, 23.2, 9.8) - 1.65;
-            let pillar_cov = (0.75 - d_left.min(d_right) * s).clamp(0.0, 1.0);
-            r = blend_channel(r, 238.0, pillar_cov);
-            g = blend_channel(g, 245.0, pillar_cov);
-            b = blend_channel(b, 255.0, pillar_cov);
-
-            // Diagonal do "N" em ciano -> âmbar coral original do Neoveg
-            let d_diag = dist_to_segment(px, py, 9.0, 10.0, 23.0, 22.0) - 1.75;
+            // sombra suave da diagonal e a diagonal em degradê
+            let d_diag = dist_to_segment(px, py, xl, yt, xr, yb) - rad;
+            let shadow = (1.0 - d_diag / (rad * 0.9)).clamp(0.0, 1.0) * 0.35;
+            c = mix(c, [0.0, 0.0, 0.0], shadow * bar_cov);
+            let t = (((px - xl) * (xr - xl) + (py - yt) * (yb - yt)) / diag_len2).clamp(0.0, 1.0);
             let diag_cov = (0.75 - d_diag * s).clamp(0.0, 1.0);
-            let diag_t = ((px - 9.0) / 14.0).clamp(0.0, 1.0);
-            let dr = blend_channel(58.0, 255.0, diag_t);
-            let dg = blend_channel(196.0, 124.0, diag_t);
-            let db = blend_channel(255.0, 68.0, diag_t);
-            r = blend_channel(r, dr, diag_cov);
-            g = blend_channel(g, dg, diag_cov);
-            b = blend_channel(b, db, diag_cov);
+            c = mix(c, mix(cyan, orange, t), diag_cov);
 
-            rgba.push(f32_to_u8(r));
-            rgba.push(f32_to_u8(g));
-            rgba.push(f32_to_u8(b));
+            rgba.push(f32_to_u8(c[0]));
+            rgba.push(f32_to_u8(c[1]));
+            rgba.push(f32_to_u8(c[2]));
             rgba.push(f32_to_u8(outer_cov * 255.0));
         }
     }
@@ -867,9 +882,20 @@ mod tests {
         let at = |x: usize, y: usize| (y * 256 + x) * 4;
         assert_eq!(big.rgba[at(0, 0) + 3], 0);
         assert_eq!(big.rgba[at(128, 128) + 3], 255);
-        // haste esquerda: x = 8,8 da grade de 32 -> pixel 72 de 256
-        let haste = at(72, 128);
-        assert!(big.rgba[haste] > 200 && big.rgba[haste + 2] > 200);
+        // haste esquerda branca (x = 9,25 da grade de 32 -> pixel 78 de 256),
+        // abaixo da diagonal; a diagonal começa ciano e termina laranja
+        let haste = at(78, 150);
+        assert!(big.rgba[haste] > 200 && big.rgba[haste + 1] > 200 && big.rgba[haste + 2] > 200);
+        let ciano = at(80, 80);
+        assert!(
+            big.rgba[ciano + 2] > 200 && big.rgba[ciano] < 90,
+            "início ciano"
+        );
+        let laranja = at(176, 182);
+        assert!(
+            big.rgba[laranja] > 200 && big.rgba[laranja + 2] < 110,
+            "fim laranja"
+        );
         assert_eq!(icon_data_sized(0).width, ICON_SIDE_RANGE.0);
         assert_eq!(icon_data_sized(u32::MAX).width, ICON_SIDE_RANGE.1);
     }
