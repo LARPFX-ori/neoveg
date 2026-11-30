@@ -174,6 +174,7 @@ struct ParsedTrack {
     media_timescale: u64,
     media_duration: Option<Ticks>,
     edit_shift_ticks: i128,
+    edit_duration: Option<Ticks>,
     stbl: StblData,
 }
 
@@ -602,10 +603,10 @@ fn parse_mvhd(data: &[u8]) -> Result<(u64, Option<Ticks>)> {
     Ok((ts, dur_ticks))
 }
 
-fn parse_elst(data: &[u8], movie_ts: u64, media_ts: u64) -> i128 {
+fn parse_elst(data: &[u8], movie_ts: u64, media_ts: u64) -> (i128, Option<Ticks>) {
     let mut r = Reader::new(data);
     let Some(vf) = r.u32() else {
-        return 0;
+        return (0, None);
     };
     let ver = (vf >> 24) as u8;
     let count = r.u32().unwrap_or(0).min(1024);
@@ -630,10 +631,15 @@ fn parse_elst(data: &[u8], movie_ts: u64, media_ts: u64) -> i128 {
             let media_shift = scale_to_ticks(i128::from(media_time), 1, media_ts)
                 .map(|t| i128::from(t.0))
                 .unwrap_or(0);
-            return empty_delay_ticks.saturating_sub(media_shift);
+            let seg_ticks = if seg_dur > 0 {
+                scale_to_ticks(i128::from(seg_dur), 1, movie_ts)
+            } else {
+                None
+            };
+            return (empty_delay_ticks.saturating_sub(media_shift), seg_ticks);
         }
     }
-    empty_delay_ticks
+    (empty_delay_ticks, None)
 }
 
 fn parse_trak(data: &[u8], movie_ts: u64, depth: usize) -> Result<Option<ParsedTrack>> {
@@ -734,10 +740,13 @@ fn parse_trak(data: &[u8], movie_ts: u64, depth: usize) -> Result<Option<ParsedT
         stbl.height = tkhd_h;
     }
     let mut edit_shift_ticks = 0i128;
+    let mut edit_duration = None;
     if let Some(edts) = edts_box {
         for b in iter_boxes(edts, depth + 1)? {
             if &b.fourcc == b"elst" {
-                edit_shift_ticks = parse_elst(b.data, movie_ts, media_ts);
+                let (shift, dur) = parse_elst(b.data, movie_ts, media_ts);
+                edit_shift_ticks = shift;
+                edit_duration = dur;
                 break;
             }
         }
@@ -748,6 +757,7 @@ fn parse_trak(data: &[u8], movie_ts: u64, depth: usize) -> Result<Option<ParsedT
         media_timescale: media_ts,
         media_duration: media_dur,
         edit_shift_ticks,
+        edit_duration,
         stbl,
     }))
 }
@@ -1249,13 +1259,24 @@ pub(crate) fn parse_mp4<R: Read + Seek>(r: &mut R, len: u64) -> Result<DemuxInde
             } else {
                 None
             };
-        let tr_dur = tr.media_duration.or_else(|| {
+        let audio_edit_dur = if tr.kind == TrackKind::Audio {
+            tr.edit_duration
+        } else {
+            None
+        };
+        let tr_dur = audio_edit_dur.or(tr.media_duration).or_else(|| {
             if dur_sums[ti] > 0 {
                 scale_to_ticks(i128::from(dur_sums[ti]), 1, tr.media_timescale)
             } else {
                 None
             }
         });
+        let codec_delay = if tr.kind == TrackKind::Audio && tr.edit_shift_ticks < 0 {
+            let pos = (-tr.edit_shift_ticks).clamp(0, i128::from(i64::MAX)) as i64;
+            Ticks(pos)
+        } else {
+            Ticks::ZERO
+        };
         if let Some(td) = tr_dur {
             max_dur = Some(match max_dur {
                 Some(md) if md >= td => md,
@@ -1274,7 +1295,7 @@ pub(crate) fn parse_mp4<R: Read + Seek>(r: &mut R, len: u64) -> Result<DemuxInde
             fps,
             sample_rate: tr.stbl.sample_rate,
             channels: tr.stbl.channels,
-            codec_delay: Ticks::ZERO,
+            codec_delay,
         });
     }
 

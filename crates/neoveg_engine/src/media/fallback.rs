@@ -843,6 +843,14 @@ fn decode_fallback_audio(
         if track.extra.is_empty() {
             bail!("AAC sem AudioSpecificConfig (esds/CodecPrivate)");
         }
+        let delay_ticks = if track.codec_delay > Ticks::ZERO {
+            track.codec_delay
+        } else if let Some(first) = samples.first().filter(|s| s.pts < Ticks::ZERO) {
+            Ticks(first.pts.0.saturating_neg())
+        } else {
+            Ticks::ZERO
+        };
+        let target_dur = track.duration.filter(|d| *d > Ticks::ZERO);
         // decodificador de terceiros sobre entrada hostil: isolado (§0.6)
         return crate::util::guard("decodificação AAC", move || -> Result<_> {
             let mut params = CodecParameters::new();
@@ -854,6 +862,7 @@ fn decode_fallback_audio(
                 .map_err(|e| anyhow!("AAC não suportado: {e}"))?;
             let mut out = Vec::new();
             let (mut rate, mut chans) = (0u32, 0usize);
+            let mut skip_samples = 0usize;
             let mut truncated = false;
             let mut buf = Vec::new();
             for s in samples {
@@ -874,11 +883,24 @@ fn decode_fallback_audio(
                 };
                 let spec = *decoded.spec();
                 if rate == 0 {
-                    (rate, chans) = (spec.rate, spec.channels.count());
+                    (rate, chans) = (spec.rate, spec.channels.count().max(1));
+                    if delay_ticks > Ticks::ZERO && rate > 0 {
+                        // limita atraso inicial (priming) a 10 s contra cabeçalhos hostis (§0.4)
+                        let max_priming = (rate as usize).saturating_mul(10);
+                        let skip_frames =
+                            (delay_ticks.to_samples_round(rate).max(0) as usize).min(max_priming);
+                        skip_samples = skip_frames.saturating_mul(chans);
+                    }
                 }
                 let mut sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
                 sb.copy_interleaved_ref(decoded);
-                for &v in sb.samples() {
+                let mut pcm = sb.samples();
+                if skip_samples > 0 {
+                    let drop_n = skip_samples.min(pcm.len());
+                    skip_samples -= drop_n;
+                    pcm = pcm.get(drop_n..).unwrap_or(&[]);
+                }
+                for &v in pcm {
                     out.push(if v.is_finite() {
                         v.clamp(-4.0, 4.0)
                     } else {
@@ -895,6 +917,20 @@ fn decode_fallback_audio(
             }
             if out.is_empty() || rate == 0 {
                 bail!("AAC embutido sem amostras");
+            }
+            // apara o preenchimento final (encoder padding) até 4 quadros AAC quando a duração é conhecida
+            if !truncated {
+                if let Some(dur) = target_dur {
+                    let target_frames = dur.to_samples_round(rate).max(0) as usize;
+                    let target_samples = target_frames.saturating_mul(chans);
+                    let max_pad = 4096usize.saturating_mul(chans);
+                    if target_samples > 0
+                        && out.len() > target_samples
+                        && out.len() - target_samples <= max_pad
+                    {
+                        out.truncate(target_samples);
+                    }
+                }
             }
             Ok((
                 AudioData::from_interleaved(rate, chans.max(1), &out),
@@ -951,10 +987,199 @@ fn parse_xiph_vorbis_private(extra: &[u8]) -> Result<(&[u8], &[u8], &[u8])> {
     Ok((p0, p1, p2))
 }
 
-/// Abre um contêiner MP4/MOV/MKV/WEBM usando exclusivamente o demuxer e
-/// decodificadores fallback em Rust puro.
+/// Tabela de taxas de amostragem ISO/IEC 14496-3 (índices 0..=12).
+const ADTS_SAMPLE_RATES: [u32; 13] = [
+    96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000,
+    7_350,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AdtsFrameHeader {
+    header_len: usize,
+    frame_len: usize,
+    sample_rate: u32,
+    asc: [u8; 2],
+}
+
+/// Avança por um cabeçalho ID3v2 opcional no início de um arquivo `.aac` ADTS.
+fn skip_id3v2_prefix(data: &[u8]) -> usize {
+    if data.len() >= 10 && data.get(0..3) == Some(b"ID3") {
+        let flags = data[5];
+        let b0 = data[6];
+        let b1 = data[7];
+        let b2 = data[8];
+        let b3 = data[9];
+        if (b0 | b1 | b2 | b3) & 0x80 == 0 {
+            let tag_size = ((usize::from(b0) & 0x7F) << 21)
+                | ((usize::from(b1) & 0x7F) << 14)
+                | ((usize::from(b2) & 0x7F) << 7)
+                | (usize::from(b3) & 0x7F);
+            let footer = if flags & 0x10 != 0 { 10 } else { 0 };
+            let end = 10usize.saturating_add(tag_size).saturating_add(footer);
+            if end < data.len() {
+                return end;
+            }
+        }
+    }
+    0
+}
+
+/// Analisa um cabeçalho ADTS (ISO/IEC 14496-3 / 13818-7, 7 ou 9 bytes com CRC).
+fn parse_adts_header(buf: &[u8]) -> Option<AdtsFrameHeader> {
+    if buf.len() < 7 {
+        return None;
+    }
+    if buf[0] != 0xFF || (buf[1] & 0xF0) != 0xF0 || (buf[1] & 0x06) != 0 {
+        return None;
+    }
+    let protection_absent = (buf[1] & 0x01) != 0;
+    let header_len = if protection_absent { 7 } else { 9 };
+    if buf.len() < header_len {
+        return None;
+    }
+    let obj_type = ((buf[2] >> 6) & 0x03).saturating_add(1);
+    let sr_idx = ((buf[2] >> 2) & 0x0F) as usize;
+    let &sample_rate = ADTS_SAMPLE_RATES.get(sr_idx)?;
+    let chan_cfg = ((buf[2] & 0x01) << 2) | ((buf[3] >> 6) & 0x03);
+    if chan_cfg == 0 || chan_cfg > 6 {
+        return None;
+    }
+    let frame_len = (usize::from(buf[3] & 0x03) << 11)
+        | (usize::from(buf[4]) << 3)
+        | usize::from((buf[5] >> 5) & 0x07);
+    if frame_len < header_len || frame_len > buf.len() {
+        return None;
+    }
+    let sr_idx_u8 = sr_idx as u8;
+    let asc = [
+        (obj_type << 3) | (sr_idx_u8 >> 1),
+        ((sr_idx_u8 & 1) << 7) | (chan_cfg << 3),
+    ];
+    Some(AdtsFrameHeader {
+        header_len,
+        frame_len,
+        sample_rate,
+        asc,
+    })
+}
+
+/// Decodifica um fluxo AAC ADTS (`.aac`) em memória usando `symphonia-codec-aac`.
+fn decode_adts_bytes(data: &[u8]) -> Result<(AudioData, bool)> {
+    let start = skip_id3v2_prefix(data);
+    let mut pos = start;
+    // exige cabeçalho ADTS válido nos primeiros 4 KiB após o prefixo ID3v2
+    let scan_end = start.saturating_add(4096).min(data.len());
+    let first_hdr = loop {
+        if pos >= scan_end {
+            bail!("arquivo não contém quadros AAC ADTS válidos");
+        }
+        if let Some(h) = data.get(pos..).and_then(parse_adts_header) {
+            // confirma o quadro seguinte (quando há mais bytes) para evitar falso sync
+            let next_pos = pos.saturating_add(h.frame_len);
+            if next_pos == data.len() || data.get(next_pos..).and_then(parse_adts_header).is_some()
+            {
+                break h;
+            }
+        }
+        pos += 1;
+    };
+
+    let bytes = data.get(pos..).unwrap_or(&[]).to_vec();
+    crate::util::guard("decodificação AAC ADTS", move || -> Result<_> {
+        let mut params = CodecParameters::new();
+        params
+            .for_codec(CODEC_TYPE_AAC)
+            .with_sample_rate(first_hdr.sample_rate)
+            .with_extra_data(first_hdr.asc.to_vec().into_boxed_slice());
+        let mut dec = AacDecoder::try_new(&params, &DecoderOptions::default())
+            .map_err(|e| anyhow!("AAC ADTS não suportado: {e}"))?;
+        let mut out = Vec::new();
+        let (mut rate, mut chans) = (0u32, 0usize);
+        let mut truncated = false;
+        let mut cur = 0usize;
+        let mut bad_bytes = 0usize;
+        while cur < bytes.len() {
+            let Some(hdr) = bytes.get(cur..).and_then(parse_adts_header) else {
+                cur += 1;
+                bad_bytes += 1;
+                if bad_bytes > 8192 {
+                    break;
+                }
+                continue;
+            };
+            bad_bytes = 0;
+            let payload = bytes
+                .get(cur.saturating_add(hdr.header_len)..cur.saturating_add(hdr.frame_len))
+                .unwrap_or(&[]);
+            cur = cur.saturating_add(hdr.frame_len);
+            if payload.is_empty() {
+                continue;
+            }
+            let decoded = match dec.decode(&Packet::new_from_slice(0, 0, 0, payload)) {
+                Ok(d) => d,
+                Err(SymphoniaError::DecodeError(_)) => continue,
+                Err(e) => bail!("AAC ADTS inválido: {e}"),
+            };
+            let spec = *decoded.spec();
+            if rate == 0 {
+                (rate, chans) = (spec.rate, spec.channels.count().max(1));
+            }
+            let mut sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            sb.copy_interleaved_ref(decoded);
+            for &v in sb.samples() {
+                out.push(if v.is_finite() {
+                    v.clamp(-4.0, 4.0)
+                } else {
+                    0.0
+                });
+                if out.len() >= MAX_SAMPLES {
+                    truncated = true;
+                    break;
+                }
+            }
+            if truncated {
+                break;
+            }
+        }
+        if out.is_empty() || rate == 0 {
+            bail!("AAC ADTS sem amostras decodificadas");
+        }
+        Ok((AudioData::from_interleaved(rate, chans, &out), truncated))
+    })
+    .map_err(|e| anyhow!(e))?
+}
+
+fn open_adts_file(path: &Path) -> Result<SystemLoaded> {
+    let f = File::open(path).with_context(|| format!("falha ao abrir {}", path.display()))?;
+    let mut data = Vec::new();
+    f.take((MAX_AUDIO_STREAM_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() > MAX_AUDIO_STREAM_BYTES {
+        bail!("arquivo AAC ADTS excede o limite de 128 MiB");
+    }
+    let (audio, audio_truncated) = decode_adts_bytes(&data)?;
+    let duration = Some(audio.duration());
+    Ok(SystemLoaded {
+        backend: "Rust Fallback",
+        duration,
+        video: None,
+        audio: Some(audio),
+        audio_truncated,
+    })
+}
+
+/// Abre um contêiner MP4/MOV/MKV/WEBM (ou fluxo AAC ADTS `.aac`) usando
+/// exclusivamente o demuxer e decodificadores fallback em Rust puro.
 pub fn open_media(path: &Path) -> Result<SystemLoaded> {
-    let idx = demux::demux_file(path)?;
+    let idx = match demux::demux_file(path) {
+        Ok(idx) => idx,
+        Err(demux_err) => {
+            if let Ok(loaded) = open_adts_file(path) {
+                return Ok(loaded);
+            }
+            return Err(demux_err);
+        }
+    };
     let mut video: Option<Arc<dyn SystemVideoReader>> = None;
     let mut video_err: Option<String> = None;
     for (ti, tr) in idx.tracks.iter().enumerate() {
@@ -1112,12 +1337,92 @@ mod tests {
                 .audio
                 .unwrap_or_else(|| panic!("{name}: áudio AAC não decodificado"));
             assert_eq!(a.sample_rate, 48_000, "{name}");
-            // 1 s de seno a 48 kHz (com folga para priming e o último quadro AAC)
+            // 1 s de seno a 48 kHz; com compensação de priming/padding fica rente a 48 000 quadros
             assert!(
-                (46_000..=51_000).contains(&a.frames()),
+                (47_000..=49_500).contains(&a.frames()),
                 "{name}: {} quadros",
                 a.frames()
             );
+        }
+    }
+
+    #[test]
+    fn fallback_decodifica_aac_adts_avulso_e_entradas_hostis() {
+        // Cabeçalho ADTS sintético MPEG-4 LC 48 kHz estéreo (sr_idx=3, chan=2, len=16)
+        let mut fake = [0u8; 16];
+        fake[0] = 0xFF;
+        fake[1] = 0xF1;
+        fake[2] = (1 << 6) | (3 << 2);
+        fake[3] = 2 << 6;
+        fake[4] = 16 >> 3;
+        fake[5] = (16 & 7) << 5;
+        let h = parse_adts_header(&fake).expect("cabeçalho ADTS válido");
+        assert_eq!(h.header_len, 7);
+        assert_eq!(h.frame_len, 16);
+        assert_eq!(h.sample_rate, 48_000);
+        assert_eq!(h.asc, [0x11, 0x90]);
+
+        // MPEG-2 ADTS com CRC (9 bytes)
+        let mut fake_crc = fake;
+        fake_crc[1] = 0xF8;
+        let h_crc = parse_adts_header(&fake_crc).expect("ADTS MPEG-2 com CRC");
+        assert_eq!(h_crc.header_len, 9);
+
+        // Prefixo ID3v2 (10 + 4 bytes) é pulado sem pânico
+        let mut with_id3 = b"ID3\x03\x00\x00\x00\x00\x00\x04xxxx".to_vec();
+        with_id3.extend_from_slice(&fake);
+        assert_eq!(skip_id3v2_prefix(&with_id3), 14);
+
+        // Entradas truncadas e lixo nunca entram em pânico
+        for n in 0..=fake.len() {
+            assert!(std::panic::catch_unwind(|| decode_adts_bytes(&fake[..n])).is_ok());
+        }
+        assert!(decode_adts_bytes(&[0xAA; 64]).is_err());
+
+        // Fixture real gerado pelo ffmpeg (`oracle_aac.aac`)
+        let p =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/oracle_aac.aac");
+        if p.exists() {
+            let loaded = open_media(&p).expect("fallback deve decodificar .aac ADTS");
+            let a = loaded.audio.expect("áudio ADTS");
+            assert_eq!(a.sample_rate, 48_000);
+            assert!(a.frames() > 1000, "poucos quadros ADTS: {}", a.frames());
+        }
+
+        // Priming delay (`codec_delay`) remove exatamente os quadros iniciais do AAC embutido
+        let mp4 =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/demux_frag.mp4");
+        if mp4.exists() {
+            let idx = demux::demux_file(&mp4).expect("demux mp4");
+            if let Some((ti, tr)) = idx
+                .tracks
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.kind == TrackKind::Audio)
+            {
+                let samples: Vec<DemuxSample> = idx.samples_for_track(ti).copied().collect();
+                let mut tr_no_delay = tr.clone();
+                tr_no_delay.codec_delay = Ticks::ZERO;
+                tr_no_delay.duration = None;
+                let samples_zero: Vec<DemuxSample> = samples
+                    .iter()
+                    .map(|s| DemuxSample {
+                        pts: Ticks::ZERO,
+                        ..*s
+                    })
+                    .collect();
+                let (raw_a, _) =
+                    decode_fallback_audio(&mp4, &tr_no_delay, &samples_zero).expect("sem priming");
+                let mut tr_with_delay = tr_no_delay.clone();
+                tr_with_delay.codec_delay = Ticks::from_samples(1024, raw_a.sample_rate);
+                let (trim_a, _) = decode_fallback_audio(&mp4, &tr_with_delay, &samples_zero)
+                    .expect("com priming");
+                assert_eq!(
+                    raw_a.frames().saturating_sub(trim_a.frames()),
+                    1024,
+                    "priming de 1024 amostras deve remover exatamente 1024 quadros iniciais"
+                );
+            }
         }
     }
 
