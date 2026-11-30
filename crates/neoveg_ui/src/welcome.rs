@@ -1030,6 +1030,8 @@ impl App {
                             WelcomeSection::NewProject => draw_new_project_pane(
                                 &mut right_ui,
                                 &mut state,
+                                workflow,
+                                recents.is_empty(),
                                 &theme,
                                 lang,
                                 compact_w,
@@ -1195,9 +1197,12 @@ impl App {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_new_project_pane(
     ui: &mut egui::Ui,
     state: &mut WelcomeState,
+    workflow: WorkflowMode,
+    show_layout_picker: bool,
     theme: &ThemeColors,
     lang: Language,
     compact_w: bool,
@@ -1344,6 +1349,26 @@ fn draw_new_project_pane(
                                 }
                             });
                     });
+
+                    if show_layout_picker {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_sized(
+                                [label_w, 22.0],
+                                egui::Label::new(format!("{}:", tr(lang, "Layout"))),
+                            );
+                            for m in WorkflowMode::ALL {
+                                if ui
+                                    .radio(workflow == m, m.label_in(lang))
+                                    .on_hover_text(m.description_in(lang))
+                                    .clicked()
+                                    && workflow != m
+                                {
+                                    act = WelcomeAction::SetWorkflow(m);
+                                }
+                            }
+                        });
+                    }
 
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -1693,5 +1718,33 @@ mod tests {
 
         app.dismiss_welcome();
         assert!(!app.is_welcome_open());
+    }
+
+    #[test]
+    fn escolha_de_layout_aparece_na_primeira_tela_de_novo_projeto_sem_recentes() {
+        use egui_kittest::kittest::Queryable;
+        use egui_kittest::Harness;
+
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 820.0))
+            .build_eframe(|cc| {
+                let mut app = crate::kittest_tests::build_ready_app(cc);
+                app.prefs.recent_projects.clear();
+                app.prefs.workflow_mode = WorkflowMode::Classic;
+                app.open_welcome();
+                app
+            });
+
+        harness.run_steps(2);
+        assert_eq!(harness.state().welcome.section, WelcomeSection::NewProject);
+        assert_eq!(harness.state().prefs.workflow_mode, WorkflowMode::Classic);
+
+        // Sem precisar trocar para "Abrir Projeto", o seletor de layout está visível e clicável
+        harness.get_by_label("Intermediário").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().prefs.workflow_mode,
+            WorkflowMode::Intermediate
+        );
     }
 }
