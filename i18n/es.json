@@ -3260,6 +3260,10 @@
   "Posição Y:": "Posición Y:",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Restringe los efectos del evento al área enmascarada en lugar de recortar el vídeo",
   "Travar proporção (segure Ctrl ao arrastar para alternar)": "Bloquear relación de aspecto (mantén Ctrl al arrastrar para alternar)",
+  "Rolar para a esquerda": "Desplazar a la izquierda",
+  "Rolar para a direita": "Desplazar a la derecha",
+  "Ampliar a linha do tempo (Ctrl+roda)": "Ampliar la línea de tiempo (Ctrl+rueda)",
+  "Reduzir a linha do tempo (Ctrl+roda)": "Reducir la línea de tiempo (Ctrl+rueda)",
   "Abrir automaticamente o último projeto ao iniciar": "Abrir automáticamente el último proyecto al iniciar",
   "Reabre o projeto que estava aberto quando o programa foi fechado": "Vuelve a abrir el proyecto que estaba abierto al cerrar el programa",
   "Nenhum projeto recente ainda. Escolha o layout da janela:": "Aún no hay proyectos recientes. Elija el diseño de la ventana:"

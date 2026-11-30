@@ -3260,6 +3260,10 @@
   "Posição Y:": "Position Y:",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Restricts event effects to the masked area instead of cropping video alpha",
   "Travar proporção (segure Ctrl ao arrastar para alternar)": "Lock aspect ratio (hold Ctrl while dragging to toggle)",
+  "Rolar para a esquerda": "Scroll left",
+  "Rolar para a direita": "Scroll right",
+  "Ampliar a linha do tempo (Ctrl+roda)": "Zoom in the timeline (Ctrl+wheel)",
+  "Reduzir a linha do tempo (Ctrl+roda)": "Zoom out the timeline (Ctrl+wheel)",
   "Abrir automaticamente o último projeto ao iniciar": "Automatically open last project on startup",
   "Reabre o projeto que estava aberto quando o programa foi fechado": "Reopens the project that was open when the program was closed",
   "Nenhum projeto recente ainda. Escolha o layout da janela:": "No recent projects yet. Choose the window layout:"
