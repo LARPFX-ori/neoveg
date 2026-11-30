@@ -12,6 +12,7 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Pos2, Rect, Sense, Sha
 use neoveg_common::curve::{Curve, Keyframe, Keyframes};
 use neoveg_common::i18n::{tr, tr_args, Language};
 use neoveg_common::time::Ticks;
+use neoveg_engine::mask::MaskFeatherType;
 use neoveg_engine::model::PanCropKey;
 
 /// Ferramenta da barra vertical.
@@ -32,6 +33,10 @@ pub(crate) enum MaskTool {
     AddAnchor,
     DelAnchor,
     SplitTangent,
+    /// Arrastar desenha um retângulo (Shift quadrado, Ctrl do centro, Alt arredondado).
+    Rect,
+    /// Arrastar desenha uma oval (Shift círculo, Ctrl do centro).
+    Oval,
 }
 
 /// Arrasto em andamento no modo de máscara Bézier.
@@ -42,6 +47,14 @@ enum MaskDrag {
     HandleOut(usize),
     /// Arrasto imediatamente após inserir nova âncora: puxa tangentes simétricas.
     NewAnchorTangents(usize),
+    /// Retângulo ou oval sendo desenhado a partir de `start` (pixels do quadro).
+    NewShape {
+        start: Vec2,
+        oval: bool,
+        /// Quando `true`, o primeiro quadro válido cria uma nova máscara em vez de
+        /// substituir a máscara já preenchida.
+        add_new: bool,
+    },
     Whole {
         start_ptr: Vec2,
         start_path: neoveg_engine::mask::MaskPath,
@@ -191,6 +204,106 @@ const F_SHAPE: [(f32, f32); 10] = [
     (-0.18, 0.45),
     (-0.30, 0.45),
 ];
+
+/// Tamanho da barrinha flutuante da máscara (botões + controle deslizante).
+const MASK_BAR_SIZE: Vec2 = vec2(150.0, 52.0);
+
+/// Onde fica a barrinha da máscara: centrada logo abaixo da forma `bb` ou, sem
+/// espaço embaixo, logo acima; sempre dentro da área de trabalho `area`.
+fn mask_bar_rect(bb: Rect, area: Rect) -> Rect {
+    let gap = 8.0;
+    let y = if bb.bottom() + gap + MASK_BAR_SIZE.y <= area.bottom() {
+        bb.bottom() + gap
+    } else {
+        bb.top() - gap - MASK_BAR_SIZE.y
+    };
+    let x = bb.center().x - MASK_BAR_SIZE.x * 0.5;
+    // sem clamp: os limites podem se cruzar numa área menor que a barrinha
+    let x = x.min(area.right() - MASK_BAR_SIZE.x).max(area.left());
+    let y = y.min(area.bottom() - MASK_BAR_SIZE.y).max(area.top());
+    Rect::from_min_size(pos2(x, y), MASK_BAR_SIZE)
+}
+
+/// Altura em pixels de cada faixa do escurecimento fora da máscara.
+const MASK_SHADE_ROW: f32 = 2.0;
+
+/// Trechos `(xa, xb)` da linha horizontal `y`, entre `x0` e `x1`, que ficam fora
+/// do polígono fechado (ou dentro, com `inside`), pela regra par-ímpar.
+fn scanline_spans(poly: &[Pos2], y: f32, x0: f32, x1: f32, inside: bool) -> Vec<(f32, f32)> {
+    let n = poly.len();
+    let mut xs: Vec<f32> = Vec::new();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a.y > y) != (b.y > y) {
+            let x = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if x.is_finite() {
+                xs.push(x.clamp(x0, x1));
+            }
+        }
+    }
+    xs.sort_by(f32::total_cmp);
+    let dentro: Vec<(f32, f32)> = xs.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b)).collect();
+    if inside {
+        return dentro.into_iter().filter(|(a, b)| b > a).collect();
+    }
+    let mut fora = Vec::with_capacity(dentro.len() + 1);
+    let mut cur = x0;
+    for (a, b) in dentro {
+        if a > cur {
+            fora.push((cur, a));
+        }
+        cur = cur.max(b);
+    }
+    if x1 > cur {
+        fora.push((cur, x1));
+    }
+    fora
+}
+
+/// Forma desenhada arrastando de `a` até `b` (pixels do quadro `frame`) com as
+/// ferramentas de retângulo/oval, como no VEGAS Pro: Shift força quadrado ou
+/// círculo, Ctrl desenha a partir do centro e Alt arredonda os cantos do
+/// retângulo. Arraste curto demais não cria nada.
+fn mask_shape_from_drag(
+    oval: bool,
+    a: Vec2,
+    b: Vec2,
+    frame: Vec2,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+) -> Option<neoveg_engine::mask::MaskPath> {
+    use neoveg_engine::mask::MaskPath;
+    let (fw, fh) = (frame.x.max(1.0), frame.y.max(1.0));
+    let mut d = b - a;
+    if !d.is_finite() {
+        return None;
+    }
+    if shift {
+        let m = d.x.abs().max(d.y.abs());
+        d = vec2(m.copysign(d.x), m.copysign(d.y));
+    }
+    let (c, h) = if ctrl {
+        (a, d.abs())
+    } else {
+        (a + d * 0.5, d.abs() * 0.5)
+    };
+    if h.x < 2.0 || h.y < 2.0 {
+        return None;
+    }
+    let (cn, hn) = ([c.x / fw, c.y / fh], [h.x / fw, h.y / fh]);
+    Some(if oval {
+        MaskPath::ellipse(cn, hn)
+    } else {
+        let p0 = [cn[0] - hn[0], cn[1] - hn[1]];
+        let p1 = [cn[0] + hn[0], cn[1] + hn[1]];
+        if alt {
+            MaskPath::rounded_rect(p0, p1, hn[0].min(hn[1]) * 0.3)
+        } else {
+            MaskPath::rect(p0, p1)
+        }
+    })
+}
 
 fn dashed_closed(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
     let mut v = pts.to_vec();
@@ -821,6 +934,33 @@ impl App {
                         st.tool = PcTool::Normal;
                         st.mask_tool = MaskTool::SplitTangent;
                     }
+                    for (tool, icon, tip) in [
+                        (
+                            MaskTool::Rect,
+                            Icon::MaskRect,
+                            "Máscara retangular ou quadrada: arraste (Shift quadrado, Ctrl a partir do centro, Alt cantos arredondados)",
+                        ),
+                        (
+                            MaskTool::Oval,
+                            Icon::MaskOval,
+                            "Máscara oval ou circular: arraste (Shift círculo, Ctrl a partir do centro)",
+                        ),
+                    ] {
+                        if icons::icon_button(
+                            ui,
+                            icon,
+                            None,
+                            st.tool == PcTool::Normal && st.mask_tool == tool,
+                            true,
+                            th,
+                        )
+                        .on_hover_text(tr(lang, tip))
+                        .clicked()
+                        {
+                            st.tool = PcTool::Normal;
+                            st.mask_tool = tool;
+                        }
+                    }
                 }
                 paint_bar_sep(ui);
                 if ui
@@ -1255,6 +1395,30 @@ impl App {
                         ) {
                             layers_changed = true;
                         }
+                        kf_window::prop_row(ui, tr(lang, "Tipo de suavização:"), |ui| {
+                            let nome = |t: MaskFeatherType| match t {
+                                MaskFeatherType::Inside => tr(lang, "Dentro"),
+                                MaskFeatherType::Both => tr(lang, "Nos dois lados"),
+                                MaskFeatherType::Outside => tr(lang, "Fora"),
+                            };
+                            egui::ComboBox::from_id_salt("pc_mask_feather_type")
+                                .selected_text(nome(md.feather_type))
+                                .show_ui(ui, |ui| {
+                                    for t in [
+                                        MaskFeatherType::Inside,
+                                        MaskFeatherType::Both,
+                                        MaskFeatherType::Outside,
+                                    ] {
+                                        if ui
+                                            .selectable_label(md.feather_type == t, nome(t))
+                                            .clicked()
+                                        {
+                                            md.feather_type = t;
+                                            m_changed = true;
+                                        }
+                                    }
+                                });
+                        });
                         let mut op_pct = layer.opacity * 100.0;
                         if kf_window::prop_num(
                             ui,
@@ -1540,6 +1704,35 @@ impl App {
                 .unwrap_or_else(neoveg_engine::mask::BezierMaskData::empty);
             let layers = mask_data.evaluate_layers_at(local);
             let sel_idx = st.selected_mask.min(layers.len().saturating_sub(1));
+
+            // como no VEGAS Pro, a área de trabalho escurece o que a máscara selecionada esconde
+            if let Some(active_layer) = layers.get(sel_idx) {
+                if ev.pan_crop_mask_enabled && active_layer.path.has_area() {
+                    let spoly: Vec<Pos2> = active_layer
+                        .path
+                        .flatten(16)
+                        .iter()
+                        .map(|p| sc(vec2(p[0] * frame.x, p[1] * frame.y)))
+                        .collect();
+                    let fr = Rect::from_two_pos(sc(Vec2::ZERO), sc(frame)).intersect(rect);
+                    let shade = Color32::from_black_alpha(130);
+                    let mut y = fr.top();
+                    while y < fr.bottom() {
+                        let y1 = (y + MASK_SHADE_ROW).min(fr.bottom());
+                        let mid = (y + y1) * 0.5;
+                        for (xa, xb) in
+                            scanline_spans(&spoly, mid, fr.left(), fr.right(), active_layer.invert)
+                        {
+                            painter.rect_filled(
+                                Rect::from_min_max(pos2(xa, y), pos2(xb, y1)),
+                                0.0,
+                                shade,
+                            );
+                        }
+                        y = y1;
+                    }
+                }
+            }
 
             // caminho do movimento da máscara selecionada entre quadros-chave
             if st.mask_mode && mask_data.keyframes.len() >= 2 {
@@ -1860,6 +2053,9 @@ impl App {
                     (None, MaskTool::AddAnchor) => crate::cursors::NeovegCursor::MaskPenAdd,
                     (None, MaskTool::DelAnchor) => crate::cursors::NeovegCursor::MaskPenDel,
                     (None, MaskTool::SplitTangent) => crate::cursors::NeovegCursor::MaskVertex,
+                    (None, MaskTool::Rect | MaskTool::Oval) => {
+                        crate::cursors::NeovegCursor::System(egui::CursorIcon::Crosshair)
+                    }
                     (None, MaskTool::Normal) => {
                         if hit_handle.is_some() {
                             crate::cursors::NeovegCursor::MaskVertex
@@ -1996,6 +2192,22 @@ impl App {
                                     });
                                 }
                             }
+                            MaskTool::Rect | MaskTool::Oval => {
+                                // o egui só declara o arraste depois de alguns pixels:
+                                // a forma começa onde o botão foi apertado
+                                let start = ui
+                                    .input(|i| i.pointer.press_origin())
+                                    .map_or(p, |o| ws.to_frame(rect, frame, o));
+                                let add_new = mpath.has_area()
+                                    && md.mask_count() < neoveg_engine::mask::MAX_MASKS_PER_EVENT;
+                                st.selected_mask_vertex = None;
+                                st.mask_box_selected = false;
+                                st.drag_mask = Some(MaskDrag::NewShape {
+                                    start,
+                                    oval: st.mask_tool == MaskTool::Oval,
+                                    add_new,
+                                });
+                            }
                             MaskTool::DelAnchor => {}
                         }
                     }
@@ -2045,6 +2257,42 @@ impl App {
                                     let dy = (pn[1] - v.point[1]).clamp(-1.5, 1.5);
                                     v.handle_out = [dx, dy];
                                     v.handle_in = [-dx, -dy];
+                                    layers_dirty = true;
+                                }
+                            }
+                            MaskDrag::NewShape {
+                                start,
+                                oval,
+                                add_new,
+                            } => {
+                                if let Some(path) = mask_shape_from_drag(
+                                    oval,
+                                    start,
+                                    p,
+                                    vec2(fw, fh),
+                                    shift,
+                                    ctrl,
+                                    alt,
+                                ) {
+                                    if add_new
+                                        && md.mask_count()
+                                            < neoveg_engine::mask::MAX_MASKS_PER_EVENT
+                                    {
+                                        let ni = md.add_mask(
+                                            neoveg_engine::mask::MaskLayer::from_path(path.clone()),
+                                        );
+                                        layers = md.evaluate_layers_at(local);
+                                        sel_idx = ni;
+                                        st.selected_mask = sel_idx;
+                                        st.drag_mask = Some(MaskDrag::NewShape {
+                                            start,
+                                            oval,
+                                            add_new: false,
+                                        });
+                                    }
+                                    mpath = path;
+                                    st.mask_box_selected = true;
+                                    st.mask_rot_deg = 0.0;
                                     layers_dirty = true;
                                 }
                             }
@@ -2142,6 +2390,7 @@ impl App {
                                 layers_dirty = true;
                             }
                         }
+                        MaskTool::Rect | MaskTool::Oval => {}
                         MaskTool::AddAnchor => {
                             if mpath.close_on_first(hit_v) {
                                 st.mask_box_selected = true;
@@ -2353,6 +2602,92 @@ impl App {
                     ui.close_menu();
                 }
             });
+
+            // barrinha flutuante sob a máscara fechada selecionada, como no VEGAS Pro:
+            // positiva/negativa, tipo de suavização e quantidade
+            if mpath.has_area() && st.drag_mask.is_none() {
+                if let Some(active_layer) = layers.get_mut(sel_idx) {
+                    let pts: Vec<Pos2> = mpath
+                        .flatten(8)
+                        .iter()
+                        .map(|q| ws.to_screen(rect, frame, vec2(q[0] * fw, q[1] * fh)))
+                        .collect();
+                    let bar = mask_bar_rect(Rect::from_points(&pts), rect);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+                        egui::Frame::popup(ui.style())
+                            .inner_margin(3.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
+                                ui.horizontal(|ui| {
+                                    for (neg, icon, tip) in [
+                                        (false, Icon::MaskPositive, "Máscara positiva"),
+                                        (true, Icon::MaskNegative, "Máscara negativa"),
+                                    ] {
+                                        if icons::icon_button(
+                                            ui,
+                                            icon,
+                                            None,
+                                            active_layer.invert == neg,
+                                            true,
+                                            &self.theme,
+                                        )
+                                        .on_hover_text(tr(lang, tip))
+                                        .clicked()
+                                            && active_layer.invert != neg
+                                        {
+                                            active_layer.invert = neg;
+                                            layers_dirty = true;
+                                        }
+                                    }
+                                    ui.add_space(8.0);
+                                    for (ft, icon, tip) in [
+                                        (
+                                            MaskFeatherType::Inside,
+                                            Icon::FeatherInside,
+                                            "Suavizar dentro",
+                                        ),
+                                        (
+                                            MaskFeatherType::Both,
+                                            Icon::FeatherBoth,
+                                            "Suavizar nos dois lados",
+                                        ),
+                                        (
+                                            MaskFeatherType::Outside,
+                                            Icon::FeatherOutside,
+                                            "Suavizar fora",
+                                        ),
+                                    ] {
+                                        if icons::icon_button(
+                                            ui,
+                                            icon,
+                                            None,
+                                            md.feather_type == ft,
+                                            true,
+                                            &self.theme,
+                                        )
+                                        .on_hover_text(tr(lang, tip))
+                                        .clicked()
+                                            && md.feather_type != ft
+                                        {
+                                            md.feather_type = ft;
+                                            md_dirty = true;
+                                        }
+                                    }
+                                });
+                                ui.spacing_mut().slider_width = MASK_BAR_SIZE.x - 12.0;
+                                let mut fv = active_layer.feather;
+                                if ui
+                                    .add(egui::Slider::new(&mut fv, 0.0..=100.0).show_value(false))
+                                    .on_hover_text(tr(lang, "Suavização da máscara"))
+                                    .changed()
+                                {
+                                    active_layer.feather = fv;
+                                    layers_dirty = true;
+                                }
+                            });
+                    });
+                }
+            }
 
             if layers_dirty {
                 if let Some(layer) = layers.get_mut(sel_idx) {
@@ -2819,6 +3154,108 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retangulo_e_oval_por_arraste_seguem_os_modificadores_do_vegas() {
+        use super::mask_shape_from_drag;
+        let frame = egui::vec2(1000.0, 500.0);
+        let a = egui::vec2(100.0, 100.0);
+        let b = egui::vec2(300.0, 200.0);
+        let bbox = |p: &neoveg_engine::mask::MaskPath| {
+            let pts = p.flatten(8);
+            let xs = pts.iter().map(|q| q[0]);
+            let ys = pts.iter().map(|q| q[1]);
+            (
+                xs.clone().fold(f32::INFINITY, f32::min),
+                xs.fold(f32::NEG_INFINITY, f32::max),
+                ys.clone().fold(f32::INFINITY, f32::min),
+                ys.fold(f32::NEG_INFINITY, f32::max),
+            )
+        };
+        let near = |x: f32, y: f32| (x - y).abs() < 1e-3;
+
+        // arraste simples: canto a canto
+        let r = mask_shape_from_drag(false, a, b, frame, false, false, false).expect("rect");
+        let (x0, x1, y0, y1) = bbox(&r);
+        assert!(near(x0, 0.1) && near(x1, 0.3) && near(y0, 0.2) && near(y1, 0.4));
+        assert_eq!(r.vertices.len(), 4);
+
+        // Shift: quadrado em pixels (200x200), mesmo com quadro 2:1
+        let q = mask_shape_from_drag(false, a, b, frame, true, false, false).expect("quadrado");
+        let (x0, x1, y0, y1) = bbox(&q);
+        assert!(near((x1 - x0) * 1000.0, (y1 - y0) * 500.0));
+
+        // Ctrl: o ponto inicial é o centro
+        let c = mask_shape_from_drag(true, a, b, frame, false, true, false).expect("oval");
+        let (x0, x1, y0, y1) = bbox(&c);
+        assert!(near((x0 + x1) * 0.5, 0.1) && near((y0 + y1) * 0.5, 0.2));
+        assert!(near(x1 - x0, 0.4));
+
+        // Alt: cantos arredondados
+        let ra = mask_shape_from_drag(false, a, b, frame, false, false, true).expect("arred.");
+        assert!(ra.vertices.len() > 4);
+
+        // arraste curto ou não finito não cria máscara
+        assert!(mask_shape_from_drag(false, a, a, frame, false, false, false).is_none());
+        let nan = egui::vec2(f32::NAN, 1.0);
+        assert!(mask_shape_from_drag(true, a, nan, frame, true, true, true).is_none());
+    }
+
+    #[test]
+    fn barrinha_da_mascara_fica_sob_a_forma_e_dentro_da_area() {
+        use super::{mask_bar_rect, MASK_BAR_SIZE};
+        use egui::{pos2, Rect};
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0));
+        // espaço embaixo: centrada logo abaixo
+        let bb = Rect::from_min_max(pos2(300.0, 100.0), pos2(500.0, 300.0));
+        let r = mask_bar_rect(bb, area);
+        assert_eq!(r.top(), 308.0);
+        assert_eq!(r.center().x, 400.0);
+        // forma encostada embaixo: a barrinha sobe para cima da forma
+        let bb = Rect::from_min_max(pos2(300.0, 400.0), pos2(500.0, 590.0));
+        assert_eq!(mask_bar_rect(bb, area).bottom(), 392.0);
+        // forma no canto: nunca sai da área
+        let bb = Rect::from_min_max(pos2(-50.0, 10.0), pos2(20.0, 40.0));
+        assert!(area.contains_rect(mask_bar_rect(bb, area)));
+        // área menor que a barrinha: não trava
+        let mini = Rect::from_min_max(pos2(0.0, 0.0), pos2(10.0, 10.0));
+        let r = mask_bar_rect(bb, mini);
+        assert_eq!(r.size(), MASK_BAR_SIZE);
+    }
+
+    #[test]
+    fn escurecimento_cobre_so_o_que_a_mascara_esconde() {
+        use super::scanline_spans;
+        use egui::pos2;
+        // quadrado de 10 a 20 numa linha de 0 a 30
+        let sq = [
+            pos2(10.0, 10.0),
+            pos2(20.0, 10.0),
+            pos2(20.0, 20.0),
+            pos2(10.0, 20.0),
+        ];
+        assert_eq!(
+            scanline_spans(&sq, 15.0, 0.0, 30.0, false),
+            vec![(0.0, 10.0), (20.0, 30.0)]
+        );
+        assert_eq!(
+            scanline_spans(&sq, 15.0, 0.0, 30.0, true),
+            vec![(10.0, 20.0)]
+        );
+        // linha que não cruza: tudo fora, nada dentro
+        assert_eq!(
+            scanline_spans(&sq, 5.0, 0.0, 30.0, false),
+            vec![(0.0, 30.0)]
+        );
+        assert!(scanline_spans(&sq, 5.0, 0.0, 30.0, true).is_empty());
+        // polígono degenerado não trava
+        assert_eq!(
+            scanline_spans(&[], 5.0, 0.0, 30.0, false),
+            vec![(0.0, 30.0)]
+        );
+        let flat = [pos2(0.0, 5.0), pos2(30.0, 5.0)];
+        let _ = scanline_spans(&flat, 5.0, 0.0, 30.0, false);
+    }
+
     use super::*;
 
     fn app_with_event() -> (App, neoveg_common::curve::Id) {

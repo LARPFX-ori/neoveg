@@ -36,6 +36,8 @@ const BOTTOM_BARS_H: f32 = TRACK_FOOTER_H + STATUS_BAR_H;
 const EDGE_PX: f32 = 5.0;
 const DOC_TAB_H: f32 = 22.0;
 const SEQ_TAB_H: f32 = 22.0;
+/// Recuo vertical do título do evento abaixo da linha de opacidade/ganho no topo.
+const EVENT_TITLE_TOP_PAD: f32 = 5.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum EnvOwner {
@@ -8206,6 +8208,18 @@ impl App {
                     (r.right() - min_x + 4.0).max(4.0)
                 };
                 let mut text_right = (r.right() - top_btns_w).min(lanes.right());
+                // Desloca o texto do cabeçalho abaixo da barra de opacidade/ganho
+                // (em 100% / 0 dB na borda superior) para que a linha nunca corte o nome.
+                let hdr_text_top = if r.height() >= 26.0 {
+                    hdr.top() + EVENT_TITLE_TOP_PAD
+                } else {
+                    hdr.top() + 1.0
+                };
+                let hdr_text_clip = Rect::from_min_max(
+                    pos2(hdr.left(), hdr_text_top - 1.0),
+                    pos2(hdr.right(), (hdr_text_top + 14.0).min(r.bottom())),
+                )
+                .intersect(lanes);
                 if r.width() >= 150.0 && !self.event_button_hidden(is_video_track, "duration") {
                     let dur_str = self.fmt_time(e.length);
                     let (dur_galley, dur_w) = painter.fonts(|f| {
@@ -8218,8 +8232,8 @@ impl App {
                     });
                     if text_right - dur_w - 8.0 > r.left().max(lanes.left()) + 36.0 {
                         let dx = text_right - dur_w - 4.0;
-                        painter.with_clip_rect(hdr.intersect(lanes)).galley(
-                            pos2(dx, hdr.top() + 1.5),
+                        painter.with_clip_rect(hdr_text_clip).galley(
+                            pos2(dx, hdr_text_top + 0.5),
                             dur_galley,
                             hdr_fg,
                         );
@@ -8227,9 +8241,14 @@ impl App {
                     }
                 }
                 let label_left = r.left().max(lanes.left()) + 3.0;
-                let label_clip =
-                    Rect::from_min_max(hdr.min, pos2(text_right.max(hdr.left()), hdr.bottom()))
-                        .intersect(lanes);
+                let label_clip = Rect::from_min_max(
+                    pos2(hdr.left(), hdr_text_top - 1.0),
+                    pos2(
+                        text_right.max(hdr.left()),
+                        (hdr_text_top + 14.0).min(r.bottom()),
+                    ),
+                )
+                .intersect(lanes);
                 if label_clip.width() > 8.0 {
                     let galley = painter.layout_no_wrap(
                         label,
@@ -8245,8 +8264,8 @@ impl App {
                             (galley.size().x + 8.0).min((text_right - label_left).max(0.0));
                         if pill_w > 6.0 {
                             let pill = Rect::from_min_size(
-                                pos2(label_left, hdr.top() + 1.0),
-                                vec2(pill_w, (hdr.height() - 2.0).max(11.0)),
+                                pos2(label_left, hdr_text_top - 0.5),
+                                vec2(pill_w, (galley.size().y + 1.0).max(11.0)),
                             );
                             painter.with_clip_rect(label_clip).rect_filled(
                                 pill,
@@ -8256,7 +8275,7 @@ impl App {
                         }
                     }
                     painter.with_clip_rect(label_clip).galley(
-                        pos2(label_left + 3.0, hdr.top() + 1.0),
+                        pos2(label_left + 3.0, hdr_text_top),
                         galley,
                         hdr_fg,
                     );
@@ -10243,5 +10262,21 @@ mod slider_button_tests {
         let (v, blocked) = run(egui::PointerButton::Primary);
         assert!(!blocked);
         assert!(v < 100.0, "o botão esquerdo deveria ajustar o valor");
+    }
+
+    #[test]
+    fn alca_de_opacidade_e_ganho_fica_acima_do_titulo_do_evento() {
+        let r = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(200.0, 68.0));
+        let title_top = r.top() + super::EVENT_TITLE_TOP_PAD;
+        let op_y = crate::App::opacity_handle_y(r, 1.0);
+        let gain_y = crate::App::gain_handle_y(r, 0.0);
+        assert!(
+            op_y < title_top,
+            "alça de opacidade ({op_y}) não pode cortar o título ({title_top})"
+        );
+        assert!(
+            gain_y < title_top,
+            "alça de ganho ({gain_y}) não pode cortar o título ({title_top})"
+        );
     }
 }

@@ -118,6 +118,20 @@ pub enum Icon {
     TrackFolder,
     ParentChild,
     TrackMask,
+    /// Ferramenta de máscara retangular: retângulo tracejado com alça no canto.
+    MaskRect,
+    /// Ferramenta de máscara oval: elipse tracejada com alça.
+    MaskOval,
+    /// Máscara positiva: círculo com `+`.
+    MaskPositive,
+    /// Máscara negativa: círculo com `−`.
+    MaskNegative,
+    /// Suavizar dentro: quadrado com a faixa degradê para dentro da borda.
+    FeatherInside,
+    /// Suavizar nos dois lados: faixa degradê centrada na borda.
+    FeatherBoth,
+    /// Suavizar fora: faixa degradê para fora da borda.
+    FeatherOutside,
     NestedTimeline,
     Multicam,
     Stereo3d,
@@ -167,7 +181,7 @@ pub enum Icon {
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 151] = [
+    pub const ALL: [Icon; 158] = [
         Icon::NewFile,
         Icon::OpenFolder,
         Icon::SaveDisk,
@@ -277,6 +291,13 @@ impl Icon {
         Icon::TrackFolder,
         Icon::ParentChild,
         Icon::TrackMask,
+        Icon::MaskRect,
+        Icon::MaskOval,
+        Icon::MaskPositive,
+        Icon::MaskNegative,
+        Icon::FeatherInside,
+        Icon::FeatherBoth,
+        Icon::FeatherOutside,
         Icon::NestedTimeline,
         Icon::Multicam,
         Icon::Stereo3d,
@@ -1831,6 +1852,59 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, theme: &ThemeColor
                 StrokeKind::Inside,
             );
             c.p.circle_filled(c.pt(0.50, 0.50), c.u(0.18), pal.paper);
+        }
+        Icon::MaskRect => {
+            c.p.rect_stroke(
+                c.rect(0.16, 0.24, 0.84, 0.76),
+                0.0,
+                c.stroke(0.07, pal.ink),
+                StrokeKind::Inside,
+            );
+            c.p.rect_filled(c.rect(0.70, 0.62, 0.90, 0.82), 0.0, pal.amber);
+        }
+        Icon::MaskOval => {
+            c.p.add(egui::epaint::EllipseShape::stroke(
+                c.pt(0.50, 0.50),
+                vec2(c.u(0.36), c.u(0.26)),
+                c.stroke(0.07, pal.ink),
+            ));
+            c.p.rect_filled(c.rect(0.70, 0.62, 0.90, 0.82), 0.0, pal.amber);
+        }
+        Icon::MaskPositive | Icon::MaskNegative => {
+            c.p.circle_stroke(c.pt(0.50, 0.50), c.u(0.36), c.stroke(0.08, pal.ink));
+            c.line(0.32, 0.50, 0.68, 0.50, pal.ink, 0.10);
+            if icon == Icon::MaskPositive {
+                c.line(0.50, 0.32, 0.50, 0.68, pal.ink, 0.10);
+            }
+        }
+        Icon::FeatherInside | Icon::FeatherBoth | Icon::FeatherOutside => {
+            // borda da forma em 0.22..0.78; a faixa degradê anda conforme o tipo
+            let (de, ate) = match icon {
+                Icon::FeatherInside => (0.22, 0.40),
+                Icon::FeatherBoth => (0.13, 0.31),
+                _ => (0.04, 0.22),
+            };
+            for i in 0..4 {
+                let k = i as f32 / 3.0;
+                let m = de + (ate - de) * k;
+                let a = if icon == Icon::FeatherOutside {
+                    0.25 + 0.6 * k
+                } else {
+                    0.85 - 0.6 * k
+                };
+                c.p.rect_stroke(
+                    c.rect(m, m, 1.0 - m, 1.0 - m),
+                    0.0,
+                    c.stroke(0.05, pal.ink.gamma_multiply(a)),
+                    StrokeKind::Inside,
+                );
+            }
+            c.p.rect_stroke(
+                c.rect(0.22, 0.22, 0.78, 0.78),
+                0.0,
+                c.stroke(0.07, pal.amber),
+                StrokeKind::Inside,
+            );
         }
         Icon::NestedTimeline => {
             c.p.rect_filled(

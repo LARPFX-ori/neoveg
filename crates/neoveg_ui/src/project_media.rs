@@ -2153,8 +2153,9 @@ pub(crate) fn paint_media_drag_ghost(
 }
 
 /// Fundo quadriculado de transparência (alfa) para miniaturas de imagens
-/// estáticas e geradores na Mídia do Projeto (manual VEGAS Pro 21, pp. 52 e 56).
-fn paint_alpha_checkerboard(painter: &egui::Painter, rect: Rect) {
+/// estáticas e geradores na Mídia do Projeto e nos Geradores de Mídia
+/// (manual VEGAS Pro 21, pp. 52 e 56).
+pub(crate) fn paint_alpha_checkerboard(painter: &egui::Painter, rect: Rect) {
     if !rect.is_finite() || rect.width() < 4.0 || rect.height() < 4.0 {
         return;
     }
