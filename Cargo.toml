@@ -54,6 +54,8 @@ unicode-linebreak = "0.1"
 zip = { version = "2.6", default-features = false, features = ["deflate"] }
 # Bindings da API VST 3 (SDK 3.8, MIT), usados só no host isolado de plug-ins.
 vst3 = "0.3"
+# Verificação prévia de libxkbcommon / libxkbcommon-x11 no Linux (§0, issue #230).
+xkbcommon-dl = { version = "0.4", features = ["x11"] }
 
 [workspace.lints.rust]
 # AGENTS.md §0.3: unsafe proibido fora de módulos de fronteira FFI nomeados.

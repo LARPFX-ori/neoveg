@@ -19,13 +19,19 @@ const BANNER_H: f32 = 210.0;
 /// Abre a janela. `uninstall` mostra a desinstalação. Devolve o código de
 /// saída do processo.
 pub fn run(exe: PathBuf, uninstall: bool) -> i32 {
-    let code = Arc::new(AtomicI32::new(1));
-    let code_app = code.clone();
+    let lang = neoveg_common::prefs::Preferences::load_or_default().lang();
     let title = if uninstall {
         "Desinstalar o Neoveg"
     } else {
         "Instalar o Neoveg"
     };
+    if let Err(msg) = neoveg_ui::preflight_gui_environment(lang) {
+        eprintln!("Neoveg: {msg}");
+        neoveg_ui::show_startup_error_dialog(title, &msg);
+        return 1;
+    }
+    let code = Arc::new(AtomicI32::new(1));
+    let code_app = code.clone();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)

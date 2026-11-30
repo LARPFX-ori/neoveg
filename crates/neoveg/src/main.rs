@@ -495,11 +495,20 @@ fn main() -> anyhow::Result<()> {
     // normalmente e mostra o relatório na janela
     let crash_reports = neoveg_engine::session_marker::begin(env!("CARGO_PKG_VERSION"));
     let no_logo = args.iter().skip(1).any(|a| is_nologo(a));
-    let result = neoveg_ui::run_gui_in(open, crash_reports, explicit_lang, no_logo)
-        .map_err(|e| anyhow::anyhow!("{e}"));
-    // saída normal da janela; um pânico na thread principal não chega aqui
+    let result = neoveg_ui::run_gui_in(open, crash_reports, explicit_lang, no_logo);
+    // saída normal da janela (ou erro recuperável antes de abrir); um pânico na
+    // thread principal não chega aqui
     neoveg_engine::session_marker::end();
-    result
+    if let Err(e) = result {
+        let msg = match e {
+            eframe::Error::AppCreation(inner) => inner.to_string(),
+            other => other.to_string(),
+        };
+        eprintln!("Neoveg: {msg}");
+        neoveg_ui::show_startup_error_dialog("Neoveg", &msg);
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

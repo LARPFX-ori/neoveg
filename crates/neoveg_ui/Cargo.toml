@@ -18,6 +18,9 @@ serde_json.workspace = true
 anyhow.workspace = true
 ab_glyph.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+xkbcommon-dl.workspace = true
+
 [dev-dependencies]
 egui_kittest = { version = "0.31", features = ["eframe"] }
 
