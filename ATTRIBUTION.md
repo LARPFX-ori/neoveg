@@ -87,3 +87,16 @@ Para preservar a densidade visual e legibilidade do VEGAS Pro sem copiar ou redi
 - **Autor / Origem:** `original work` (contribuidores do projeto Neoveg); capturas da interface do próprio Neoveg, renderizadas fora da tela (`1600×900`, `egui_kittest` + `wgpu`)
 - **Licença:** `MIT OR Apache-2.0`
 - **Observações:** Mostram só o Neoveg, com mídia gerada localmente pelo próprio programa ou sintética de teste (gradiente, barras de cor, texto e WAV senoidal), conforme o `AGENTS.md` §1.3; cada imagem tem o seu `.attribution` ao lado.
+
+## Código de terceiros sob `MPL-2.0` (decodificador AAC)
+
+O binário distribuído inclui, sem modificações, os crates abaixo, licenciados
+sob a Mozilla Public License 2.0. Conforme a MPL-2.0 §3.2, o código-fonte
+desses arquivos pode ser obtido nos endereços indicados; o texto da licença
+está em <https://mozilla.org/MPL/2.0/>. O restante do Neoveg continua sob
+`MIT OR Apache-2.0`.
+
+| Crate | Versão | Uso | Código-fonte |
+|---|---|---|---|
+| `symphonia-core` | `0.5.5` | tipos de pacote e buffers de áudio | <https://crates.io/crates/symphonia-core/0.5.5>, <https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-core> |
+| `symphonia-codec-aac` | `0.5.5` | decodificação AAC-LC no fallback em Rust puro (`crates/neoveg_engine/src/media/fallback.rs`) | <https://crates.io/crates/symphonia-codec-aac/0.5.5>, <https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-codec-aac> |

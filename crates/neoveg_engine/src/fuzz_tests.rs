@@ -501,6 +501,11 @@ fn fuzz_mp4_e_media_foundation_hostil() {
     let mp4_bytes = if fixture.exists() {
         let mut item = media_item(&fixture);
         match media::load_entry(&mut item) {
+            // Sem decodificador H.264 do sistema, o fallback importa só o
+            // áudio AAC, como o VEGAS Pro faz quando falta o codec de vídeo.
+            Ok(imp) if !cfg!(windows) && !imp.item.has_video => {
+                assert!(imp.item.has_audio, "sem vídeo, o áudio AAC tem de vir");
+            }
             Ok(imp) => {
                 assert!(imp.item.has_video);
                 assert!(imp.item.width > 0 && imp.item.height > 0);
@@ -515,9 +520,9 @@ fn fuzz_mp4_e_media_foundation_hostil() {
             }
             // A fixture é H.264. Fora do Windows (Media Foundation), só um
             // decodificador do sistema a lê (VA-API); sem GPU, como no runner
-            // Linux da CI, o fallback em Rust puro não decodifica avc1 e a
-            // importação devolve erro recuperável, que é o comportamento
-            // certo (§3.6). O erro tem de ser esse, não outro; e as mutações
+            // Linux da CI, o fallback em Rust puro não decodifica avc1: importa
+            // só o áudio (acima) ou, se nem o áudio vier, devolve erro
+            // recuperável (§3.6). O erro tem de ser esse, não outro; e as mutações
             // abaixo rodam do mesmo jeito sobre os bytes da fixture.
             Err(e) if !cfg!(windows) => {
                 let msg = format!("{e:#}");

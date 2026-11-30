@@ -8,7 +8,8 @@
 //!   (`2vuy`/`UYVY`, `yuvs`/`YUY2`), planar `I420`/`IYUV` e `NV12`;
 //! - Áudio: PCM inteiro e ponto flutuante (`sowt`, `twos`, `lpcm`, `in24`,
 //!   `in32`, `fl32`, `fl64`, `A_PCM/*`), FLAC (`fLaC`, `A_FLAC`), MP3
-//!   (`.mp3`, `mp3 `, `A_MPEG/L3`) e Vorbis (`A_VORBIS`).
+//!   (`.mp3`, `mp3 `, `A_MPEG/L3`), Vorbis (`A_VORBIS`) e AAC-LC (`mp4a`,
+//!   `A_AAC*`, via `symphonia-codec-aac`, MPL-2.0).
 //!
 //! Também expõe utilitários de bitstream (`avcC`/`hvcC`, Annex-B) e conversão
 //! de pixels (`NV12`/`BGRA` → `RGBA`) compartilhados com as bridges FFI
@@ -26,6 +27,11 @@ use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use symphonia_codec_aac::AacDecoder;
+use symphonia_core::audio::SampleBuffer;
+use symphonia_core::codecs::{CodecParameters, Decoder, DecoderOptions, CODEC_TYPE_AAC};
+use symphonia_core::errors::Error as SymphoniaError;
+use symphonia_core::formats::Packet;
 
 /// Limite máximo de tamanho para um único pacote comprimido lido em RAM (§0.4).
 pub(crate) const MAX_FALLBACK_PACKET: usize = 64 * 1024 * 1024;
@@ -831,6 +837,73 @@ fn decode_fallback_audio(
         ));
     }
 
+    // 5. AAC-LC em MP4/MOV/M4A (`mp4a`) e MKV/WebM (`A_AAC*`); a configuração vem do
+    // `esds`/`CodecPrivate` (AudioSpecificConfig). HE-AAC (SBR) não é suportado.
+    if cu == "MP4A" || cu.starts_with("A_AAC") {
+        if track.extra.is_empty() {
+            bail!("AAC sem AudioSpecificConfig (esds/CodecPrivate)");
+        }
+        // decodificador de terceiros sobre entrada hostil: isolado (§0.6)
+        return crate::util::guard("decodificação AAC", move || -> Result<_> {
+            let mut params = CodecParameters::new();
+            params
+                .for_codec(CODEC_TYPE_AAC)
+                .with_sample_rate(sr)
+                .with_extra_data(track.extra.clone().into_boxed_slice());
+            let mut dec = AacDecoder::try_new(&params, &DecoderOptions::default())
+                .map_err(|e| anyhow!("AAC não suportado: {e}"))?;
+            let mut out = Vec::new();
+            let (mut rate, mut chans) = (0u32, 0usize);
+            let mut truncated = false;
+            let mut buf = Vec::new();
+            for s in samples {
+                let sz = s.size as usize;
+                if sz == 0 || sz > MAX_FALLBACK_PACKET {
+                    continue;
+                }
+                buf.resize(sz, 0);
+                f.seek(SeekFrom::Start(s.offset))?;
+                if f.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                let decoded = match dec.decode(&Packet::new_from_slice(0, 0, 0, &buf)) {
+                    Ok(d) => d,
+                    // pacote corrompido: pula, como no Vorbis
+                    Err(SymphoniaError::DecodeError(_)) => continue,
+                    Err(e) => bail!("AAC inválido: {e}"),
+                };
+                let spec = *decoded.spec();
+                if rate == 0 {
+                    (rate, chans) = (spec.rate, spec.channels.count());
+                }
+                let mut sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+                sb.copy_interleaved_ref(decoded);
+                for &v in sb.samples() {
+                    out.push(if v.is_finite() {
+                        v.clamp(-4.0, 4.0)
+                    } else {
+                        0.0
+                    });
+                    if out.len() >= MAX_SAMPLES {
+                        truncated = true;
+                        break;
+                    }
+                }
+                if truncated {
+                    break;
+                }
+            }
+            if out.is_empty() || rate == 0 {
+                bail!("AAC embutido sem amostras");
+            }
+            Ok((
+                AudioData::from_interleaved(rate, chans.max(1), &out),
+                truncated,
+            ))
+        })
+        .map_err(|e| anyhow!(e))?;
+    }
+
     bail!(
         "codec de áudio '{}' não suportado pelo fallback em Rust puro",
         track.codec
@@ -1023,6 +1096,69 @@ mod tests {
         let vr = loaded.video.expect("video");
         let img = vr.decode_at(Ticks::ZERO).expect("decode");
         assert_eq!(img.as_raw().as_slice(), rgba.as_slice());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fallback_decodifica_aac_em_mkv_e_mp4() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures");
+        for name in ["demux_sample.mkv", "demux_frag.mp4", "demux_bframes.mov"] {
+            let p = dir.join(name);
+            if !p.exists() {
+                continue;
+            }
+            let loaded = open_media(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let a = loaded
+                .audio
+                .unwrap_or_else(|| panic!("{name}: áudio AAC não decodificado"));
+            assert_eq!(a.sample_rate, 48_000, "{name}");
+            // 1 s de seno a 48 kHz (com folga para priming e o último quadro AAC)
+            assert!(
+                (46_000..=51_000).contains(&a.frames()),
+                "{name}: {} quadros",
+                a.frames()
+            );
+        }
+    }
+
+    #[test]
+    fn aac_com_configuracao_ou_pacotes_hostis_vira_erro() {
+        let path = std::env::temp_dir().join(format!("neoveg_fb_aac_{}.bin", std::process::id()));
+        std::fs::write(&path, [0xA5u8; 512]).expect("grava");
+        let samples: Vec<DemuxSample> = (0..4)
+            .map(|i| DemuxSample {
+                track_index: 0,
+                offset: i * 128,
+                size: 128,
+                pts: Ticks::ZERO,
+                dts: Ticks::ZERO,
+                duration: Ticks::ZERO,
+                is_keyframe: true,
+            })
+            .collect();
+        for extra in [vec![], vec![0xFF], vec![0x12, 0x10], vec![0xFF; 64]] {
+            let track = DemuxTrack {
+                id: 1,
+                kind: TrackKind::Audio,
+                codec: "mp4a".into(),
+                extra,
+                timescale: 48_000,
+                duration: None,
+                width: 0,
+                height: 0,
+                fps: None,
+                sample_rate: 48_000,
+                channels: 2,
+                codec_delay: Ticks::ZERO,
+            };
+            // `0x12 0x10` é um AudioSpecificConfig válido (LC, 44,1 kHz, estéreo)
+            // com pacotes de lixo: precisa sair como erro ou áudio, nunca pânico
+            let empty = track.extra.is_empty();
+            let r = decode_fallback_audio(&path, &track, &samples);
+            if empty {
+                assert!(r.is_err(), "AAC sem configuração deveria ser recusado");
+            }
+        }
         let _ = std::fs::remove_file(&path);
     }
 
