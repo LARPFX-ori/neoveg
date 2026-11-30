@@ -3260,5 +3260,9 @@
   "Posição X:": "Position X :",
   "Posição Y:": "Position Y :",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Limite les effets d'événement à la zone masquée au lieu de découper la vidéo",
-  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Verrouiller les proportions (maintenez Ctrl en glissant pour inverser)"
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Verrouiller les proportions (maintenez Ctrl en glissant pour inverser)",
+  "Rolar para a esquerda": "Défiler vers la gauche",
+  "Rolar para a direita": "Défiler vers la droite",
+  "Ampliar a linha do tempo (Ctrl+roda)": "Zoom avant sur la timeline (Ctrl+molette)",
+  "Reduzir a linha do tempo (Ctrl+roda)": "Zoom arrière sur la timeline (Ctrl+molette)"
 }

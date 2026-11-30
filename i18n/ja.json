@@ -3260,5 +3260,9 @@
   "Posição X:": "位置 X:",
   "Posição Y:": "位置 Y:",
   "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "映像を切り抜く代わりにイベント FX の適用範囲をマスク内に限定します",
-  "Travar proporção (segure Ctrl ao arrastar para alternar)": "縦横比を固定（ドラッグ中に Ctrl で一時切替）"
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "縦横比を固定（ドラッグ中に Ctrl で一時切替）",
+  "Rolar para a esquerda": "左へスクロール",
+  "Rolar para a direita": "右へスクロール",
+  "Ampliar a linha do tempo (Ctrl+roda)": "タイムラインを拡大 (Ctrl+ホイール)",
+  "Reduzir a linha do tempo (Ctrl+roda)": "タイムラインを縮小 (Ctrl+ホイール)"
 }

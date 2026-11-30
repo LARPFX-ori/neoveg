@@ -726,6 +726,88 @@ const KF_GRAPH_MIN_H: f32 = 110.0;
 const KF_GRAPH_H: f32 = 170.0;
 /// Barra de navegação de quadros-chave, abaixo da faixa.
 const KF_NAV_H: f32 = 28.0;
+/// Barra de rolagem e zoom logo abaixo das trilhas (VEGAS Pro).
+const KF_SCROLL_H: f32 = 14.0;
+
+/// Trecho visível da linha do tempo de quadros-chave, em fração da duração
+/// (0 = início, 1 = fim). Sem zoom, mostra tudo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct KfView {
+    start: f64,
+    span: f64,
+}
+
+impl KfView {
+    const FULL: Self = Self {
+        start: 0.0,
+        span: 1.0,
+    };
+    /// Zoom máximo: 1/200 da duração na largura toda.
+    const MIN_SPAN: f64 = 0.005;
+
+    /// Janela válida: duração entre `MIN_SPAN` e 1, sem sair do evento.
+    fn sane(self) -> Self {
+        let span = if self.span.is_finite() {
+            self.span.clamp(Self::MIN_SPAN, 1.0)
+        } else {
+            1.0
+        };
+        let start = if self.start.is_finite() {
+            self.start.clamp(0.0, 1.0 - span)
+        } else {
+            0.0
+        };
+        Self { start, span }
+    }
+
+    /// Multiplica a duração visível por `factor` mantendo `anchor` (fração da
+    /// duração) no mesmo ponto da tela.
+    fn zoom(self, factor: f64, anchor: f64) -> Self {
+        let v = self.sane();
+        let span = (v.span * factor).clamp(Self::MIN_SPAN, 1.0);
+        let anchor = if anchor.is_finite() {
+            anchor.clamp(0.0, 1.0)
+        } else {
+            v.start + v.span * 0.5
+        };
+        Self {
+            start: anchor - (anchor - v.start) * (span / v.span),
+            span,
+        }
+        .sane()
+    }
+
+    fn pan(self, delta: f64) -> Self {
+        let v = self.sane();
+        Self {
+            start: v.start + if delta.is_finite() { delta } else { 0.0 },
+            ..v
+        }
+        .sane()
+    }
+}
+
+/// Largura e altura da agulha do cursor na régua.
+const KF_NEEDLE_W: f32 = 9.0;
+const KF_NEEDLE_H: f32 = 13.0;
+
+/// Corta `w` pixels da esquerda de `r`: (pedaço da esquerda, resto).
+fn split_left(r: Rect, w: f32) -> (Rect, Rect) {
+    let x = (r.left() + w).min(r.right());
+    (
+        Rect::from_min_max(r.min, pos2(x, r.bottom())),
+        Rect::from_min_max(pos2(x, r.top()), r.max),
+    )
+}
+
+/// Corta `w` pixels da direita de `r`: (resto, pedaço da direita).
+fn split_right(r: Rect, w: f32) -> (Rect, Rect) {
+    let x = (r.right() - w).max(r.left());
+    (
+        Rect::from_min_max(r.min, pos2(x, r.bottom())),
+        Rect::from_min_max(pos2(x, r.top()), r.max),
+    )
+}
 
 /// Altura que a faixa de quadros-chave `id` precisa: régua, `rows` trilhas,
 /// o gráfico de velocidade se estiver ligado (e houver linha Bézier) e a
@@ -746,7 +828,7 @@ pub(crate) fn keyframe_strip_height(
 }
 
 fn strip_height_for(rows: usize, graph: bool, base: f32) -> f32 {
-    let rows_h = KF_RULER_H + KF_ROW_H * rows.min(64) as f32 + KF_NAV_H;
+    let rows_h = KF_RULER_H + KF_ROW_H * rows.min(64) as f32 + KF_SCROLL_H + KF_NAV_H;
     let need = if graph { rows_h + KF_GRAPH_H } else { rows_h };
     need.max(base)
 }
@@ -831,7 +913,7 @@ pub(crate) fn keyframe_strip(
         .position(|r| r.selected)
         .or(if rows.is_empty() { None } else { Some(0) })
         .filter(|ri| rows.get(*ri).is_some_and(|r| r.bezier));
-    let rows_h = KF_RULER_H + KF_ROW_H * rows.len() as f32;
+    let rows_h = KF_RULER_H + KF_ROW_H * rows.len() as f32 + KF_SCROLL_H;
     let min_h = if graph_on && graph_row.is_some() {
         rows_h + KF_GRAPH_MIN_H
     } else {
@@ -840,12 +922,20 @@ pub(crate) fn keyframe_strip(
     let area_h = (ui.available_height() - KF_NAV_H).max(min_h);
     let (rect, resp) = ui.allocate_exact_size(vec2(full_w, area_h), Sense::click_and_drag());
     let p = ui.painter_at(rect);
+    let view_id = id.with("kf_view");
+    let mut view: KfView = ui.data(|d| d.get_temp(view_id)).unwrap_or(KfView::FULL);
     let names = Rect::from_min_max(rect.min, pos2(rect.left() + KF_LABEL_W, rect.bottom()));
+    // a barra de rolagem fica logo abaixo das trilhas, só sob as pistas
+    let scroll_top = rect.top() + KF_RULER_H + KF_ROW_H * rows.len() as f32;
+    let scroll = Rect::from_min_max(
+        pos2(names.right(), scroll_top),
+        pos2(rect.right(), scroll_top + KF_SCROLL_H),
+    );
     let lanes = Rect::from_min_max(pos2(names.right(), rect.top()), rect.max);
     p.rect_filled(names, 0.0, theme.panel_fill);
     // fundo xadrez onde não há trilha de animação
     p.rect_filled(lanes, 0.0, theme.tl_bg);
-    let rows_bottom = lanes.top() + KF_RULER_H + KF_ROW_H * rows.len() as f32;
+    let rows_bottom = scroll.bottom();
     let empty = Rect::from_min_max(pos2(lanes.left(), rows_bottom), lanes.max);
     let cell = 6.0;
     let c1 = theme.widget_bg;
@@ -867,19 +957,33 @@ pub(crate) fn keyframe_strip(
             row_guard += 1;
         }
     }
-    let x_of = |t: Ticks| lanes.left() + t.fraction_in(Ticks::ZERO, len) * lanes.width();
+    // Ctrl+roda (ou pinça) sobre as pistas: zoom em torno do ponteiro
+    if let Some(hp) = resp.hover_pos().filter(|p| lanes.contains(*p)) {
+        let zd = ui.input(|i| i.zoom_delta());
+        if zd.is_finite() && (zd - 1.0).abs() > 1e-3 {
+            let fx = f64::from((hp.x - lanes.left()) / lanes.width().max(1.0));
+            view = view.zoom(1.0 / f64::from(zd), view.start + view.span * fx);
+        }
+    }
+    let view = view.sane();
+    let x_of = |t: Ticks| {
+        let frac = f64::from(t.fraction_in(Ticks::ZERO, len));
+        lanes.left() + ((frac - view.start) / view.span) as f32 * lanes.width()
+    };
     let t_of = |x: f32| -> Ticks {
-        let frac = ((x - lanes.left()) / lanes.width().max(1.0)).clamp(0.0, 1.0);
-        Ticks::from_secs_f64_clamped(len.as_secs_f64() * f64::from(frac))
-            .clamp_safe(Ticks::ZERO, len)
+        let fx = ((x - lanes.left()) / lanes.width().max(1.0)).clamp(0.0, 1.0);
+        let frac = (view.start + view.span * f64::from(fx)).clamp(0.0, 1.0);
+        Ticks::from_secs_f64_clamped(len.as_secs_f64() * frac).clamp_safe(Ticks::ZERO, len)
     };
     // régua
     let ruler = Rect::from_min_max(lanes.min, pos2(lanes.right(), lanes.top() + KF_RULER_H));
     p.rect_filled(ruler, 0.0, theme.tl_ruler_bg);
-    let step = ruler_step_secs(len.as_secs_f64(), lanes.width());
-    let n = (len.as_secs_f64() / step).floor() as i64;
+    let len_s = len.as_secs_f64();
+    let step = ruler_step_secs(len_s * view.span, lanes.width());
+    let first = (len_s * view.start / step).ceil() as i64;
+    let n = (len_s * (view.start + view.span) / step).ceil() as i64;
     let font = egui::FontId::monospace(10.0);
-    for i in 0..=n.min(400) {
+    for i in first.max(0)..=n.min(first.max(0) + 400) {
         let t = Ticks::from_secs_f64_clamped(step * i as f64);
         let x = x_of(t);
         p.line_segment(
@@ -979,6 +1083,9 @@ pub(crate) fn keyframe_strip(
         ));
         for (ki, &(t, _)) in row.keys.iter().enumerate() {
             let x = x_of(t);
+            if !(lanes.left()..=lanes.right()).contains(&x) {
+                continue;
+            }
             let cy = lane.center().y;
             let is_bezier = row.eases.get(ki).copied().flatten().is_some();
             let curve = row.keys.get(ki).map_or(Curve::Linear, |k| k.1);
@@ -988,19 +1095,147 @@ pub(crate) fn keyframe_strip(
             }
         }
     }
-    // cursor
+    // cursor: agulha clara na régua com fenda, como no VEGAS Pro, e a linha
+    // descendo pelas trilhas
     let cx = x_of(cursor.clamp_safe(Ticks::ZERO, len));
-    p.line_segment(
-        [pos2(cx, lanes.top()), pos2(cx, lanes.bottom())],
-        Stroke::new(
-            if theme.high_contrast {
-                1.5_f32
-            } else {
-                1.0_f32
-            },
-            theme.tl_playhead_edit,
-        ),
+    if (lanes.left() - 1.0..=lanes.right() + 1.0).contains(&cx) {
+        p.line_segment(
+            [pos2(cx, ruler.bottom() - 4.0), pos2(cx, scroll.top())],
+            Stroke::new(
+                if theme.high_contrast {
+                    1.5_f32
+                } else {
+                    1.0_f32
+                },
+                theme.tl_playhead_edit,
+            ),
+        );
+        let needle = Rect::from_center_size(
+            pos2(cx, ruler.bottom() - 9.0),
+            vec2(KF_NEEDLE_W, KF_NEEDLE_H),
+        );
+        let ink = if theme.high_contrast {
+            theme.text_primary
+        } else {
+            Color32::from_gray(40)
+        };
+        p.rect_filled(needle, 2.0, Color32::from_gray(236));
+        p.rect_stroke(needle, 2.0, Stroke::new(1.0_f32, ink), StrokeKind::Inside);
+        for dx in [-1.5_f32, 1.5] {
+            p.line_segment(
+                [
+                    pos2(needle.center().x + dx, needle.top() + 3.0),
+                    pos2(needle.center().x + dx, needle.bottom() - 4.0),
+                ],
+                Stroke::new(1.0_f32, ink),
+            );
+        }
+        // ponta embaixo da agulha
+        p.add(Shape::convex_polygon(
+            vec![
+                pos2(needle.left(), needle.bottom()),
+                pos2(needle.right(), needle.bottom()),
+                pos2(cx, needle.bottom() + 3.0),
+            ],
+            Color32::from_gray(236),
+            Stroke::NONE,
+        ));
+    }
+
+    // barra de rolagem com zoom: ◀ [polegar] ▶ + −
+    let btn = KF_SCROLL_H;
+    let (b_left, rest) = split_left(scroll, btn);
+    let (rest, b_minus) = split_right(rest, btn);
+    let (rest, b_plus) = split_right(rest, btn);
+    let (track, b_right) = split_right(rest, btn);
+    p.rect_filled(scroll, 0.0, theme.panel_fill);
+    let thumb_w = (track.width() * view.span as f32)
+        .max(12.0)
+        .min(track.width());
+    let thumb_x = track.left()
+        + if view.span < 1.0 {
+            (track.width() - thumb_w) * (view.start / (1.0 - view.span)) as f32
+        } else {
+            0.0
+        };
+    let thumb = Rect::from_min_size(
+        pos2(thumb_x, track.top() + 2.0),
+        vec2(thumb_w, track.height() - 4.0),
     );
+    p.rect_filled(thumb, 2.0, theme.widget_bg);
+    p.rect_stroke(
+        thumb,
+        2.0,
+        Stroke::new(1.0_f32, theme.border),
+        StrokeKind::Inside,
+    );
+    let glyph = egui::FontId::proportional(10.0);
+    for (r, g) in [(b_left, "◀"), (b_right, "▶"), (b_plus, "+"), (b_minus, "−")] {
+        p.rect_stroke(
+            r.shrink(1.0),
+            1.0,
+            Stroke::new(1.0_f32, theme.border),
+            StrokeKind::Inside,
+        );
+        p.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            g,
+            glyph.clone(),
+            theme.text_primary,
+        );
+    }
+    let anchor = f64::from(
+        cursor
+            .clamp_safe(Ticks::ZERO, len)
+            .fraction_in(Ticks::ZERO, len),
+    );
+    let mut new_view = view;
+    for (r, salt, tip, act) in [
+        (b_left, "kf_sb_l", "Rolar para a esquerda", 0u8),
+        (b_right, "kf_sb_r", "Rolar para a direita", 1),
+        (b_plus, "kf_sb_p", "Ampliar a linha do tempo (Ctrl+roda)", 2),
+        (
+            b_minus,
+            "kf_sb_m",
+            "Reduzir a linha do tempo (Ctrl+roda)",
+            3,
+        ),
+    ] {
+        if ui
+            .interact(r, id.with(salt), Sense::click())
+            .on_hover_text(tr(lang, tip))
+            .clicked()
+        {
+            new_view = match act {
+                0 => view.pan(-view.span * 0.1),
+                1 => view.pan(view.span * 0.1),
+                2 => view.zoom(0.5, anchor),
+                _ => view.zoom(2.0, anchor),
+            };
+        }
+    }
+    let tr_resp = ui.interact(track, id.with("kf_sb_track"), Sense::click_and_drag());
+    if tr_resp.dragged() && track.width() > thumb_w {
+        let dx = f64::from(tr_resp.drag_delta().x / (track.width() - thumb_w));
+        new_view = new_view.pan(dx * (1.0 - view.span));
+    } else if tr_resp.clicked() {
+        if let Some(pp) = tr_resp.interact_pointer_pos() {
+            // clique fora do polegar: avança uma página para aquele lado
+            let page = if pp.x < thumb.left() {
+                -view.span
+            } else {
+                view.span
+            };
+            if !thumb.contains(pp) {
+                new_view = view.pan(page);
+            }
+        }
+    }
+    if tr_resp.double_clicked() {
+        new_view = KfView::FULL;
+    }
+    ui.data_mut(|d| d.insert_temp(view_id, new_view.sane()));
     p.rect_stroke(
         rect,
         0.0,
@@ -1031,6 +1266,8 @@ pub(crate) fn keyframe_strip(
                     },
                 })
                 .collect();
+            // shortcut: o gráfico de velocidade mostra o evento inteiro mesmo com zoom
+            // nas trilhas; seguir o zoom exige amostrar só a janela visível
             if let Some(action) = velocity_graph::graph_in_rect(
                 ui,
                 id.with("kf_vgraph"),
@@ -1094,7 +1331,7 @@ pub(crate) fn keyframe_strip(
     {
         match dragging.filter(|_| resp.dragged()) {
             Some((ri, ki)) => out.move_key = Some((ri, ki, t_of(pos.x))),
-            None if pos.x >= lanes.left() => out.seek = Some(t_of(pos.x)),
+            None if pos.x >= lanes.left() && pos.y < scroll.top() => out.seek = Some(t_of(pos.x)),
             None if resp.clicked() && names.contains(pos) => {
                 let ri = ((pos.y - ruler.bottom()) / KF_ROW_H).floor();
                 if (0.0..rows.len() as f32).contains(&ri) {
@@ -1221,6 +1458,35 @@ pub(crate) fn nav_target(times: &[Ticks], cursor: Ticks, nav: KfNav) -> Option<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_da_linha_do_tempo_mantem_o_ponto_e_nao_sai_do_evento() {
+        let v = KfView::FULL.zoom(0.5, 0.5);
+        assert!((v.span - 0.5).abs() < 1e-9 && (v.start - 0.25).abs() < 1e-9);
+        // o ponto de ancoragem fica na mesma posição relativa da tela
+        let a = 0.8;
+        let antes = (a - v.start) / v.span;
+        let w = v.zoom(0.25, a);
+        assert!(((a - w.start) / w.span - antes).abs() < 1e-9);
+        // limites: nunca passa do zoom máximo nem sai do evento
+        let mut z = KfView::FULL;
+        for _ in 0..40 {
+            z = z.zoom(0.5, 1.0);
+        }
+        assert!((z.span - KfView::MIN_SPAN).abs() < 1e-12);
+        assert!(z.start + z.span <= 1.0 + 1e-12);
+        assert_eq!(KfView::FULL.zoom(8.0, 0.3), KfView::FULL);
+        assert!(v.pan(10.0).start + v.span <= 1.0 + 1e-12);
+        assert_eq!(v.pan(-10.0).start, 0.0);
+        // entrada hostil não trava
+        let h = KfView {
+            start: f64::NAN,
+            span: f64::INFINITY,
+        };
+        assert_eq!(h.sane(), KfView::FULL);
+        let r = v.zoom(f64::NAN, f64::NAN);
+        assert!(r.span.is_finite() && r.start.is_finite() && r.start + r.span <= 1.0 + 1e-12);
+    }
 
     /// Ligar o gráfico de velocidade empurrava a barra de navegação para
     /// fora da janela: a faixa tem de pedir espaço para o gráfico.
