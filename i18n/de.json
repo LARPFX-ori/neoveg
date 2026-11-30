@@ -3236,5 +3236,17 @@
   "Modo de composição: {mode}": "Compositing-Modus: {mode}",
   "Entrada": "Eingang",
   "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas": "Doppelklick auf eine Mediendatei lädt sie in den Trimmer statt auf die Spuren",
-  "Duplo clique: abrir no Trimmer": "Doppelklick: im Trimmer öffnen"
+  "Duplo clique: abrir no Trimmer": "Doppelklick: im Trimmer öffnen",
+  "Máscara retangular ou quadrada: arraste (Shift quadrado, Ctrl a partir do centro, Alt cantos arredondados)": "Rechteck- oder Quadratmaske: ziehen (Umschalt Quadrat, Strg von der Mitte aus, Alt abgerundete Ecken)",
+  "Máscara oval ou circular: arraste (Shift círculo, Ctrl a partir do centro)": "Oval- oder Kreismaske: ziehen (Umschalt Kreis, Strg von der Mitte aus)",
+  "Máscara positiva": "Positive Maske",
+  "Máscara negativa": "Negative Maske",
+  "Suavizar dentro": "Innen weichzeichnen",
+  "Suavizar nos dois lados": "Beidseitig weichzeichnen",
+  "Suavizar fora": "Außen weichzeichnen",
+  "Suavização da máscara": "Masken-Weichzeichnung",
+  "Tipo de suavização:": "Weichzeichnungstyp:",
+  "Dentro": "Innen",
+  "Nos dois lados": "Beidseitig",
+  "Fora": "Außen"
 }

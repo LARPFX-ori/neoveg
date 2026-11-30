@@ -3236,5 +3236,17 @@
   "Modo de composição: {mode}": "Mode de composition : {mode}",
   "Entrada": "Entrée",
   "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas": "Le double-clic sur un fichier média le charge dans le Trimmer au lieu des pistes",
-  "Duplo clique: abrir no Trimmer": "Double-clic : ouvrir dans le Trimmer"
+  "Duplo clique: abrir no Trimmer": "Double-clic : ouvrir dans le Trimmer",
+  "Máscara retangular ou quadrada: arraste (Shift quadrado, Ctrl a partir do centro, Alt cantos arredondados)": "Masque rectangulaire ou carré : faites glisser (Maj carré, Ctrl depuis le centre, Alt coins arrondis)",
+  "Máscara oval ou circular: arraste (Shift círculo, Ctrl a partir do centro)": "Masque ovale ou circulaire : faites glisser (Maj cercle, Ctrl depuis le centre)",
+  "Máscara positiva": "Masque positif",
+  "Máscara negativa": "Masque négatif",
+  "Suavizar dentro": "Adoucir à l'intérieur",
+  "Suavizar nos dois lados": "Adoucir des deux côtés",
+  "Suavizar fora": "Adoucir à l'extérieur",
+  "Suavização da máscara": "Adoucissement du masque",
+  "Tipo de suavização:": "Type d'adoucissement :",
+  "Dentro": "Intérieur",
+  "Nos dois lados": "Des deux côtés",
+  "Fora": "Extérieur"
 }

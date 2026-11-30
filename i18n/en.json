@@ -3236,5 +3236,17 @@
   "Modo de composição: {mode}": "Compositing mode: {mode}",
   "Entrada": "Input",
   "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas": "Double-click on media file loads into Trimmer instead of tracks",
-  "Duplo clique: abrir no Trimmer": "Double-click: open in Trimmer"
+  "Duplo clique: abrir no Trimmer": "Double-click: open in Trimmer",
+  "Máscara retangular ou quadrada: arraste (Shift quadrado, Ctrl a partir do centro, Alt cantos arredondados)": "Rectangle or square mask: drag (Shift square, Ctrl from center, Alt rounded corners)",
+  "Máscara oval ou circular: arraste (Shift círculo, Ctrl a partir do centro)": "Oval or circle mask: drag (Shift circle, Ctrl from center)",
+  "Máscara positiva": "Positive mask",
+  "Máscara negativa": "Negative mask",
+  "Suavizar dentro": "Feather inside",
+  "Suavizar nos dois lados": "Feather both",
+  "Suavizar fora": "Feather outside",
+  "Suavização da máscara": "Mask feather",
+  "Tipo de suavização:": "Feather type:",
+  "Dentro": "Inside",
+  "Nos dois lados": "Both",
+  "Fora": "Outside"
 }

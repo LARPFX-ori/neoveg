@@ -3236,5 +3236,17 @@
   "Modo de composição: {mode}": "合成モード: {mode}",
   "Entrada": "入力",
   "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas": "メディアファイルをダブルクリックするとトラックではなくトリマーに読み込む",
-  "Duplo clique: abrir no Trimmer": "ダブルクリック: トリマーで開く"
+  "Duplo clique: abrir no Trimmer": "ダブルクリック: トリマーで開く",
+  "Máscara retangular ou quadrada: arraste (Shift quadrado, Ctrl a partir do centro, Alt cantos arredondados)": "長方形/正方形マスク: ドラッグ (Shift で正方形、Ctrl で中心から、Alt で角を丸める)",
+  "Máscara oval ou circular: arraste (Shift círculo, Ctrl a partir do centro)": "楕円/円形マスク: ドラッグ (Shift で円、Ctrl で中心から)",
+  "Máscara positiva": "ポジティブマスク",
+  "Máscara negativa": "ネガティブマスク",
+  "Suavizar dentro": "内側をぼかす",
+  "Suavizar nos dois lados": "両側をぼかす",
+  "Suavizar fora": "外側をぼかす",
+  "Suavização da máscara": "マスクのぼかし",
+  "Tipo de suavização:": "ぼかしの種類:",
+  "Dentro": "内側",
+  "Nos dois lados": "両側",
+  "Fora": "外側"
 }
