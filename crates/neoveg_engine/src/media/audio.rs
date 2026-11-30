@@ -415,7 +415,7 @@ mod tests {
             .join("..")
             .join("target")
             .join("fixtures");
-        let mut names = vec![
+        let names = [
             "oracle_wav.wav",
             "oracle_flac.flac",
             "oracle_ogg.ogg",
@@ -425,12 +425,10 @@ mod tests {
             "oracle_w64.w64",
             "oracle_adpcm.wav",
             "oracle_alaw.wav",
-            // M4A: Media Foundation no Windows, fallback com symphonia nos demais
+            // M4A e AAC ADTS: Media Foundation no Windows, fallback com symphonia nos demais
             "oracle_aac.m4a",
+            "oracle_aac.aac",
         ];
-        if cfg!(windows) {
-            names.push("oracle_aac.aac");
-        }
         for name in names {
             let p = dir.join(name);
             if !p.exists() {
