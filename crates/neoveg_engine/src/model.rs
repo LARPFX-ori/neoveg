@@ -2450,6 +2450,9 @@ fn sanitize_tracks_slice(
             if e.pan_crop.keys.is_empty() {
                 e.pan_crop = Keyframes::default();
             }
+            if let Some(mask) = e.pan_crop_mask.as_deref_mut() {
+                mask.sanitize();
+            }
             if let Some(tr) = &mut e.transition {
                 tr.softness = clampf(fin32(tr.softness, 0.0), 0.0, 0.5);
             }
@@ -2656,6 +2659,13 @@ fn sanitize_fx(f: &mut FxInstance) {
             cg.sanitize();
         } else {
             f.color_grade = None;
+        }
+    }
+    if let Some(bm) = f.bezier_mask.as_deref_mut() {
+        if f.kind == FxKind::BezierMasking {
+            bm.sanitize();
+        } else {
+            f.bezier_mask = None;
         }
     }
     let specs = f.kind.params();

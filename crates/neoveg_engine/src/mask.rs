@@ -19,6 +19,40 @@ pub const KAPPA_BEZIER: f32 = 0.552_284_8;
 /// Máximo de vértices por caminho (§0.4).
 const MAX_MASK_VERTICES: usize = 128;
 
+/// Máximo de máscaras por evento (§0.4).
+pub const MAX_MASKS_PER_EVENT: usize = 16;
+
+/// Máximo de quadros-chave por conjunto de máscaras (§0.4).
+const MAX_MASK_KEYFRAMES: usize = 4096;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn clamp_feather(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
+}
+
+fn clamp_opacity(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+fn clamp_expansion(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(-100.0, 100.0)
+    } else {
+        0.0
+    }
+}
+
 /// Ponto de clique saneado: não finito vira o centro e o resto fica perto do quadro.
 fn sanitize_point(p: [f32; 2]) -> [f32; 2] {
     p.map(|c| {
@@ -500,6 +534,170 @@ impl MaskPath {
         }
     }
 
+    /// Caixa envolvente normalizada `(min, max)` da curva achatada e dos vértices.
+    /// Devolve `None` quando não há vértices finitos.
+    pub fn bounds(&self) -> Option<([f32; 2], [f32; 2])> {
+        if self.vertices.is_empty() {
+            return None;
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut acc = |p: [f32; 2]| {
+            if p[0].is_finite() && p[1].is_finite() {
+                min_x = min_x.min(p[0]);
+                min_y = min_y.min(p[1]);
+                max_x = max_x.max(p[0]);
+                max_y = max_y.max(p[1]);
+            }
+        };
+        for v in &self.vertices {
+            acc(v.point);
+        }
+        for p in self.flatten(16) {
+            acc(p);
+        }
+        if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+            Some(([min_x, min_y], [max_x, max_y]))
+        } else {
+            None
+        }
+    }
+
+    /// Centro geométrico (ponto médio da caixa envolvente) em coordenadas normalizadas.
+    pub fn center(&self) -> Option<[f32; 2]> {
+        self.bounds()
+            .map(|(lo, hi)| [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5])
+    }
+
+    /// Espelha a máscara na horizontal em torno do próprio centro (incluindo tangentes).
+    pub fn flip_horizontal(&mut self) {
+        let Some([cx, _]) = self.center() else {
+            return;
+        };
+        for v in &mut self.vertices {
+            v.point[0] = (2.0 * cx - v.point[0]).clamp(-2.0, 3.0);
+            v.handle_in[0] = (-v.handle_in[0]).clamp(-2.0, 2.0);
+            v.handle_out[0] = (-v.handle_out[0]).clamp(-2.0, 2.0);
+        }
+    }
+
+    /// Espelha a máscara na vertical em torno do próprio centro (incluindo tangentes).
+    pub fn flip_vertical(&mut self) {
+        let Some([_, cy]) = self.center() else {
+            return;
+        };
+        for v in &mut self.vertices {
+            v.point[1] = (2.0 * cy - v.point[1]).clamp(-2.0, 3.0);
+            v.handle_in[1] = (-v.handle_in[1]).clamp(-2.0, 2.0);
+            v.handle_out[1] = (-v.handle_out[1]).clamp(-2.0, 2.0);
+        }
+    }
+
+    /// Escala vértices e tangentes em torno do pivô normalizado `pivot`.
+    pub fn scale_about(&mut self, pivot: [f32; 2], sx: f32, sy: f32) {
+        if !pivot[0].is_finite()
+            || !pivot[1].is_finite()
+            || !sx.is_finite()
+            || !sy.is_finite()
+            || sx.abs() < 1e-5
+            || sy.abs() < 1e-5
+        {
+            return;
+        }
+        let sx = sx.clamp(-100.0, 100.0);
+        let sy = sy.clamp(-100.0, 100.0);
+        for v in &mut self.vertices {
+            v.point[0] = (pivot[0] + (v.point[0] - pivot[0]) * sx).clamp(-2.0, 3.0);
+            v.point[1] = (pivot[1] + (v.point[1] - pivot[1]) * sy).clamp(-2.0, 3.0);
+            v.handle_in[0] = (v.handle_in[0] * sx).clamp(-2.0, 2.0);
+            v.handle_in[1] = (v.handle_in[1] * sy).clamp(-2.0, 2.0);
+            v.handle_out[0] = (v.handle_out[0] * sx).clamp(-2.0, 2.0);
+            v.handle_out[1] = (v.handle_out[1] * sy).clamp(-2.0, 2.0);
+        }
+    }
+
+    /// Gira vértices e tangentes em torno de `pivot` respeitando a proporção do
+    /// quadro (`frame_w` × `frame_h`), para que quadros 16:9 não cisalhem a forma.
+    pub fn rotate_in_frame(&mut self, pivot: [f32; 2], angle_deg: f32, frame_w: f32, frame_h: f32) {
+        if !pivot[0].is_finite()
+            || !pivot[1].is_finite()
+            || !angle_deg.is_finite()
+            || !frame_w.is_finite()
+            || !frame_h.is_finite()
+            || frame_w <= 0.0
+            || frame_h <= 0.0
+        {
+            return;
+        }
+        let (sn, cs) = angle_deg.to_radians().sin_cos();
+        let px = pivot[0] * frame_w;
+        let py = pivot[1] * frame_h;
+        let rot_vec = |vx: f32, vy: f32| -> [f32; 2] {
+            let rx = vx * cs - vy * sn;
+            let ry = vx * sn + vy * cs;
+            [rx / frame_w, ry / frame_h]
+        };
+        for v in &mut self.vertices {
+            let dx = v.point[0] * frame_w - px;
+            let dy = v.point[1] * frame_h - py;
+            let [nx, ny] = rot_vec(dx, dy);
+            v.point[0] = (pivot[0] + nx).clamp(-2.0, 3.0);
+            v.point[1] = (pivot[1] + ny).clamp(-2.0, 3.0);
+
+            let hi = rot_vec(v.handle_in[0] * frame_w, v.handle_in[1] * frame_h);
+            v.handle_in = [hi[0].clamp(-2.0, 2.0), hi[1].clamp(-2.0, 2.0)];
+
+            let ho = rot_vec(v.handle_out[0] * frame_w, v.handle_out[1] * frame_h);
+            v.handle_out = [ho[0].clamp(-2.0, 2.0), ho[1].clamp(-2.0, 2.0)];
+        }
+    }
+
+    /// Verifica se o ponto normalizado `p` está perto do contorno da máscara
+    /// (tolerâncias normalizadas `tol_x`, `tol_y`).
+    pub fn hit_outline(&self, p: [f32; 2], tol_x: f32, tol_y: f32) -> bool {
+        if !p[0].is_finite()
+            || !p[1].is_finite()
+            || !tol_x.is_finite()
+            || !tol_y.is_finite()
+            || tol_x <= 0.0
+            || tol_y <= 0.0
+        {
+            return false;
+        }
+        let poly = self.flatten(16);
+        let n = poly.len();
+        if n < 2 {
+            return false;
+        }
+        let seg_count = if self.closed { n } else { n - 1 };
+        for i in 0..seg_count {
+            let a = poly[i];
+            let b = poly[(i + 1) % n];
+            let ax = a[0] / tol_x;
+            let ay = a[1] / tol_y;
+            let bx = b[0] / tol_x;
+            let by = b[1] / tol_y;
+            let px = p[0] / tol_x;
+            let py = p[1] / tol_y;
+            let abx = bx - ax;
+            let aby = by - ay;
+            let len2 = abx * abx + aby * aby;
+            let t = if len2 > 1e-8 {
+                (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let qx = ax + abx * t;
+            let qy = ay + aby * t;
+            if (px - qx).powi(2) + (py - qy).powi(2) <= 1.0 {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Saneia vértices contra entradas hostis (NaN/infinito e quantidade excessiva).
     pub fn sanitize(&mut self) {
         if self.vertices.len() > MAX_MASK_VERTICES {
@@ -524,6 +722,67 @@ impl MaskPath {
     }
 }
 
+/// Uma máscara individual (caminho + parâmetros próprios) em um conjunto multi-máscara.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaskLayer {
+    pub path: MaskPath,
+    #[serde(default)]
+    pub feather: f32,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub expansion: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert: bool,
+}
+
+impl Default for MaskLayer {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl MaskLayer {
+    pub fn empty() -> Self {
+        Self {
+            path: MaskPath::empty(),
+            feather: 0.0,
+            opacity: 1.0,
+            expansion: 0.0,
+            invert: false,
+        }
+    }
+
+    pub fn from_path(path: MaskPath) -> Self {
+        Self {
+            path,
+            ..Self::empty()
+        }
+    }
+
+    pub fn interpolate(&self, other: &Self, t: f32) -> Self {
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Self {
+            path: self.path.interpolate(&other.path, t),
+            feather: self.feather + (other.feather - self.feather) * t,
+            opacity: self.opacity + (other.opacity - self.opacity) * t,
+            expansion: self.expansion + (other.expansion - self.expansion) * t,
+            invert: self.invert,
+        }
+    }
+
+    pub fn sanitize(&mut self) {
+        self.path.sanitize();
+        self.feather = clamp_feather(self.feather);
+        self.opacity = clamp_opacity(self.opacity);
+        self.expansion = clamp_expansion(self.expansion);
+    }
+}
+
 /// Quadro-chave de animação de máscara.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaskKeyframe {
@@ -540,6 +799,9 @@ pub struct MaskKeyframe {
     /// Suavidade da curva de interpolação (`0..=100`, igual à linha de Posição).
     #[serde(default)]
     pub smoothness: f32,
+    /// Máscaras adicionais animadas no mesmo quadro-chave (índices `1..`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_masks: Vec<MaskLayer>,
 }
 
 impl MaskKeyframe {
@@ -556,7 +818,7 @@ fn default_opacity() -> f32 {
     1.0
 }
 
-/// Dados completos do efeito de Máscara Bézier.
+/// Dados completos do efeito de Máscara Bézier (suporta múltiplas máscaras e *Aplicar a FX*).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BezierMaskData {
     pub default_path: MaskPath,
@@ -572,6 +834,13 @@ pub struct BezierMaskData {
     pub expansion: f32,
     #[serde(default)]
     pub invert: bool,
+    /// Quando `true`, restringe os efeitos do evento (FX) à área mascarada em vez
+    /// de recortar o alfa do evento (opção *Aplicar a FX* do Pan/Crop do VEGAS Pro).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub apply_to_fx: bool,
+    /// Máscaras adicionais além da principal (`default_path`), combinadas por modo Positivo/Negativo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_masks: Vec<MaskLayer>,
 }
 
 impl Default for BezierMaskData {
@@ -584,6 +853,8 @@ impl Default for BezierMaskData {
             opacity: 1.0,
             expansion: 0.0,
             invert: false,
+            apply_to_fx: false,
+            extra_masks: Vec::new(),
         }
     }
 }
@@ -598,19 +869,436 @@ impl BezierMaskData {
         }
     }
 
-    /// Aplica a máscara no instante `t` sobre `f`. Sem área desenhada, o quadro
+    /// Saneia caminhos, máscaras extras e quadros-chave contra arquivos hostis (§0.4).
+    pub fn sanitize(&mut self) {
+        self.default_path.sanitize();
+        self.feather = clamp_feather(self.feather);
+        self.opacity = clamp_opacity(self.opacity);
+        self.expansion = clamp_expansion(self.expansion);
+        let max_extra = MAX_MASKS_PER_EVENT.saturating_sub(1);
+        if self.extra_masks.len() > max_extra {
+            self.extra_masks.truncate(max_extra);
+        }
+        for m in &mut self.extra_masks {
+            m.sanitize();
+        }
+        if self.keyframes.len() > MAX_MASK_KEYFRAMES {
+            self.keyframes.truncate(MAX_MASK_KEYFRAMES);
+        }
+        for k in &mut self.keyframes {
+            k.time = k.time.clamp_safe(Ticks::ZERO, Ticks::MAX);
+            k.path.sanitize();
+            k.feather = clamp_feather(k.feather);
+            k.opacity = clamp_opacity(k.opacity);
+            k.expansion = clamp_expansion(k.expansion);
+            k.smoothness = k.smoothness_safe();
+            if k.extra_masks.len() > max_extra {
+                k.extra_masks.truncate(max_extra);
+            }
+            for m in &mut k.extra_masks {
+                m.sanitize();
+            }
+        }
+        self.keyframes.sort_by_key(|k| k.time);
+    }
+
+    /// Quantidade de máscaras neste conjunto (sempre `1..=MAX_MASKS_PER_EVENT`).
+    pub fn mask_count(&self) -> usize {
+        let extra = self
+            .extra_masks
+            .len()
+            .max(
+                self.keyframes
+                    .iter()
+                    .map(|k| k.extra_masks.len())
+                    .max()
+                    .unwrap_or(0),
+            )
+            .min(MAX_MASKS_PER_EVENT.saturating_sub(1));
+        1 + extra
+    }
+
+    /// Avalia todas as máscaras (principal + extras) no instante `t`.
+    pub fn evaluate_layers_at(&self, t: Ticks) -> Vec<MaskLayer> {
+        let count = self.mask_count();
+        let (p0, f0, o0, e0) = self.evaluate_at(t);
+        let mut out = Vec::with_capacity(count);
+        out.push(MaskLayer {
+            path: p0,
+            feather: clamp_feather(f0),
+            opacity: clamp_opacity(o0),
+            expansion: clamp_expansion(e0),
+            invert: self.invert,
+        });
+
+        let extra_count = count.saturating_sub(1);
+        if extra_count == 0 {
+            return out;
+        }
+        let default_extra = |idx: usize| -> MaskLayer {
+            self.extra_masks
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(MaskLayer::empty)
+        };
+
+        if self.keyframes.is_empty() {
+            for idx in 0..extra_count {
+                out.push(default_extra(idx));
+            }
+            return out;
+        }
+        if t <= self.keyframes[0].time {
+            let k = &self.keyframes[0];
+            for idx in 0..extra_count {
+                out.push(
+                    k.extra_masks
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_else(|| default_extra(idx)),
+                );
+            }
+            return out;
+        }
+        let last_idx = self.keyframes.len() - 1;
+        if t >= self.keyframes[last_idx].time {
+            let k = &self.keyframes[last_idx];
+            for idx in 0..extra_count {
+                out.push(
+                    k.extra_masks
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_else(|| default_extra(idx)),
+                );
+            }
+            return out;
+        }
+
+        for i in 0..last_idx {
+            let k0 = &self.keyframes[i];
+            let k1 = &self.keyframes[i + 1];
+            if t >= k0.time && t <= k1.time {
+                let lin = t.fraction_in(k0.time, k1.time);
+                let progress = Self::shape_progress(k0.curve, k0.smoothness_safe(), lin);
+                for idx in 0..extra_count {
+                    let a = k0
+                        .extra_masks
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_else(|| default_extra(idx));
+                    let b = k1
+                        .extra_masks
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_else(|| default_extra(idx));
+                    out.push(a.interpolate(&b, progress));
+                }
+                return out;
+            }
+        }
+        for idx in 0..extra_count {
+            out.push(default_extra(idx));
+        }
+        out
+    }
+
+    /// Grava todas as máscaras avaliadas no instante `t` (atualiza quadro existente dentro de `tol`
+    /// ou cria um novo quadro-chave quando já há animação).
+    pub fn set_layers_at(&mut self, t: Ticks, tol: Ticks, mut layers: Vec<MaskLayer>) {
+        if layers.is_empty() {
+            layers.push(MaskLayer::empty());
+        }
+        layers.truncate(MAX_MASKS_PER_EVENT);
+        for l in &mut layers {
+            l.sanitize();
+        }
+        let first = layers.remove(0);
+        self.invert = first.invert;
+        let extras = layers;
+
+        if self.keyframes.is_empty() {
+            self.default_path = first.path;
+            self.feather = first.feather;
+            self.opacity = first.opacity;
+            self.expansion = first.expansion;
+            self.extra_masks = extras;
+            return;
+        }
+        // Mantém a contagem e os modos (`invert`) das máscaras extras alinhados.
+        if self.extra_masks.len() < extras.len() {
+            self.extra_masks
+                .extend(extras.iter().skip(self.extra_masks.len()).cloned());
+        } else if self.extra_masks.len() > extras.len() {
+            self.extra_masks.truncate(extras.len());
+        }
+        for (dst, src) in self.extra_masks.iter_mut().zip(extras.iter()) {
+            dst.invert = src.invert;
+        }
+        // Propaga o flag Positiva/Negativa de cada máscara extra aos quadros-chave.
+        for k in &mut self.keyframes {
+            for (idx, src) in extras.iter().enumerate() {
+                if let Some(km) = k.extra_masks.get_mut(idx) {
+                    km.invert = src.invert;
+                }
+            }
+        }
+        if let Some(k) = self
+            .keyframes
+            .iter_mut()
+            .find(|k| k.time.abs_diff(t) <= tol)
+        {
+            k.path = first.path;
+            k.feather = first.feather;
+            k.opacity = first.opacity;
+            k.expansion = first.expansion;
+            k.extra_masks = extras;
+            return;
+        }
+        let (curve, smoothness) = self
+            .active_key_index(t, tol)
+            .and_then(|i| self.keyframes.get(i))
+            .map(|k| (k.curve, k.smoothness_safe()))
+            .unwrap_or((Curve::Smooth, 0.0));
+        self.keyframes.push(MaskKeyframe {
+            time: t.max(Ticks::ZERO),
+            path: first.path,
+            feather: first.feather,
+            opacity: first.opacity,
+            expansion: first.expansion,
+            curve,
+            smoothness,
+            extra_masks: extras,
+        });
+        self.keyframes.sort_by_key(|k| k.time);
+    }
+
+    /// Acrescenta uma nova máscara ao conjunto (sincronizada em todos os quadros-chave).
+    /// Devolve o índice da nova máscara (ou a última se já atingiu `MAX_MASKS_PER_EVENT`).
+    pub fn add_mask(&mut self, mut layer: MaskLayer) -> usize {
+        layer.sanitize();
+        let max_extra = MAX_MASKS_PER_EVENT.saturating_sub(1);
+        if self.extra_masks.len() >= max_extra {
+            return self.mask_count().saturating_sub(1);
+        }
+        self.extra_masks.push(layer.clone());
+        let target_extra = self.extra_masks.len();
+        for k in &mut self.keyframes {
+            while k.extra_masks.len() + 1 < target_extra {
+                k.extra_masks.push(MaskLayer::empty());
+            }
+            if k.extra_masks.len() < target_extra {
+                k.extra_masks.push(layer.clone());
+            }
+        }
+        target_extra
+    }
+
+    /// Duplica a máscara de índice `idx` com deslocamento `offset`, preservando
+    /// a animação de quadros-chave caso existam. Devolve o índice da cópia.
+    pub fn duplicate_mask(&mut self, idx: usize, t: Ticks, offset: [f32; 2]) -> Option<usize> {
+        let count = self.mask_count();
+        if idx >= count || count >= MAX_MASKS_PER_EVENT {
+            return None;
+        }
+        let layers_now = self.evaluate_layers_at(t);
+        let mut copy_default = layers_now.get(idx)?.clone();
+        copy_default.path.translate(offset[0], offset[1]);
+        copy_default.sanitize();
+
+        self.extra_masks.push(copy_default.clone());
+        let target_extra = self.extra_masks.len();
+        for k in &mut self.keyframes {
+            let mut k_copy = if idx == 0 {
+                MaskLayer {
+                    path: k.path.clone(),
+                    feather: k.feather,
+                    opacity: k.opacity,
+                    expansion: k.expansion,
+                    invert: self.invert,
+                }
+            } else {
+                k.extra_masks
+                    .get(idx - 1)
+                    .cloned()
+                    .unwrap_or_else(|| copy_default.clone())
+            };
+            k_copy.path.translate(offset[0], offset[1]);
+            k_copy.sanitize();
+            while k.extra_masks.len() + 1 < target_extra {
+                k.extra_masks.push(MaskLayer::empty());
+            }
+            if k.extra_masks.len() < target_extra {
+                k.extra_masks.push(k_copy);
+            }
+        }
+        Some(target_extra)
+    }
+
+    /// Remove a máscara de índice `idx` (ou limpa o caminho se for a única).
+    /// Devolve o índice da máscara que deve ficar selecionada.
+    pub fn remove_mask(&mut self, idx: usize) -> usize {
+        let count = self.mask_count();
+        if count <= 1 {
+            self.default_path = MaskPath::empty();
+            for k in &mut self.keyframes {
+                k.path = MaskPath::empty();
+            }
+            return 0;
+        }
+        if idx == 0 {
+            if !self.extra_masks.is_empty() {
+                let next = self.extra_masks.remove(0);
+                self.default_path = next.path;
+                self.feather = next.feather;
+                self.opacity = next.opacity;
+                self.expansion = next.expansion;
+                self.invert = next.invert;
+            }
+            for k in &mut self.keyframes {
+                if !k.extra_masks.is_empty() {
+                    let next = k.extra_masks.remove(0);
+                    k.path = next.path;
+                    k.feather = next.feather;
+                    k.opacity = next.opacity;
+                    k.expansion = next.expansion;
+                } else {
+                    k.path = MaskPath::empty();
+                }
+            }
+            return 0;
+        }
+        let ex_idx = idx - 1;
+        if ex_idx < self.extra_masks.len() {
+            self.extra_masks.remove(ex_idx);
+        }
+        for k in &mut self.keyframes {
+            if ex_idx < k.extra_masks.len() {
+                k.extra_masks.remove(ex_idx);
+            }
+        }
+        idx.saturating_sub(1)
+            .min(self.mask_count().saturating_sub(1))
+    }
+
+    /// Indica se existe ao menos uma máscara fechada com área no instante `t`.
+    pub fn has_any_area(&self, t: Ticks) -> bool {
+        self.evaluate_layers_at(t).iter().any(|l| l.path.has_area())
+    }
+
+    /// Rasteriza e combina todas as máscaras ativas (Positivas e Negativas) em um
+    /// mapa alfa `[0.0..=1.0]` de tamanho `w * h`. Devolve `None` se nenhuma máscara
+    /// tiver área fechada.
+    pub fn render_combined_alpha(&self, w: usize, h: usize, t: Ticks) -> Option<Vec<f32>> {
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let layers = self.evaluate_layers_at(t);
+        let active: Vec<&MaskLayer> = layers.iter().filter(|l| l.path.has_area()).collect();
+        if active.is_empty() {
+            return None;
+        }
+        let len = w.checked_mul(h)?;
+        let has_positive = active.iter().any(|l| !l.invert);
+
+        let raster_layer = |l: &MaskLayer| -> (Vec<f32>, f32) {
+            let poly = l.path.flatten(16);
+            let mut cov = rasterize_mask(&poly, w, h, clamp_expansion(l.expansion));
+            let f = clamp_feather(l.feather);
+            if f > 0.5 {
+                apply_feather(&mut cov, w, h, f);
+            }
+            (cov, clamp_opacity(l.opacity))
+        };
+
+        let mut combined = if has_positive {
+            let mut max_pos_op = 0.0_f32;
+            let mut pos_cov = vec![0.0_f32; len];
+            for l in active.iter().filter(|l| !l.invert) {
+                let (cov, op) = raster_layer(l);
+                max_pos_op = max_pos_op.max(op);
+                for (dst, &c) in pos_cov.iter_mut().zip(cov.iter()) {
+                    *dst = (*dst).max(c.clamp(0.0, 1.0) * op);
+                }
+            }
+            let base = 1.0 - max_pos_op;
+            for v in &mut pos_cov {
+                *v = (base + *v).clamp(0.0, 1.0);
+            }
+            pos_cov
+        } else {
+            vec![1.0_f32; len]
+        };
+
+        for l in active.iter().filter(|l| l.invert) {
+            let (cov, op) = raster_layer(l);
+            for (dst, &c) in combined.iter_mut().zip(cov.iter()) {
+                let cut = (1.0 - c.clamp(0.0, 1.0) * op).clamp(0.0, 1.0);
+                *dst = (*dst * cut).clamp(0.0, 1.0);
+            }
+        }
+        Some(combined)
+    }
+
+    /// Aplica a(s) máscara(s) no instante `t` sobre `f`. Sem área desenhada, o quadro
     /// fica intacto (devolve `false`): máscara vazia não esconde o evento.
     pub fn apply_to_frame(&self, f: &mut Frame, t: Ticks) -> bool {
-        let (path, feather, opacity, expansion) = self.evaluate_at(t);
-        if !path.has_area() {
+        if self.extra_masks.is_empty() && self.mode != MaskBlendMode::Add {
+            let (path, feather, opacity, expansion) = self.evaluate_at(t);
+            if !path.has_area() {
+                return false;
+            }
+            let poly = path.flatten(16);
+            let mut mask = rasterize_mask(&poly, f.w, f.h, expansion);
+            if feather > 0.5 {
+                apply_feather(&mut mask, f.w, f.h, feather);
+            }
+            apply_mask_to_frame(f, &mask, self.mode, opacity, self.invert);
+            return true;
+        }
+        let Some(combined) = self.render_combined_alpha(f.w, f.h, t) else {
+            return false;
+        };
+        if f.px.len() != combined.len() {
             return false;
         }
-        let poly = path.flatten(16);
-        let mut mask = rasterize_mask(&poly, f.w, f.h, expansion);
-        if feather > 0.5 {
-            apply_feather(&mut mask, f.w, f.h, feather);
+        for (p, &m) in f.px.iter_mut().zip(combined.iter()) {
+            let factor = m.clamp(0.0, 1.0);
+            p[0] *= factor;
+            p[1] *= factor;
+            p[2] *= factor;
+            p[3] *= factor;
         }
-        apply_mask_to_frame(f, &mask, self.mode, opacity, self.invert);
+        true
+    }
+
+    /// Mistura o quadro com efeitos (`effected`) sobre o quadro original (`original`)
+    /// usando a área mascarada em `t` (*Aplicar a FX* = Sim).
+    pub fn blend_fx_with_mask(&self, original: &Frame, effected: &mut Frame, t: Ticks) -> bool {
+        if original.w != effected.w
+            || original.h != effected.h
+            || original.px.len() != effected.px.len()
+        {
+            return false;
+        }
+        let Some(mask) = self.render_combined_alpha(effected.w, effected.h, t) else {
+            return false;
+        };
+        if mask.len() != effected.px.len() {
+            return false;
+        }
+        for ((dst, src), &m) in effected
+            .px
+            .iter_mut()
+            .zip(original.px.iter())
+            .zip(mask.iter())
+        {
+            let m = m.clamp(0.0, 1.0);
+            let inv = 1.0 - m;
+            dst[0] = src[0] * inv + dst[0] * m;
+            dst[1] = src[1] * inv + dst[1] * m;
+            dst[2] = src[2] * inv + dst[2] * m;
+            dst[3] = src[3] * inv + dst[3] * m;
+        }
         true
     }
 
@@ -695,6 +1383,7 @@ impl BezierMaskData {
             .and_then(|i| self.keyframes.get(i))
             .map(|k| (k.curve, k.smoothness_safe()))
             .unwrap_or((Curve::Smooth, 0.0));
+        let extra_masks: Vec<MaskLayer> = self.evaluate_layers_at(t).into_iter().skip(1).collect();
         self.keyframes.push(MaskKeyframe {
             time: t.max(Ticks::ZERO),
             path,
@@ -703,6 +1392,7 @@ impl BezierMaskData {
             expansion,
             curve,
             smoothness,
+            extra_masks,
         });
         self.keyframes.sort_by_key(|k| k.time);
     }
@@ -716,7 +1406,12 @@ impl BezierMaskData {
         {
             return idx;
         }
-        let (path, feather, opacity, expansion) = self.evaluate_at(t);
+        let mut layers = self.evaluate_layers_at(t);
+        let first = if layers.is_empty() {
+            MaskLayer::empty()
+        } else {
+            layers.remove(0)
+        };
         let (curve, smoothness) = self
             .active_key_index(t, tol)
             .and_then(|i| self.keyframes.get(i))
@@ -725,12 +1420,13 @@ impl BezierMaskData {
         let clamped_t = t.max(Ticks::ZERO);
         self.keyframes.push(MaskKeyframe {
             time: clamped_t,
-            path,
-            feather,
-            opacity,
-            expansion,
+            path: first.path,
+            feather: first.feather,
+            opacity: first.opacity,
+            expansion: first.expansion,
             curve,
             smoothness,
+            extra_masks: layers,
         });
         self.keyframes.sort_by_key(|k| k.time);
         self.keyframes
@@ -1134,6 +1830,7 @@ mod tests {
                 expansion: 0.0,
                 curve: Curve::Fast,
                 smoothness: 0.0,
+                extra_masks: Vec::new(),
             },
             MaskKeyframe {
                 time: Ticks::from_secs_i64(2),
@@ -1143,6 +1840,7 @@ mod tests {
                 expansion: 0.0,
                 curve: Curve::Linear,
                 smoothness: 0.0,
+                extra_masks: Vec::new(),
             },
         ];
         // Em t=1s (metade), Curve::Fast deve avançar mais que 0.5 (feather > 10)
@@ -1185,5 +1883,104 @@ mod tests {
         assert!((eval_f - 5.0).abs() < 1e-4);
         assert!((eval_o - 0.8).abs() < 1e-4);
         assert!((eval_e - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn transformar_mascara_espelhar_escalar_e_girar_sem_cisalhar() {
+        // Espelhamento preserva o centro e inverte pontos e tangentes
+        let mut tri = MaskPath::freeform(
+            vec![
+                MaskVertex::smooth([0.2, 0.2], [-0.05, 0.0], [0.05, 0.0]),
+                MaskVertex::corner([0.8, 0.2]),
+                MaskVertex::corner([0.2, 0.8]),
+            ],
+            true,
+        );
+        let c0 = tri.center().expect("centro");
+        tri.flip_horizontal();
+        assert!((tri.center().unwrap()[0] - c0[0]).abs() < 1e-4);
+        assert!((tri.vertices[0].point[0] - 0.8).abs() < 1e-4);
+        assert!((tri.vertices[0].handle_out[0] - (-0.05)).abs() < 1e-4);
+        tri.flip_vertical();
+        assert!((tri.vertices[2].point[1] - 0.2).abs() < 1e-4);
+
+        // Escala em torno do centro mantém o centro e dobra largura/altura
+        let mut r = MaskPath::rect([0.4, 0.4], [0.6, 0.6]);
+        r.scale_about([0.5, 0.5], 2.0, 0.5);
+        let (lo, hi) = r.bounds().expect("caixa");
+        assert!((lo[0] - 0.3).abs() < 1e-4 && (hi[0] - 0.7).abs() < 1e-4);
+        assert!((lo[1] - 0.45).abs() < 1e-4 && (hi[1] - 0.55).abs() < 1e-4);
+
+        // Rotação de 90° em quadro 16:9 preserva o comprimento em pixels (sem cisalhar)
+        let (fw, fh) = (1920.0_f32, 1080.0_f32);
+        let mut line = MaskPath::polygon(&[[0.5, 0.5], [0.5 + 100.0 / fw, 0.5], [0.5, 0.6]]);
+        line.rotate_in_frame([0.5, 0.5], 90.0, fw, fh);
+        let p = line.vertices[1].point;
+        let dx_px = (p[0] - 0.5) * fw;
+        let dy_px = (p[1] - 0.5) * fh;
+        assert!(dx_px.abs() < 0.05 && (dy_px - 100.0).abs() < 0.05);
+
+        // Entrada hostil não trava
+        line.scale_about([f32::NAN, 0.5], f32::INFINITY, 0.0);
+        line.rotate_in_frame([0.5, 0.5], f32::NAN, 0.0, -10.0);
+        assert!(line.hit_outline([0.5, 0.5], 0.02, 0.02));
+        assert!(!line.hit_outline([f32::NAN, 0.5], 0.02, 0.02));
+    }
+
+    #[test]
+    fn varias_mascaras_duplicar_remover_e_compatibilidade_json() {
+        let mut md = BezierMaskData {
+            default_path: MaskPath::rect([0.1, 0.1], [0.4, 0.4]),
+            ..BezierMaskData::default()
+        };
+        assert_eq!(md.mask_count(), 1);
+        let dup_idx = md
+            .duplicate_mask(0, Ticks::ZERO, [0.45, 0.45])
+            .expect("duplicar");
+        assert_eq!(dup_idx, 1);
+        assert_eq!(md.mask_count(), 2);
+
+        // Duas máscaras positivas: união cobre ambos os quadrantes
+        let alpha = md.render_combined_alpha(40, 40, Ticks::ZERO).expect("alfa");
+        assert!(alpha[10 * 40 + 10] > 0.9, "quadrante 1 coberto");
+        assert!(alpha[28 * 40 + 28] > 0.9, "quadrante 2 coberto");
+        assert!(alpha[38 * 40 + 2] < 0.05, "fora de ambas fica vazio");
+
+        // Remover a máscara 0 promove a máscara 1 para 0
+        let next_sel = md.remove_mask(0);
+        assert_eq!(next_sel, 0);
+        assert_eq!(md.mask_count(), 1);
+        let (lo, _) = md.default_path.bounds().expect("bounds");
+        assert!(lo[0] > 0.5, "máscara 1 promovida para 0: {lo:?}");
+
+        // Compatibilidade: JSON antigo sem apply_to_fx nem extra_masks abre normalmente
+        let legacy_json = r#"{
+            "default_path": {"vertices": [], "closed": true},
+            "mode": "Add",
+            "feather": 2.0,
+            "opacity": 1.0,
+            "expansion": 0.0,
+            "invert": false
+        }"#;
+        let parsed: BezierMaskData = serde_json::from_str(legacy_json).expect("json antigo");
+        assert!(!parsed.apply_to_fx);
+        assert!(parsed.extra_masks.is_empty());
+
+        // Limite de máscaras e saneamento contra payload hostil (§0.4)
+        let mut hostile = BezierMaskData::empty();
+        for _ in 0..(MAX_MASKS_PER_EVENT + 10) {
+            hostile.extra_masks.push(MaskLayer {
+                path: MaskPath::rect([f32::NAN, 0.2], [0.8, f32::INFINITY]),
+                feather: f32::NAN,
+                opacity: -5.0,
+                expansion: 9999.0,
+                invert: false,
+            });
+        }
+        hostile.sanitize();
+        assert_eq!(hostile.mask_count(), MAX_MASKS_PER_EVENT);
+        assert!(hostile.extra_masks[0].feather.is_finite());
+        assert_eq!(hostile.extra_masks[0].opacity, 0.0);
+        assert_eq!(hostile.extra_masks[0].expansion, 100.0);
     }
 }

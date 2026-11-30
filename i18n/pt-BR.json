@@ -3236,5 +3236,17 @@
   "Modo de composição: {mode}": "Modo de composição: {mode}",
   "Entrada": "Entrada",
   "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas": "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas",
-  "Duplo clique: abrir no Trimmer": "Duplo clique: abrir no Trimmer"
+  "Duplo clique: abrir no Trimmer": "Duplo clique: abrir no Trimmer",
+  "Aplicar a FX:": "Aplicar a FX:",
+  "Dimensionar em torno do centro (segure Alt ao arrastar para alternar)": "Dimensionar em torno do centro (segure Alt ao arrastar para alternar)",
+  "Duplicar a máscara selecionada": "Duplicar a máscara selecionada",
+  "Duplicar máscara": "Duplicar máscara",
+  "Excluir máscara": "Excluir máscara",
+  "Máscara {n}": "Máscara {n}",
+  "Máscara:": "Máscara:",
+  "Nova máscara": "Nova máscara",
+  "Posição X:": "Posição X:",
+  "Posição Y:": "Posição Y:",
+  "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo",
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Travar proporção (segure Ctrl ao arrastar para alternar)"
 }

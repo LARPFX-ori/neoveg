@@ -3236,5 +3236,17 @@
   "Modo de composição: {mode}": "Compositing-Modus: {mode}",
   "Entrada": "Eingang",
   "Duplo clique no arquivo de mídia carrega no Trimmer em vez das trilhas": "Doppelklick auf eine Mediendatei lädt sie in den Trimmer statt auf die Spuren",
-  "Duplo clique: abrir no Trimmer": "Doppelklick: im Trimmer öffnen"
+  "Duplo clique: abrir no Trimmer": "Doppelklick: im Trimmer öffnen",
+  "Aplicar a FX:": "Auf FX anwenden:",
+  "Dimensionar em torno do centro (segure Alt ao arrastar para alternar)": "Um Mitte skalieren (Alt beim Ziehen halten zum Umschalten)",
+  "Duplicar a máscara selecionada": "Ausgewählte Maske duplizieren",
+  "Duplicar máscara": "Maske duplizieren",
+  "Excluir máscara": "Maske löschen",
+  "Máscara {n}": "Maske {n}",
+  "Máscara:": "Maske:",
+  "Nova máscara": "Neue Maske",
+  "Posição X:": "Position X:",
+  "Posição Y:": "Position Y:",
+  "Restringe os efeitos do evento à área mascarada em vez de recortar o vídeo": "Beschränkt Event-Effekte auf den maskierten Bereich, statt das Video freizustellen",
+  "Travar proporção (segure Ctrl ao arrastar para alternar)": "Seitenverhältnis sperren (Strg beim Ziehen halten zum Umschalten)"
 }
