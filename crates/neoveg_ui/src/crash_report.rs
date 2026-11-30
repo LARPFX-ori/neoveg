@@ -364,6 +364,10 @@ fn crash_native_options(renderer: eframe::Renderer, lang: Language) -> eframe::N
 /// com fallback automático `Wgpu` -> `Glow`.
 pub fn run_crash_dialog(payload_path: &Path, initial_lang: Option<Language>) -> eframe::Result<()> {
     let lang = initial_lang.unwrap_or_else(|| Preferences::load_or_default().lang());
+    if let Err(msg) = crate::preflight_gui_environment(lang) {
+        util::log_error(&msg);
+        return Err(crate::startup_error(msg));
+    }
     let path_wgpu = payload_path.to_path_buf();
     let path_glow = payload_path.to_path_buf();
     match eframe::run_native(

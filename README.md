@@ -244,7 +244,7 @@ O atalho segue a *Desktop Entry Specification* do freedesktop.org e aparece no m
 
 Instalado, o Neoveg guarda os dados em `$XDG_DATA_HOME/Neoveg` (normalmente `~/.local/share/Neoveg`). O modo silencioso aceita as mesmas opções do Windows: `./Neoveg-Setup-<versão>-linux-x86_64 --silent [--user | --all-users] [--dir <pasta>] [--desktop] [--no-assoc]` e `desinstalar --uninstall --silent [--remove-data]`.
 
-O executável usa a glibc do sistema em que foi compilado: para rodar em distribuições mais antigas, compile na mais antiga delas.
+O executável usa a glibc do sistema em que foi compilado: para rodar em distribuições mais antigas, compile na mais antiga delas. Em tempo de execução, a interface gráfica no Linux requer `libxkbcommon0`, `libxkbcommon-x11-0` (no X11) e `libasound2` (ou equivalente da distribuição); se faltar `libxkbcommon`/`libxkbcommon-x11`, o Neoveg encerra com mensagem indicando o pacote a instalar.
 
 ### Idiomas (`i18n/*.json`)
 

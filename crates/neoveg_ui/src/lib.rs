@@ -133,19 +133,142 @@ pub fn run_gui(
     run_gui_in(open, crash_reports, None, false)
 }
 
-struct GuiActiveGuard;
+struct GuiActiveReset;
 
-impl GuiActiveGuard {
-    fn enter() -> Self {
-        util::set_gui_active(true);
-        Self
-    }
-}
-
-impl Drop for GuiActiveGuard {
+impl Drop for GuiActiveReset {
     fn drop(&mut self) {
         util::set_gui_active(false);
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinuxDisplayBackend {
+    Wayland,
+    X11,
+    None,
+}
+
+/// Replica a precedência do `winit` no Linux: Wayland se `WAYLAND_DISPLAY` ou
+/// `WAYLAND_SOCKET` estiver preenchida; caso contrário X11 se `DISPLAY` estiver
+/// preenchida.
+#[cfg(any(target_os = "linux", test))]
+fn detect_linux_display_backend(
+    wayland_display: Option<&str>,
+    wayland_socket: Option<&str>,
+    x11_display: Option<&str>,
+) -> LinuxDisplayBackend {
+    let non_empty = |v: Option<&str>| v.is_some_and(|s| !s.is_empty());
+    if non_empty(wayland_display) || non_empty(wayland_socket) {
+        LinuxDisplayBackend::Wayland
+    } else if non_empty(x11_display) {
+        LinuxDisplayBackend::X11
+    } else {
+        LinuxDisplayBackend::None
+    }
+}
+
+/// Monta a mensagem recuperável quando falta servidor gráfico ou `libxkbcommon`
+/// / `libxkbcommon-x11` no Linux, evitando o pânico interno do `winit` (§0, #230).
+#[cfg(any(target_os = "linux", test))]
+fn format_linux_display_error(
+    backend: LinuxDisplayBackend,
+    has_xkb: bool,
+    has_xkb_x11: bool,
+    lang: neoveg_common::Language,
+) -> Option<String> {
+    use neoveg_common::tr;
+    match backend {
+        LinuxDisplayBackend::None => Some(
+            tr(
+                lang,
+                "Nenhum servidor gráfico ativo encontrado (defina DISPLAY para X11 ou WAYLAND_DISPLAY para Wayland).",
+            )
+            .to_string(),
+        ),
+        LinuxDisplayBackend::Wayland if !has_xkb => Some(
+            tr(
+                lang,
+                "Biblioteca de teclado libxkbcommon.so.0 não encontrada. Instale-a antes de abrir o Neoveg (Debian/Ubuntu: sudo apt install libxkbcommon0; Fedora: sudo dnf install libxkbcommon; Arch: sudo pacman -S libxkbcommon).",
+            )
+            .to_string(),
+        ),
+        LinuxDisplayBackend::X11 if !has_xkb => Some(
+            tr(
+                lang,
+                "Bibliotecas de teclado libxkbcommon.so.0 / libxkbcommon-x11.so.0 não encontradas para X11. Instale-as antes de abrir o Neoveg (Debian/Ubuntu: sudo apt install libxkbcommon0 libxkbcommon-x11-0; Fedora: sudo dnf install libxkbcommon libxkbcommon-x11; Arch: sudo pacman -S libxkbcommon libxkbcommon-x11).",
+            )
+            .to_string(),
+        ),
+        LinuxDisplayBackend::X11 if !has_xkb_x11 => Some(
+            tr(
+                lang,
+                "Biblioteca libxkbcommon-x11.so.0 não encontrada (necessária no X11). Instale o pacote libxkbcommon-x11-0 antes de abrir o Neoveg (Debian/Ubuntu: sudo apt install libxkbcommon-x11-0; Fedora: sudo dnf install libxkbcommon-x11; Arch: sudo pacman -S libxkbcommon-x11).",
+            )
+            .to_string(),
+        ),
+        LinuxDisplayBackend::Wayland | LinuxDisplayBackend::X11 => None,
+    }
+}
+
+/// Verifica antes de chamar `eframe::run_native` se as bibliotecas gráficas de
+/// teclado exigidas pelo `winit` no Linux estão disponíveis, convertendo a
+/// ausência em erro recuperável em vez de pânico (§0, issue #230).
+pub fn preflight_gui_environment(lang: neoveg_common::Language) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let wd = std::env::var("WAYLAND_DISPLAY").ok();
+        let ws = std::env::var("WAYLAND_SOCKET").ok();
+        let xd = std::env::var("DISPLAY").ok();
+        let backend = detect_linux_display_backend(wd.as_deref(), ws.as_deref(), xd.as_deref());
+        let has_xkb = xkbcommon_dl::xkbcommon_option().is_some();
+        let has_xkb_x11 = if backend == LinuxDisplayBackend::X11 {
+            xkbcommon_dl::x11::xkbcommon_x11_option().is_some()
+        } else {
+            true
+        };
+        if let Some(msg) = format_linux_display_error(backend, has_xkb, has_xkb_x11, lang) {
+            return Err(msg);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = lang;
+    Ok(())
+}
+
+/// Tenta mostrar uma caixa de diálogo nativa do sistema em falhas antes de a
+/// janela principal abrir (melhor esforço, nunca entra em pânico).
+pub fn show_startup_error_dialog(title: &str, msg: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("NEOVEG_NO_NATIVE_DIALOG").is_some() {
+            return;
+        }
+        let wd = std::env::var("WAYLAND_DISPLAY").ok();
+        let ws = std::env::var("WAYLAND_SOCKET").ok();
+        let xd = std::env::var("DISPLAY").ok();
+        if detect_linux_display_backend(wd.as_deref(), ws.as_deref(), xd.as_deref())
+            == LinuxDisplayBackend::None
+        {
+            return;
+        }
+        if std::process::Command::new("zenity")
+            .args(["--error", "--title", title, "--text", msg])
+            .status()
+            .is_ok()
+        {
+            return;
+        }
+        let _ = std::process::Command::new("kdialog")
+            .args(["--title", title, "--error", msg])
+            .status();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (title, msg);
+}
+
+fn startup_error(msg: String) -> eframe::Error {
+    eframe::Error::AppCreation(Box::new(std::io::Error::other(msg)))
 }
 
 /// Versão de [`run_gui`] com idioma inicial explícito (por exemplo `--lang` na
@@ -157,14 +280,21 @@ pub fn run_gui_in(
     initial_lang: Option<neoveg_common::Language>,
     no_logo: bool,
 ) -> eframe::Result<()> {
-    let _gui_guard = GuiActiveGuard::enter();
+    let prefs = Preferences::load_or_default();
+    let lang = initial_lang.unwrap_or_else(|| prefs.lang());
+    if let Err(msg) = preflight_gui_environment(lang) {
+        util::log_error(&msg);
+        return Err(startup_error(msg));
+    }
+    let _gui_reset = GuiActiveReset;
     let open_wgpu = open.clone();
     let crash_wgpu = crash_reports.clone();
-    let splash_window = Preferences::load_or_default().show_splash && !no_logo;
+    let splash_window = prefs.show_splash && !no_logo;
     match eframe::run_native(
         "Neoveg",
         native_options(eframe::Renderer::Wgpu, splash_window),
         Box::new(move |cc| {
+            util::set_gui_active(true);
             let mut app = App::with_context_in(&cc.egui_ctx, open_wgpu.clone(), initial_lang);
             app.set_crash_reports(crash_wgpu.clone());
             app.set_startup_splash_window(splash_window);
@@ -183,6 +313,7 @@ pub fn run_gui_in(
                 "Neoveg",
                 native_options(eframe::Renderer::Glow, splash_window),
                 Box::new(move |cc| {
+                    util::set_gui_active(true);
                     let mut app = App::with_context_in(&cc.egui_ctx, open.clone(), initial_lang);
                     app.set_crash_reports(crash_reports.clone());
                     app.set_startup_splash_window(splash_window);
@@ -198,5 +329,64 @@ pub fn run_gui_in(
                 }),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod linux_preflight_tests {
+    use super::*;
+    use neoveg_common::Language;
+
+    #[test]
+    fn precedencia_de_servidor_grafico_linux_segue_winit() {
+        assert_eq!(
+            detect_linux_display_backend(Some("wayland-0"), None, Some(":0")),
+            LinuxDisplayBackend::Wayland
+        );
+        assert_eq!(
+            detect_linux_display_backend(None, Some("3"), Some(":0")),
+            LinuxDisplayBackend::Wayland
+        );
+        assert_eq!(
+            detect_linux_display_backend(Some(""), Some(""), Some(":99")),
+            LinuxDisplayBackend::X11
+        );
+        assert_eq!(
+            detect_linux_display_backend(None, None, Some("")),
+            LinuxDisplayBackend::None
+        );
+        assert_eq!(
+            detect_linux_display_backend(None, None, None),
+            LinuxDisplayBackend::None
+        );
+    }
+
+    #[test]
+    fn erro_recuperavel_para_xkbcommon_x11_ausente_no_x11_e_ok_no_wayland() {
+        let err_x11 =
+            format_linux_display_error(LinuxDisplayBackend::X11, true, false, Language::PtBr)
+                .expect("X11 sem libxkbcommon-x11 deve falhar com erro recuperável");
+        assert!(err_x11.contains("libxkbcommon-x11-0"));
+        assert!(err_x11.contains("libxkbcommon-x11.so.0"));
+
+        assert!(
+            format_linux_display_error(LinuxDisplayBackend::Wayland, true, false, Language::PtBr)
+                .is_none(),
+            "Wayland não precisa de libxkbcommon-x11"
+        );
+        assert!(
+            format_linux_display_error(LinuxDisplayBackend::Wayland, false, false, Language::PtBr)
+                .is_some(),
+            "Wayland sem libxkbcommon deve retornar erro"
+        );
+        assert!(
+            format_linux_display_error(LinuxDisplayBackend::None, true, true, Language::PtBr)
+                .is_some(),
+            "Sem DISPLAY/WAYLAND_DISPLAY deve retornar erro"
+        );
+        assert!(
+            format_linux_display_error(LinuxDisplayBackend::X11, true, true, Language::PtBr)
+                .is_none()
+        );
     }
 }
