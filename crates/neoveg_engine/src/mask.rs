@@ -16,6 +16,20 @@ use serde::{Deserialize, Serialize};
 /// `4 * (sqrt(2) - 1) / 3 ~= 0.55228475`.
 pub const KAPPA_BEZIER: f32 = 0.552_284_8;
 
+/// Máximo de vértices por caminho (§0.4).
+const MAX_MASK_VERTICES: usize = 128;
+
+/// Ponto de clique saneado: não finito vira o centro e o resto fica perto do quadro.
+fn sanitize_point(p: [f32; 2]) -> [f32; 2] {
+    p.map(|c| {
+        if c.is_finite() {
+            c.clamp(-1.0, 2.0)
+        } else {
+            0.5
+        }
+    })
+}
+
 /// Vértice de uma curva Bézier com alças de controle tangentes de entrada e saída.
 ///
 /// As tangentes `handle_in` e `handle_out` são vetores relativos ao ponto principal
@@ -134,10 +148,11 @@ impl MaskPath {
         }
     }
 
-    /// O caminho cerca alguma área (três ou mais pontos depois de achatado).
-    /// Uma máscara sem área não recorta nada.
+    /// O caminho está fechado e cerca alguma área (três ou mais pontos depois
+    /// de achatado). Uma máscara sem área, ou ainda aberta no meio do desenho,
+    /// não recorta nada.
     pub fn has_area(&self) -> bool {
-        self.vertices.len() >= 2 && self.flatten(4).len() >= 3
+        self.closed && self.vertices.len() >= 2 && self.flatten(4).len() >= 3
     }
 
     /// Cria uma elipse centrada em `center` com raios `radius` usando 4 curvas Bézier cúbicas
@@ -397,22 +412,37 @@ impl MaskPath {
         inside
     }
 
+    /// Clique da ferramenta de criação de âncora, como no VEGAS Pro: num caminho
+    /// vazio ou aberto (em desenho), o ponto entra no fim, ligado só ao anterior;
+    /// num caminho fechado, entra no segmento mais próximo. Devolve o índice.
+    pub fn add_anchor(&mut self, p: [f32; 2]) -> usize {
+        if self.vertices.is_empty() {
+            self.closed = false;
+        }
+        if self.closed {
+            return self.insert_vertex_on_nearest_segment(p);
+        }
+        if self.vertices.len() < MAX_MASK_VERTICES {
+            self.vertices.push(MaskVertex::corner(sanitize_point(p)));
+        }
+        self.vertices.len().saturating_sub(1)
+    }
+
+    /// Clique sobre a âncora `hit` de um caminho em desenho: o primeiro ponto
+    /// fecha o caminho (com três ou mais pontos). Devolve se fechou.
+    pub fn close_on_first(&mut self, hit: Option<usize>) -> bool {
+        let fecha = !self.closed && hit == Some(0) && self.vertices.len() >= 3;
+        if fecha {
+            self.closed = true;
+        }
+        fecha
+    }
+
     /// Insere um novo vértice no segmento mais próximo de `p` (evitando laços cruzados).
     /// Devolve o índice do vértice inserido.
     pub fn insert_vertex_on_nearest_segment(&mut self, p: [f32; 2]) -> usize {
-        let p = [
-            if p[0].is_finite() {
-                p[0].clamp(-1.0, 2.0)
-            } else {
-                0.5
-            },
-            if p[1].is_finite() {
-                p[1].clamp(-1.0, 2.0)
-            } else {
-                0.5
-            },
-        ];
-        if self.vertices.len() >= 128 {
+        let p = sanitize_point(p);
+        if self.vertices.len() >= MAX_MASK_VERTICES {
             return self.vertices.len().saturating_sub(1);
         }
         let n = self.vertices.len();
@@ -472,8 +502,8 @@ impl MaskPath {
 
     /// Saneia vértices contra entradas hostis (NaN/infinito e quantidade excessiva).
     pub fn sanitize(&mut self) {
-        if self.vertices.len() > 128 {
-            self.vertices.truncate(128);
+        if self.vertices.len() > MAX_MASK_VERTICES {
+            self.vertices.truncate(MAX_MASK_VERTICES);
         }
         for v in &mut self.vertices {
             for c in &mut v.point {
@@ -1021,6 +1051,31 @@ mod tests {
         assert!(frame.px[5 * w + 5][3] < 0.01);
     }
 
+    /// Os pontos ficam na ordem dos cliques, como no VEGAS Pro. Antes, o 4º clique
+    /// perto do 1º segmento entrava no meio do caminho e embaralhava o contorno.
+    #[test]
+    fn ancoras_do_desenho_seguem_a_ordem_dos_cliques() {
+        let cliques = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.5, 0.15]];
+        let mut p = MaskPath::empty();
+        for c in cliques {
+            p.add_anchor(c);
+        }
+        let pts: Vec<[f32; 2]> = p.vertices.iter().map(|v| v.point).collect();
+        assert_eq!(pts, cliques);
+
+        // fechado, o clique volta a inserir no segmento mais próximo
+        assert!(p.close_on_first(Some(0)));
+        assert_eq!(p.add_anchor([0.95, 0.5]), 2, "entre (0.9,0.1) e (0.9,0.9)");
+
+        // entrada hostil não trava nem passa do limite
+        let mut h = MaskPath::empty();
+        for _ in 0..(MAX_MASK_VERTICES + 5) {
+            h.add_anchor([f32::NAN, f32::INFINITY]);
+        }
+        assert_eq!(h.vertices.len(), MAX_MASK_VERTICES);
+        assert_eq!(h.vertices[0].point, [0.5, 0.5]);
+    }
+
     /// A máscara do Pan/Crop vinha com uma elipse pronta. Ela começa limpa, e
     /// ligada sem forma não esconde nada do evento.
     #[test]
@@ -1040,22 +1095,20 @@ mod tests {
         assert!(!md.apply_to_frame(&mut frame, Ticks::ZERO));
         assert_eq!(frame.px, antes, "máscara vazia deixa o quadro intacto");
 
-        // um ou dois pontos ainda não cercam área
+        // como no VEGAS Pro, cada clique acrescenta um ponto no fim do caminho
+        // aberto, e nada é recortado enquanto o desenho não fecha
         let mut desenho = md.clone();
-        desenho
-            .default_path
-            .insert_vertex_on_nearest_segment([0.2, 0.2]);
-        assert!(!desenho.apply_to_frame(&mut frame, Ticks::ZERO));
-        desenho
-            .default_path
-            .insert_vertex_on_nearest_segment([0.8, 0.2]);
-        assert!(!desenho.apply_to_frame(&mut frame, Ticks::ZERO));
+        for p in [[0.2, 0.2], [0.8, 0.2], [0.5, 0.9]] {
+            desenho.default_path.add_anchor(p);
+            assert!(!desenho.default_path.closed);
+            assert!(!desenho.apply_to_frame(&mut frame, Ticks::ZERO));
+        }
         assert_eq!(frame.px, antes);
 
-        // o terceiro ponto fecha a forma e a máscara passa a recortar
-        desenho
-            .default_path
-            .insert_vertex_on_nearest_segment([0.5, 0.9]);
+        // clicar num ponto que não é o primeiro não fecha; o primeiro fecha
+        assert!(!desenho.default_path.close_on_first(Some(2)));
+        assert!(!desenho.default_path.has_area());
+        assert!(desenho.default_path.close_on_first(Some(0)));
         assert!(desenho.default_path.has_area());
         assert!(desenho.apply_to_frame(&mut frame, Ticks::ZERO));
         assert!(frame.px[1][3] < 0.01, "fora do triângulo foi recortado");
