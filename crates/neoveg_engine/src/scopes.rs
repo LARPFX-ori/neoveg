@@ -23,6 +23,32 @@ pub enum WaveformScale {
     Float,
 }
 
+/// Linha horizontal de referência da escala da Waveform/RGB Parade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaveformGridLine {
+    /// Rótulo curto exibido na gratícula da UI (ex.: `"100"`, `"700"`, `"235"`, `"0.5"`).
+    pub label: &'static str,
+    /// Fração vertical normalizada a partir do topo (`0.0` = linha 0 / pico,
+    /// `1.0` = última linha / zero), idêntica ao mapeamento `row(v)` de `scopes.rs`.
+    pub y_frac: f32,
+    /// Cor RGB da linha traçada na textura da Waveform.
+    pub color: [u8; 3],
+    /// Marca principal (prioritária em telas compactas onde marcas secundárias
+    /// como `7.5` IRE ou `235`/`16` poderiam colidir com os extremos).
+    pub primary: bool,
+}
+
+impl WaveformGridLine {
+    /// Linha de pixel correspondente em uma textura de altura `height`.
+    pub fn pixel_y(self, height: usize) -> usize {
+        if height <= 1 || !self.y_frac.is_finite() {
+            return 0;
+        }
+        let max_y = height - 1;
+        (self.y_frac.clamp(0.0, 1.0) * max_y as f32).round() as usize
+    }
+}
+
 impl WaveformScale {
     pub const ALL: [WaveformScale; 4] = [
         WaveformScale::Ire,
@@ -37,6 +63,124 @@ impl WaveformScale {
             WaveformScale::MilliVolts => "Milivolts (mV)",
             WaveformScale::Digital8Bit => "Digital (8-bit)",
             WaveformScale::Float => "Float (0.0 a 1.0)",
+        }
+    }
+
+    /// Linhas horizontais de referência da escala (do topo para a base),
+    /// compartilhadas entre a textura gerada em `compute_with_config` e os
+    /// rótulos da gratícula na UI.
+    pub fn grid_lines(self) -> &'static [WaveformGridLine] {
+        match self {
+            WaveformScale::Ire => &[
+                WaveformGridLine {
+                    label: "100",
+                    y_frac: 0.0,
+                    color: [220, 220, 220],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "75",
+                    y_frac: 0.25,
+                    color: [150, 150, 150],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "50",
+                    y_frac: 0.5,
+                    color: [180, 180, 180],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "25",
+                    y_frac: 0.75,
+                    color: [150, 150, 150],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "7.5",
+                    y_frac: 1.0 - 0.075,
+                    color: [120, 180, 240],
+                    primary: false,
+                },
+                WaveformGridLine {
+                    label: "0",
+                    y_frac: 1.0,
+                    color: [200, 200, 200],
+                    primary: true,
+                },
+            ],
+            WaveformScale::MilliVolts => &[
+                WaveformGridLine {
+                    label: "700",
+                    y_frac: 0.0,
+                    color: [220, 220, 220],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "350",
+                    y_frac: 0.5,
+                    color: [180, 180, 180],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "0",
+                    y_frac: 1.0,
+                    color: [200, 200, 200],
+                    primary: true,
+                },
+            ],
+            WaveformScale::Digital8Bit => &[
+                WaveformGridLine {
+                    label: "255",
+                    y_frac: 0.0,
+                    color: [255, 255, 255],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "235",
+                    y_frac: 1.0 - 235.0 / 255.0,
+                    color: [220, 200, 120],
+                    primary: false,
+                },
+                WaveformGridLine {
+                    label: "128",
+                    y_frac: 1.0 - 128.0 / 255.0,
+                    color: [180, 180, 180],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "16",
+                    y_frac: 1.0 - 16.0 / 255.0,
+                    color: [120, 180, 240],
+                    primary: false,
+                },
+                WaveformGridLine {
+                    label: "0",
+                    y_frac: 1.0,
+                    color: [200, 200, 200],
+                    primary: true,
+                },
+            ],
+            WaveformScale::Float => &[
+                WaveformGridLine {
+                    label: "1.0",
+                    y_frac: 0.0,
+                    color: [220, 220, 220],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "0.5",
+                    y_frac: 0.5,
+                    color: [180, 180, 180],
+                    primary: true,
+                },
+                WaveformGridLine {
+                    label: "0.0",
+                    y_frac: 1.0,
+                    color: [200, 200, 200],
+                    primary: true,
+                },
+            ],
         }
     }
 }
@@ -407,38 +551,10 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
     }
 
     // Linhas de referência da escala da Waveform
-    let grid_lines: Vec<(usize, [u8; 3])> = match cfg.waveform_scale {
-        WaveformScale::Ire => vec![
-            (wh - 1, [200, 200, 200]),                               // 0 IRE
-            ((wh as f32 * (1.0 - 0.075)) as usize, [120, 180, 240]), // 7.5 IRE (setup pedestal)
-            (wh / 2, [180, 180, 180]),                               // 50 IRE
-            (0, [220, 220, 220]),                                    // 100 IRE
-        ],
-        WaveformScale::MilliVolts => vec![
-            (wh - 1, [200, 200, 200]), // 0 mV
-            (wh / 2, [180, 180, 180]), // 350 mV
-            (0, [220, 220, 220]),      // 700 mV
-        ],
-        WaveformScale::Digital8Bit => vec![
-            ((wh as f32 * (1.0 - 16.0 / 255.0)) as usize, [120, 180, 240]), // 16 Studio Black
-            (wh / 2, [180, 180, 180]),                                      // 128 Mid
-            (
-                (wh as f32 * (1.0 - 235.0 / 255.0)) as usize,
-                [220, 200, 120],
-            ), // 235 Studio White
-            (0, [255, 255, 255]),                                           // 255 Peak
-        ],
-        WaveformScale::Float => vec![
-            (wh - 1, [200, 200, 200]), // 0.0
-            (wh / 2, [180, 180, 180]), // 0.5
-            (0, [220, 220, 220]),      // 1.0
-        ],
-    };
-
-    for (y, col) in grid_lines {
-        let yy = y.min(wh - 1);
+    for line in cfg.waveform_scale.grid_lines() {
+        let yy = line.pixel_y(wh);
         for x in (0..ww).step_by(2) {
-            add(&mut waveform, x, yy, col, 45);
+            add(&mut waveform, x, yy, line.color, 45);
         }
     }
 
@@ -484,10 +600,11 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
         }
     }
 
-    // Linhas de grade do parade
-    for y in [0, wh / 2, wh - 1] {
+    // Linhas de grade do parade (alinhadas à mesma escala da Waveform)
+    for line in cfg.waveform_scale.grid_lines() {
+        let yy = line.pixel_y(wh);
         for x in (0..ww).step_by(2) {
-            add(&mut parade, x, y, [255, 255, 255], 40);
+            add(&mut parade, x, yy, line.color, 40);
         }
     }
 
@@ -649,5 +766,34 @@ mod tests {
         };
         let sc_empty = compute_with_config(&empty_frame, &cfg);
         assert_eq!(sc_empty.histogram.width(), 256);
+    }
+
+    #[test]
+    fn grid_lines_cobrem_topo_e_base_em_todas_as_escalas() {
+        for scale in WaveformScale::ALL {
+            let lines = scale.grid_lines();
+            assert!(!lines.is_empty());
+            assert_eq!(lines[0].y_frac, 0.0);
+            assert_eq!(lines[0].pixel_y(200), 0);
+            let last = lines[lines.len() - 1];
+            assert_eq!(last.y_frac, 1.0);
+            assert_eq!(last.pixel_y(200), 199);
+            // Altura degenerada não entra em pânico
+            assert_eq!(last.pixel_y(0), 0);
+            assert_eq!(last.pixel_y(1), 0);
+        }
+        // IRE usa mapeamento exato 1.0 - v / 100.0
+        let ire = WaveformScale::Ire.grid_lines();
+        for (lbl, v) in [
+            ("100", 100.0f32),
+            ("75", 75.0),
+            ("50", 50.0),
+            ("25", 25.0),
+            ("7.5", 7.5),
+            ("0", 0.0),
+        ] {
+            let line = ire.iter().find(|l| l.label == lbl).expect("marca IRE");
+            assert!((line.y_frac - (1.0 - v / 100.0)).abs() < 1e-6);
+        }
     }
 }

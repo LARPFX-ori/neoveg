@@ -109,7 +109,7 @@ fn ui_smoke() {
         t += 1.0 / 60.0;
         let _ = ctx.run(raw(ev, mods, t), |c| app.frame_ui(c));
     };
-    let no_recovery = neoveg_engine::recovery::find_existing_recovery().is_none();
+    let no_recovery = !neoveg_engine::recovery::has_pending_recovery();
     assert_eq!(app.is_splash_open(), app.prefs.show_splash && no_recovery);
     frame(&mut app, vec![], Modifiers::NONE);
     app.dismiss_splash();

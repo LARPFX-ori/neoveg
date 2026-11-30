@@ -263,16 +263,28 @@ pub fn import_edl_str(text: &str, fps: FrameRate) -> Result<(Project, Vec<String
         }
         if upper.starts_with("M2") {
             let toks: Vec<&str> = line.split_whitespace().collect();
-            if toks.len() >= 3 {
-                if let Ok(m2_fps) = toks[2].parse::<f64>() {
+            if let (Some(&reel_tok), Some(&fps_tok)) = (toks.get(1), toks.get(2)) {
+                if let Ok(m2_fps) = fps_tok.parse::<f64>() {
                     if m2_fps.is_finite() && m2_fps > 0.0 {
                         let ratio = m2_fps / fps.as_f64().max(1.0);
                         if let Some(rate) = Rate::from_f64(ratio) {
-                            if let Some(last) = entries.iter_mut().rev().find(|e| e.reel == toks[1])
-                            {
-                                last.speed_rate = Some(rate);
-                            } else if let Some(last) = entries.last_mut() {
-                                last.speed_rate = Some(rate);
+                            let m2_reel = bound_utf8(reel_tok, 64);
+                            match entries.last_mut() {
+                                Some(last) if last.reel == m2_reel => {
+                                    last.speed_rate = Some(rate);
+                                }
+                                Some(last) => {
+                                    warnings.push(format!(
+                                        "linha M2 ignorada: rolo '{}' não corresponde ao evento anterior '{}'",
+                                        m2_reel, last.reel
+                                    ));
+                                }
+                                None => {
+                                    warnings.push(format!(
+                                        "linha M2 ignorada para o rolo '{}': nenhum evento anterior",
+                                        m2_reel
+                                    ));
+                                }
                             }
                         }
                     }
@@ -878,5 +890,89 @@ FCM: NON-DROP FRAME
         let exp = export_edl_string(&p, None);
         assert!(exp.contains("FCM: DROP FRAME"));
         assert!(exp.contains("B"));
+    }
+
+    #[test]
+    fn edl_m2_aplica_somente_ao_evento_imediatamente_anterior_com_mesmo_rolo() {
+        // Caso 1: M2 corresponde ao rolo do evento imediatamente anterior (REEL_B)
+        let edl_match = "\
+TITLE: M2 Match
+FCM: NON-DROP FRAME
+
+001  REEL_A   V     C        00:00:00:00 00:00:04:00 00:00:00:00 00:00:04:00
+002  REEL_B   V     C        00:00:00:00 00:00:04:00 00:00:04:00 00:00:08:00
+M2   REEL_B   048.00          00:00:00:00
+";
+        let (p_ok, w_ok) = import_edl_str(edl_match, FrameRate::FPS_24).expect("parse m2 match");
+        assert!(
+            !w_ok.iter().any(|w| w.contains("M2")),
+            "não deve avisar quando M2 corresponde ao último evento: {w_ok:?}"
+        );
+        let v_ok = p_ok
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video)
+            .expect("trilha de vídeo");
+        assert_eq!(v_ok.events.len(), 2);
+        assert!(v_ok.events[0].rate.is_normal());
+        assert!((v_ok.events[1].rate.as_f64() - 2.0).abs() < 1e-3);
+
+        // Caso 2: M2 referencia um rolo de evento mais antigo (REEL_A) após REEL_B -> ignorado com aviso
+        let edl_older = "\
+TITLE: M2 Older Reel
+FCM: NON-DROP FRAME
+
+001  REEL_A   V     C        00:00:00:00 00:00:04:00 00:00:00:00 00:00:04:00
+002  REEL_B   V     C        00:00:00:00 00:00:04:00 00:00:04:00 00:00:08:00
+M2   REEL_A   048.00          00:00:00:00
+";
+        let (p_old, w_old) = import_edl_str(edl_older, FrameRate::FPS_24).expect("parse m2 older");
+        assert!(
+            w_old
+                .iter()
+                .any(|w| w.contains("M2") && w.contains("REEL_A") && w.contains("REEL_B")),
+            "deve registrar aviso de M2 incompatível: {w_old:?}"
+        );
+        let v_old = p_old
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video)
+            .expect("trilha de vídeo");
+        assert_eq!(v_old.events.len(), 2);
+        assert!(v_old.events[0].rate.is_normal());
+        assert!(v_old.events[1].rate.is_normal());
+
+        // Caso 3: M2 órfão antes de qualquer evento e M2 com rolo desconhecido -> ambos ignorados com aviso
+        let edl_unknown = "\
+TITLE: M2 Orphan And Unknown
+FCM: NON-DROP FRAME
+
+M2   REEL_A   048.00          00:00:00:00
+001  REEL_A   V     C        00:00:00:00 00:00:04:00 00:00:00:00 00:00:04:00
+002  REEL_B   V     C        00:00:00:00 00:00:04:00 00:00:04:00 00:00:08:00
+M2   DESCONH  048.00          00:00:00:00
+";
+        let (p_unk, w_unk) =
+            import_edl_str(edl_unknown, FrameRate::FPS_24).expect("parse m2 unknown");
+        assert!(
+            w_unk
+                .iter()
+                .any(|w| w.contains("M2") && w.contains("nenhum evento anterior")),
+            "deve avisar sobre M2 sem evento anterior: {w_unk:?}"
+        );
+        assert!(
+            w_unk
+                .iter()
+                .any(|w| w.contains("M2") && w.contains("DESCONH") && w.contains("REEL_B")),
+            "deve avisar sobre M2 de rolo desconhecido: {w_unk:?}"
+        );
+        let v_unk = p_unk
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video)
+            .expect("trilha de vídeo");
+        assert_eq!(v_unk.events.len(), 2);
+        assert!(v_unk.events[0].rate.is_normal());
+        assert!(v_unk.events[1].rate.is_normal());
     }
 }

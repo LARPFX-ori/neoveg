@@ -582,11 +582,39 @@ impl App {
         neoveg_engine::recovery::remember_nested_snapshots(out);
     }
 
-    /// Restaura abas de projetos aninhados modificados da recuperação automática.
-    pub(crate) fn restore_nested_recovery_tabs(&mut self) -> usize {
+    /// Restaura abas de projetos aninhados da recuperação automática associada ao
+    /// PID recuperado (ou todas as pendentes se não houve arquivo principal) e
+    /// remove os arquivos de recuperação consumidos.
+    pub(crate) fn restore_nested_recovery_tabs_for(
+        &mut self,
+        had_main: bool,
+        main_pid: Option<u32>,
+    ) -> usize {
         self.ensure_doc_tabs();
-        let recovered = neoveg_engine::recovery::read_nested_recovery();
+        let source_paths: Vec<PathBuf> = if had_main {
+            let candidate = match main_pid {
+                Some(pid) => neoveg_engine::recovery::nested_recovery_path_for_pid(
+                    &neoveg_engine::recovery::autosave_dir(),
+                    pid,
+                ),
+                None => neoveg_engine::recovery::legacy_nested_recovery_path(),
+            };
+            if candidate.exists() {
+                vec![candidate]
+            } else {
+                Vec::new()
+            }
+        } else {
+            neoveg_engine::recovery::find_existing_nested_recoveries()
+        };
+        let mut recovered = Vec::new();
+        for p in &source_paths {
+            recovered.extend(neoveg_engine::recovery::read_nested_recovery_from(p));
+        }
         if recovered.is_empty() {
+            for p in source_paths {
+                let _ = std::fs::remove_file(p);
+            }
             return 0;
         }
         let lang = self.lang();
@@ -624,8 +652,13 @@ impl App {
             });
             restored += 1;
         }
+        for p in source_paths {
+            let _ = std::fs::remove_file(p);
+        }
         if restored > 0 {
             self.sync_nested_recovery_snapshots();
+            let nested_dirty = self.collect_dirty_nested_recovery();
+            let _ = neoveg_engine::recovery::write_nested_recovery(&nested_dirty);
             self.rebuild_edited_nested(true);
         }
         restored

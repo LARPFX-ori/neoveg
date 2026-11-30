@@ -2842,7 +2842,7 @@ impl Project {
     ) -> Result<(), String> {
         let bytes = crate::package::write_package(self)?;
         let tmp = path.with_extension("neoveg.tmp");
-        std::fs::write(&tmp, bytes)
+        crate::recovery::write_file_synced(&tmp, &bytes)
             .map_err(|e| format!("erro ao gravar {}: {e}", tmp.display()))?;
 
         if backup_enabled && path.exists() {

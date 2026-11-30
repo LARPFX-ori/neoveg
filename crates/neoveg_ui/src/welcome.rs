@@ -862,7 +862,7 @@ impl App {
 
         let workers = self.prefs.effective_worker_threads();
         let recents = self.prefs.recent_projects.clone();
-        let has_recovery = crate::recovery::find_existing_recovery().is_some();
+        let has_recovery = crate::recovery::has_pending_recovery();
         let mut show_on_startup = self.prefs.show_welcome;
         let show_before = show_on_startup;
         let theme = self.theme.clone();
@@ -1159,12 +1159,9 @@ impl App {
                 }
             }
             WelcomeAction::RecoverSession => {
-                if let Some(p) = crate::recovery::find_existing_recovery() {
+                if crate::recovery::has_pending_recovery() {
                     self.welcome_open = false;
-                    self.open_project_path(p);
-                    self.path = None;
-                    self.dirty = true;
-                    self.set_status(tr(lang, "Projeto recuperado. Salve-o com Salvar como..."));
+                    self.resolve_recovery(true);
                 }
             }
             WelcomeAction::OpenLayoutProps => {
