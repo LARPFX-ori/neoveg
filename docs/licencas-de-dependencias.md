@@ -7,6 +7,7 @@ por `python tools/check_licenses.py` (portão de qualidade 4).
 ## Mudanças na lista permitida
 
 - **2026-11-28: `MPL-2.0` entrou na lista**, por decisão do responsável pelo repositório, para viabilizar decodificadores como `symphonia-codec-aac` (AAC no Linux e no macOS, issue #11). A MPL-2.0 é um copyleft por arquivo: o Neoveg continua `MIT OR Apache-2.0`, mas quem distribui um binário com código MPL-2.0 precisa informar onde obter o código-fonte desses arquivos (MPL-2.0, §3.2), e alterações em arquivos MPL continuam sob MPL. O PR que adicionar a primeira dependência MPL-2.0 deve definir como o pacote distribuído aponta para esse código-fonte.
+- **Primeira dependência MPL-2.0:** `symphonia-core` e `symphonia-codec-aac` `0.5.5` (AAC-LC no fallback em Rust puro). O pacote aponta para o código-fonte pela seção *Código de terceiros sob `MPL-2.0`* do `ATTRIBUTION.md`, que o `build_portable.py` já copia para `dist/`. Os crates são usados sem modificação.
 
 ## Exceções autorizadas
 
