@@ -165,13 +165,14 @@ fn check_entry_limits(
 
 /// Grava o projeto como pacote `.neoveg`.
 pub fn write_package(p: &Project) -> Result<Vec<u8>, String> {
-    write_package_with_limits(p, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES)
+    write_package_with_limits(p, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, MAX_ENTRY_BYTES)
 }
 
 fn write_package_with_limits(
     p: &Project,
     max_entry_bytes: u64,
     max_total_bytes: u64,
+    max_archive_bytes: u64,
 ) -> Result<Vec<u8>, String> {
     let mut c = p.clone();
     c.ensure_sequences();
@@ -265,7 +266,15 @@ fn write_package_with_limits(
             .map_err(|e| format!("erro ao gravar o pacote: {e}"))?;
     }
     let out = zw.finish().map_err(zip_err)?;
-    Ok(out.into_inner())
+    let bytes = out.into_inner();
+    if (bytes.len() as u64) > max_archive_bytes {
+        return Err(format!(
+            "pacote .neoveg compactado ({} bytes) excede o limite de {} aceito na abertura",
+            bytes.len(),
+            format_byte_limit(max_archive_bytes)
+        ));
+    }
+    Ok(bytes)
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -469,7 +478,16 @@ pub fn export_standalone_sequence(p: &Project, seq_id: Id) -> Result<Vec<u8>, St
         sequence: seq,
         media,
     };
-    serde_json::to_vec_pretty(&file).map_err(|e| format!("erro ao serializar .nvegseq: {e}"))
+    let bytes = serde_json::to_vec_pretty(&file)
+        .map_err(|e| format!("erro ao serializar .nvegseq: {e}"))?;
+    if (bytes.len() as u64) > MAX_ENTRY_BYTES {
+        return Err(format!(
+            "arquivo .nvegseq ({} bytes) excede o limite de {} MiB",
+            bytes.len(),
+            MAX_ENTRY_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Grava a sequência `seq_id` (ou a ativa se `None`) em um arquivo `.nvegseq` avulso.
@@ -1001,17 +1019,37 @@ mod tests {
         }
         assert!(total_uncompressed > max_entry);
         // No limite exato grava normalmente
-        assert!(write_package_with_limits(&multi, max_entry, total_uncompressed).is_ok());
+        assert!(write_package_with_limits(
+            &multi,
+            max_entry,
+            total_uncompressed,
+            pkg_bytes.len() as u64
+        )
+        .is_ok());
+        // 1 byte abaixo do limite do arquivo compactado recusa antes de gravar
+        let err_arch = write_package_with_limits(
+            &multi,
+            max_entry,
+            total_uncompressed,
+            pkg_bytes.len() as u64 - 1,
+        )
+        .unwrap_err();
+        assert!(
+            err_arch.contains("compactado"),
+            "erro inesperado para pacote compactado: {err_arch}"
+        );
         // 1 byte abaixo do limite de entrada falha por entrada
         let err_entry =
-            write_package_with_limits(&multi, max_entry - 1, total_uncompressed).unwrap_err();
+            write_package_with_limits(&multi, max_entry - 1, total_uncompressed, u64::MAX)
+                .unwrap_err();
         assert!(
             err_entry.contains("limite por entrada"),
             "erro inesperado para entrada individual: {err_entry}"
         );
         // Cada entrada cabe em max_entry, mas 1 byte abaixo do total falha pelo acumulado
         let err_total =
-            write_package_with_limits(&multi, max_entry, total_uncompressed - 1).unwrap_err();
+            write_package_with_limits(&multi, max_entry, total_uncompressed - 1, u64::MAX)
+                .unwrap_err();
         assert!(
             err_total.contains("limite total"),
             "erro inesperado para total acumulado: {err_total}"

@@ -1266,9 +1266,7 @@ pub(crate) fn keyframe_strip(
                     },
                 })
                 .collect();
-            // shortcut: o gráfico de velocidade mostra o evento inteiro mesmo com zoom
-            // nas trilhas; seguir o zoom exige amostrar só a janela visível
-            if let Some(action) = velocity_graph::graph_in_rect(
+            if let Some(action) = velocity_graph::graph_in_rect_windowed(
                 ui,
                 id.with("kf_vgraph"),
                 r,
@@ -1276,6 +1274,8 @@ pub(crate) fn keyframe_strip(
                 &gkeys,
                 len,
                 cursor,
+                view.start,
+                view.span,
                 theme,
                 lang,
             ) {

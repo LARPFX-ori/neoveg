@@ -967,17 +967,19 @@ impl App {
         self.recovery_offer = false;
         if recover {
             let mut had_main = false;
+            let mut loaded_main = false;
             let mut recovered_pid = None;
             if let Some(p) = recovery::find_existing_recovery() {
                 had_main = true;
                 recovered_pid = recovery::parse_recovery_pid(&p);
                 self.open_project_path(p.clone());
                 if self.path.as_deref() == Some(p.as_path()) {
+                    loaded_main = true;
                     recovery::remove_recovery_file(&p);
                     let _ = recovery::write_recovery(&self.main_session().project);
+                    self.path = None;
+                    self.dirty = true;
                 }
-                self.path = None;
-                self.dirty = true;
             }
             let nested_n = self.restore_nested_recovery_tabs_for(had_main, recovered_pid);
             if nested_n > 0 {
@@ -987,7 +989,7 @@ impl App {
                     "Projeto recuperado com {n} aba(s) de projeto aninhado. Salve-os antes de fechar.",
                     &[("n", &n_str)],
                 ));
-            } else {
+            } else if loaded_main {
                 self.set_status(tr(lang, "Projeto recuperado. Salve-o com Salvar como..."));
             }
         } else {

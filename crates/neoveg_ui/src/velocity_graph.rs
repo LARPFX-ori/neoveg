@@ -256,14 +256,37 @@ pub(crate) fn drag_handle(
     Some(ease::enforce_continuous(&ek, k, e, edited_out))
 }
 
+fn sanitize_view(view_start: f64, view_span: f64) -> (f64, f64) {
+    let span = if view_span.is_finite() {
+        view_span.clamp(1e-6, 1.0)
+    } else {
+        1.0
+    };
+    let max_start = (1.0 - span).max(0.0);
+    let start = if view_start.is_finite() {
+        view_start.clamp(0.0, max_start)
+    } else {
+        0.0
+    };
+    (start, span)
+}
+
 /// Amostras `(valor, velocidade por segundo)` em `cols + 1` tempos igualmente
-/// espaçados de `0` a `length`. `None` em tempos fora dos trechos.
-fn sample(keys: &[GraphKey], length: Ticks, cols: usize) -> Vec<(Option<f32>, Option<f32>, usize)> {
+/// espaçados dentro da janela `[view_start, view_start + view_span]` de `length`.
+/// `None` em tempos fora dos trechos.
+fn sample_window(
+    keys: &[GraphKey],
+    length: Ticks,
+    cols: usize,
+    view_start: f64,
+    view_span: f64,
+) -> Vec<(Option<f32>, Option<f32>, usize)> {
     let ek = ease_keys(keys);
     let len = length.max(Ticks::from_raw(1));
+    let (vs, vsp) = sanitize_view(view_start, view_span);
     (0..=cols)
         .map(|j| {
-            let frac = j as f64 / cols.max(1) as f64;
+            let frac = (vs + vsp * (j as f64 / cols.max(1) as f64)).clamp(0.0, 1.0);
             let t = Ticks::from_raw((len.0 as f64 * frac) as i64);
             match segment_at(keys, t) {
                 Some((i, u)) => {
@@ -291,6 +314,13 @@ fn sample(keys: &[GraphKey], length: Ticks, cols: usize) -> Vec<(Option<f32>, Op
         .collect()
 }
 
+/// Amostras `(valor, velocidade por segundo)` em `cols + 1` tempos igualmente
+/// espaçados de `0` a `length`. `None` em tempos fora dos trechos.
+#[cfg(test)]
+fn sample(keys: &[GraphKey], length: Ticks, cols: usize) -> Vec<(Option<f32>, Option<f32>, usize)> {
+    sample_window(keys, length, cols, 0.0, 1.0)
+}
+
 fn fmt_speed(v: f32, scalar: bool) -> String {
     if scalar {
         format!("{v:.2}/s")
@@ -314,9 +344,31 @@ pub(crate) fn graph_in_rect(
     theme: &ThemeColors,
     lang: Language,
 ) -> Option<GraphAction> {
+    graph_in_rect_windowed(
+        ui, id, rect, label_w, keys, length, cursor, 0.0, 1.0, theme, lang,
+    )
+}
+
+/// Versão de [`graph_in_rect`] alinhada com a janela de zoom `[view_start,
+/// view_start + view_span]` da linha do tempo de quadros-chave.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn graph_in_rect_windowed(
+    ui: &mut Ui,
+    id: egui::Id,
+    rect: Rect,
+    label_w: f32,
+    keys: &[GraphKey],
+    length: Ticks,
+    cursor: Ticks,
+    view_start: f64,
+    view_span: f64,
+    theme: &ThemeColors,
+    lang: Language,
+) -> Option<GraphAction> {
     if !rect.is_positive() || !rect.width().is_finite() || !rect.height().is_finite() {
         return None;
     }
+    let (vs, vsp) = sanitize_view(view_start, view_span);
     // o que está sendo arrastado e a escala do gráfico de valor no início do
     // arraste (a escala não pode mudar enquanto o ponto anda)
     let drag_id = id.with("vg_drag");
@@ -327,8 +379,11 @@ pub(crate) fn graph_in_rect(
     let names = Rect::from_min_max(rect.min, pos2(rect.left() + label_w, rect.bottom()));
     let plot =
         Rect::from_min_max(pos2(names.right(), rect.top()), rect.max).shrink2(vec2(0.0, 3.0));
+    let plot_clip = plot.expand2(vec2(0.0, 3.0));
     p.rect_filled(names, 0.0, theme.panel_fill);
-    p.rect_filled(plot.expand2(vec2(0.0, 3.0)), 0.0, theme.extreme_bg);
+    p.rect_filled(plot_clip, 0.0, theme.extreme_bg);
+    // pintor recortado à área do gráfico para que pontos fora do zoom não invadam os nomes
+    let pp = ui.painter_at(plot_clip);
     let scalar = keys.len() >= 2 && keys.iter().all(|k| k.scalar.is_some_and(f32::is_finite));
     let (value_rect, speed_rect) = if scalar {
         let mid = plot.top() + plot.height() * 0.45;
@@ -340,13 +395,18 @@ pub(crate) fn graph_in_rect(
         (None, plot)
     };
     let len = length.max(Ticks::from_raw(1));
-    let x_of = |t: Ticks| plot.left() + t.fraction_in(Ticks::ZERO, len) * plot.width();
-    let t_of = |x: f32| -> Ticks {
-        let frac = ((x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
-        Ticks::from_raw((len.0 as f64 * f64::from(frac)) as i64)
+    let x_of = |t: Ticks| -> f32 {
+        let frac = f64::from(t.fraction_in(Ticks::ZERO, len));
+        plot.left() + ((frac - vs) / vsp) as f32 * plot.width()
     };
+    let t_of = |x: f32| -> Ticks {
+        let fx = f64::from(((x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0));
+        let frac = (vs + vsp * fx).clamp(0.0, 1.0);
+        Ticks::from_raw((len.0 as f64 * frac) as i64)
+    };
+    let in_plot_x = |x: f32| (plot.left() - HANDLE_HIT..=plot.right() + HANDLE_HIT).contains(&x);
     let cols = (plot.width().max(2.0) as usize).min(MAX_COLUMNS);
-    let samples = sample(keys, len, cols);
+    let samples = sample_window(keys, len, cols, vs, vsp);
     let handles = handle_positions(keys);
     let small = egui::FontId::proportional(10.0);
     let thin = Stroke::new(1.0_f32, theme.border);
@@ -392,7 +452,7 @@ pub(crate) fn graph_in_rect(
             })
             .collect();
         if pts.len() >= 2 {
-            p.add(Shape::line(pts, Stroke::new(curve_w, theme.accent)));
+            pp.add(Shape::line(pts, Stroke::new(curve_w, theme.accent)));
         }
         // alças de direção dos pontos Bézier
         let vhandle_col = if theme.high_contrast {
@@ -413,27 +473,31 @@ pub(crate) fn graph_in_rect(
                     continue;
                 };
                 let tip = pos2(x_of(tt), y_of(tv));
-                p.line_segment([anchor, tip], Stroke::new(1.0_f32, vhandle_col));
-                p.circle_filled(tip, 3.5, vhandle_col);
-                hits.push((GraphHit::ValueHandle(k, out), tip));
+                pp.line_segment([anchor, tip], Stroke::new(1.0_f32, vhandle_col));
+                pp.circle_filled(tip, 3.5, vhandle_col);
+                if in_plot_x(tip.x) {
+                    hits.push((GraphHit::ValueHandle(k, out), tip));
+                }
             }
         }
         // pontos de ancoragem (os quadros-chave), com a cor da interpolação
         for (k, key) in keys.iter().enumerate() {
             if let Some(v) = key.scalar {
                 let c = pos2(x_of(key.t), y_of(v));
-                let sel = matches!(dragging, Some(GraphHit::Anchor(d)) if d == k);
-                crate::kf_window::paint_keyframe_diamond(
-                    &p,
-                    c,
-                    if sel { 6.0 } else { 5.0 },
-                    key.curve,
-                    theme,
-                );
-                if key.ease.is_some() {
-                    paint_bezier_mark(&p, c, theme.text_primary);
+                if in_plot_x(c.x) {
+                    let sel = matches!(dragging, Some(GraphHit::Anchor(d)) if d == k);
+                    crate::kf_window::paint_keyframe_diamond(
+                        &pp,
+                        c,
+                        if sel { 6.0 } else { 5.0 },
+                        key.curve,
+                        theme,
+                    );
+                    if key.ease.is_some() {
+                        paint_bezier_mark(&pp, c, theme.text_primary);
+                    }
+                    hits.push((GraphHit::Anchor(k), c));
                 }
-                hits.push((GraphHit::Anchor(k), c));
             }
         }
         p.text(
@@ -499,7 +563,7 @@ pub(crate) fn graph_in_rect(
     let mut run_seg = usize::MAX;
     let flush = |run: &mut Vec<Pos2>| {
         if run.len() >= 2 {
-            p.add(Shape::line(
+            pp.add(Shape::line(
                 std::mem::take(run),
                 Stroke::new(curve_w, theme.accent),
             ));
@@ -558,23 +622,27 @@ pub(crate) fn graph_in_rect(
             let y = y_speed(v);
             let anchor = pos2(kx, y);
             let tip = pos2(x_of(tip_t), y);
-            p.line_segment([anchor, tip], Stroke::new(1.0_f32, handle_col));
-            p.circle_filled(tip, 3.5, handle_col);
-            p.rect_filled(
+            pp.line_segment([anchor, tip], Stroke::new(1.0_f32, handle_col));
+            pp.circle_filled(tip, 3.5, handle_col);
+            pp.rect_filled(
                 Rect::from_center_size(anchor, vec2(5.0, 5.0)),
                 0.0,
                 theme.text_primary,
             );
-            hits.push((GraphHit::SpeedHandle(k, side_out), tip));
+            if in_plot_x(tip.x) {
+                hits.push((GraphHit::SpeedHandle(k, side_out), tip));
+            }
         }
     }
 
     // cursor
     let cx = x_of(cursor.clamp_safe(Ticks::ZERO, len));
-    p.line_segment(
-        [pos2(cx, plot.top()), pos2(cx, plot.bottom())],
-        Stroke::new(1.0_f32, theme.tl_playhead_edit),
-    );
+    if (plot.left() - 1.0..=plot.right() + 1.0).contains(&cx) {
+        pp.line_segment(
+            [pos2(cx, plot.top()), pos2(cx, plot.bottom())],
+            Stroke::new(1.0_f32, theme.tl_playhead_edit),
+        );
+    }
     p.rect_stroke(rect, 0.0, thin, StrokeKind::Inside);
 
     // interação: arrastar pontos de ancoragem e alças
@@ -1084,5 +1152,22 @@ mod tests {
         let s = sample(&one, Ticks::from_secs_i64(2), 4);
         assert!(s.iter().all(|x| x.1 == Some(0.0)));
         assert!(handle_positions(&one)[0] == HandlePos::default());
+    }
+
+    #[test]
+    fn janela_com_zoom_amostra_apenas_o_trecho_visivel_e_trata_entradas_hostis() {
+        let keys = [gk(0, Some(0.0), None), gk(4, Some(40.0), None)];
+        let len = Ticks::from_secs_i64(4);
+        // janela [0.25, 0.75] corresponde a t in [1s, 3s] -> valor em [10.0, 30.0]
+        let win = sample_window(&keys, len, 4, 0.25, 0.5);
+        assert_eq!(win.len(), 5);
+        assert!((win[0].0.expect("início") - 10.0).abs() < 1e-3);
+        assert!((win[2].0.expect("meio") - 20.0).abs() < 1e-3);
+        assert!((win[4].0.expect("fim") - 30.0).abs() < 1e-3);
+        // limites hostis (NaN, infinito, negativos ou > 1) são saneados sem pânico
+        assert_eq!(sanitize_view(f64::NAN, f64::INFINITY), (0.0, 1.0));
+        assert_eq!(sanitize_view(2.0, 0.5), (0.5, 0.5));
+        let hostile = sample_window(&keys, len, 2, f64::NEG_INFINITY, 0.0);
+        assert_eq!(hostile.len(), 3);
     }
 }
