@@ -581,6 +581,149 @@ fn assert_narrow_layout_fixes(app: &mut App, media_idx: usize) {
     app.loading = prev_loading;
 }
 
+/// Regressão: na janela Preferências, as 13 categorias ficam empilhadas numa
+/// lista lateral à esquerda (estilo Premiere Pro) e o formulário da categoria
+/// selecionada aparece ao lado direito, com o rodapé visível abaixo.
+#[test]
+fn preferencias_categorias_na_lateral_esquerda() {
+    let _prefs_lock = PREFS_LOCK
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ctx = egui::Context::default();
+    crate::fonts::configure_fonts(&ctx, false);
+    let mut app = App::with_context(&ctx, None);
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1366.0, 768.0))),
+        time: Some(1.0),
+        ..Default::default()
+    };
+    let _ = ctx.run(raw.clone(), |c| app.frame_ui(c));
+    app.dismiss_splash();
+    let _ = ctx.run(raw.clone(), |c| app.frame_ui(c));
+    app.dismiss_welcome();
+
+    app.exec_cmd(Some(&ctx), "options.prefs");
+    assert!(app.dlg.prefs_open);
+    app.dlg.prefs_tab = crate::dialogs::PrefsCategory::General;
+
+    let _ = ctx.run(raw.clone(), |c| app.frame_ui(c));
+    let out = ctx.run(raw, |c| app.frame_ui(c));
+
+    let mut texts = Vec::new();
+    for clipped in &out.shapes {
+        collect_galley_shapes(&clipped.shape, clipped.clip_rect, &mut texts);
+    }
+
+    let mut cat_rects = Vec::new();
+    for cat in crate::dialogs::PrefsCategory::ALL {
+        let lbl = cat.label();
+        let (_, _, rect, clip) = texts
+            .iter()
+            .find(|(t, _, _, _)| t == lbl)
+            .unwrap_or_else(|| panic!("categoria '{lbl}' não encontrada na lista lateral"));
+        assert!(
+            rect.top() >= clip.top() - 1.5 && rect.bottom() <= clip.bottom() + 1.5,
+            "categoria '{lbl}' ficou cortada fora da lista lateral: rect={rect:?}, clip={clip:?}"
+        );
+        cat_rects.push((lbl, *rect));
+    }
+
+    // Todas as categorias alinhadas verticalmente na mesma coluna à esquerda,
+    // em ordem estritamente crescente de Y.
+    let first_left = cat_rects[0].1.left();
+    let mut max_cat_right = 0.0_f32;
+    for pair in cat_rects.windows(2) {
+        let (a_lbl, a) = pair[0];
+        let (b_lbl, b) = pair[1];
+        assert!(
+            (b.left() - first_left).abs() <= 2.0,
+            "categoria '{b_lbl}' fora do alinhamento vertical da barra lateral: left={}, esperado={first_left}",
+            b.left()
+        );
+        assert!(
+            b.top() > a.top() + 12.0,
+            "categorias '{a_lbl}' e '{b_lbl}' devem ficar empilhadas na vertical (a={a:?}, b={b:?})"
+        );
+        max_cat_right = max_cat_right.max(a.right()).max(b.right());
+    }
+
+    // Conteúdo da categoria Geral aparece à direita da barra lateral, não abaixo dela.
+    let (_, _, content_rect, _) = texts
+        .iter()
+        .find(|(t, _, _, _)| t == "Duração padrão de imagem estática:")
+        .expect("rótulo do conteúdo de Geral deve aparecer no painel direito");
+    assert!(
+        content_rect.left() > max_cat_right,
+        "conteúdo das Preferências deve ficar à direita da barra lateral (content={content_rect:?}, max_cat_right={max_cat_right})"
+    );
+    assert!(
+        content_rect.top() < cat_rects[2].1.top(),
+        "conteúdo das Preferências deve começar no topo ao lado da barra lateral, não abaixo dela (content={content_rect:?}, cat2={:?})",
+        cat_rects[2].1
+    );
+    for btn_label in ["Restaurar padrões", "OK", "Aplicar", "Cancelar"] {
+        assert!(
+            texts.iter().any(|(t, _, rect, clip)| {
+                t == btn_label
+                    && rect.bottom() <= clip.bottom() + 2.0
+                    && rect.bottom() <= 768.0
+                    && rect.right() <= 1366.0
+            }),
+            "botão '{btn_label}' deve estar visível no rodapé das Preferências em 1366x768"
+        );
+    }
+
+    // Em monitor 760x520, todas as categorias e o rodapé continuam visíveis sem recorte.
+    let small_raw = |t: f64| egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(760.0, 520.0))),
+        time: Some(t),
+        ..Default::default()
+    };
+    let _ = ctx.run(small_raw(2.0), |c| app.frame_ui(c));
+    let small_out = ctx.run(small_raw(2.05), |c| app.frame_ui(c));
+    let mut small_texts = Vec::new();
+    for clipped in &small_out.shapes {
+        collect_galley_shapes(&clipped.shape, clipped.clip_rect, &mut small_texts);
+    }
+    for cat in crate::dialogs::PrefsCategory::ALL {
+        let lbl = cat.label();
+        assert!(
+            small_texts.iter().any(|(t, _, _, _)| t == lbl),
+            "categoria '{lbl}' deve aparecer sem truncamento em 760x520"
+        );
+    }
+    for btn_label in ["Restaurar padrões", "OK", "Aplicar", "Cancelar"] {
+        assert!(
+            small_texts.iter().any(|(t, _, rect, clip)| {
+                t == btn_label
+                    && rect.bottom() <= clip.bottom() + 2.0
+                    && rect.bottom() <= 520.0
+                    && rect.right() <= 760.0
+            }),
+            "botão '{btn_label}' deve permanecer visível em 760x520"
+        );
+    }
+
+    // Em modo compacto 420x420, o botão OK continua acessível.
+    let compact_raw = |t: f64| egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(420.0, 420.0))),
+        time: Some(t),
+        ..Default::default()
+    };
+    let _ = ctx.run(compact_raw(3.0), |c| app.frame_ui(c));
+    let compact_out = ctx.run(compact_raw(3.05), |c| app.frame_ui(c));
+    let mut compact_texts = Vec::new();
+    for clipped in &compact_out.shapes {
+        collect_galley_shapes(&clipped.shape, clipped.clip_rect, &mut compact_texts);
+    }
+    assert!(
+        compact_texts.iter().any(|(t, _, rect, clip)| {
+            t == "OK" && rect.bottom() <= clip.bottom() + 2.0 && rect.bottom() <= 420.0
+        }),
+        "botão 'OK' deve permanecer visível no modo compacto 420x420"
+    );
+}
+
 /// Garante Visor de Tempo dedicado, Barra de Status de Renderização, janela responsiva
 /// de Layout em monitor pequeno, janelas destacáveis e legibilidade em temas claros.
 fn assert_vegas21_ui_upgrades(app: &mut App) {

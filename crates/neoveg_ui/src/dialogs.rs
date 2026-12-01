@@ -5854,19 +5854,19 @@ impl App {
 
         let screen = ctx.screen_rect().size();
         let max_w = if screen.x.is_finite() {
-            (screen.x - 36.0).clamp(300.0, 860.0)
+            (screen.x - 36.0).clamp(300.0, 960.0)
         } else {
-            720.0
+            780.0
         };
         let max_h = if screen.y.is_finite() {
-            (screen.y - 40.0).clamp(240.0, 660.0)
+            (screen.y - 40.0).clamp(240.0, 680.0)
         } else {
             540.0
         };
-        let def_w = 690.0_f32.min(max_w);
-        let def_h = 500.0_f32.min(max_h);
-        let extra_wrap = if def_w < 460.0 { 44.0 } else { 0.0 };
-        let body_h = (def_h - 108.0 - extra_wrap).max(110.0);
+        let def_w = 780.0_f32.min(max_w);
+        let def_h = 520.0_f32.min(max_h);
+        let footer_wrap_extra = if def_w < 460.0 { 28.0 } else { 0.0 };
+        let body_h = (def_h - 76.0 - footer_wrap_extra).max(110.0);
 
         self.dlg
             .prefs_orig_metrics
@@ -5900,80 +5900,190 @@ impl App {
             ]);
         }
         win.show(ctx, |ui| {
-            // Abas horizontais no alto, como na janela Preferences do VEGAS Pro.
+            // Lista lateral de categorias à esquerda (estilo Premiere Pro) e
+            // conteúdo da categoria selecionada à direita.
             let avail_w = ui.available_width().max(260.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-                let visuals = ui.visuals_mut();
-                visuals.selection.bg_fill = sel_bg;
-                visuals.selection.stroke = Stroke::NONE;
-                visuals.widgets.hovered.bg_fill = theme.widget_hover_bg;
-                visuals.widgets.hovered.weak_bg_fill = theme.widget_hover_bg;
-                for cat in PrefsCategory::ALL {
-                    let selected = self.dlg.prefs_tab == cat;
-                    let fg = if selected { sel_fg } else { theme.text_primary };
-                    let resp = ui.selectable_label(
-                        selected,
-                        egui::RichText::new(cat.label_in(lang)).small().color(fg),
-                    );
-                    if resp.clicked() {
-                        self.dlg.prefs_tab = cat;
-                    }
-                }
-            });
-            ui.add_space(2.0);
+            let footer_h = if avail_w < 440.0 { 66.0 } else { 38.0 };
             // altura real da janela (a padrão só vale na primeira abertura):
-            // com a janela maior, o corpo acompanha sem deixar faixa vazia embaixo
-            let body_h = prefs_body_height(ui.available_height(), 42.0 + extra_wrap, body_h);
-            let inner_w = (avail_w - 22.0).max(220.0);
-            egui::Frame::NONE
-                .fill(theme.window_fill)
-                .stroke(Stroke::new(1.0_f32, theme.border))
-                .corner_radius(2.0)
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
-                    ui.set_min_width(inner_w);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("prefs_body_scroll", self.dlg.prefs_tab as u8))
-                        .max_height((body_h - 14.0).max(90.0))
-                        .show(ui, |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                            ui.set_min_width(inner_w - 6.0);
-                            ui.set_max_width(inner_w - 6.0);
-                            let ctx_refs = PrefsFormContext {
-                                lang,
-                                theme: &theme,
-                                tab: self.dlg.prefs_tab,
-                                rec_workers,
-                                active_sr,
-                                audio_device: &audio_device,
-                                audio_sr,
-                                audio_error: audio_error.as_deref(),
-                                render_favs_count,
-                                pref_path: &pref_path_text,
-                                layout_dir: &layout_dir_text,
-                                label_w: if avail_w >= 480.0 {
-                                    (inner_w * 0.36).clamp(150.0, 235.0)
-                                } else {
-                                    0.0
-                                },
-                            };
-                            render_prefs_category(
-                                ui,
-                                &ctx_refs,
-                                &mut draft,
-                                &mut PrefsActions {
-                                    live_theme: &mut live_theme,
-                                    live_language: &mut live_language,
-                                    live_layout_preview: &mut live_layout_preview,
-                                    clear_cache_now: &mut clear_cache_now,
-                                    clear_recents_now: &mut clear_recents_now,
-                                    open_shortcuts: &mut open_shortcuts,
-                                    apply_defaults_to_session: &mut apply_defaults_to_session,
-                                },
-                            );
-                        });
-                });
+            // com a janela maior, os dois painéis acompanham sem deixar faixa vazia embaixo
+            let body_h = prefs_body_height(ui.available_height(), footer_h, body_h);
+            let sidebar_w = prefs_sidebar_width(avail_w);
+            let gap = 8.0_f32;
+            let right_outer_w = (avail_w - sidebar_w - gap).max(140.0);
+            let left_inner_w = (sidebar_w - 2.0).max(96.0);
+            let right_inner_w = (right_outer_w - 12.0).max(128.0);
+            let left_scroll_h = (body_h - 8.0).max(90.0);
+            let right_scroll_h = (body_h - 12.0).max(90.0);
+
+            ui.allocate_ui_with_layout(
+                vec2(avail_w, body_h),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+
+                    // Coluna esquerda: lista vertical de categorias em moldura própria.
+                    ui.allocate_ui_with_layout(
+                        vec2(sidebar_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::Frame::NONE
+                                .fill(theme.panel_fill)
+                                .stroke(Stroke::new(1.0_f32, theme.border))
+                                .corner_radius(2.0)
+                                .inner_margin(egui::Margin::symmetric(1, 4))
+                                .show(ui, |ui| {
+                                    ui.set_width(left_inner_w);
+                                    ui.set_min_height(left_scroll_h);
+                                    ui.set_max_height(left_scroll_h);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("prefs_sidebar_scroll")
+                                        .max_height(left_scroll_h)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            let row_w = ui.available_width().max(80.0);
+                                            let row_h = 24.0_f32;
+                                            let font_id = egui::TextStyle::Body.resolve(ui.style());
+                                            for cat in PrefsCategory::ALL {
+                                                let selected = self.dlg.prefs_tab == cat;
+                                                let label = cat.label_in(lang);
+                                                let (rect, resp) = ui.allocate_exact_size(
+                                                    vec2(row_w, row_h),
+                                                    Sense::click(),
+                                                );
+                                                resp.widget_info(|| {
+                                                    egui::WidgetInfo::selected(
+                                                        egui::WidgetType::SelectableLabel,
+                                                        true,
+                                                        selected,
+                                                        label,
+                                                    )
+                                                });
+                                                let hovered = resp.hovered();
+                                                let fg = if selected {
+                                                    sel_fg
+                                                } else {
+                                                    theme.text_primary
+                                                };
+                                                let mut elided = false;
+                                                if ui.is_rect_visible(rect) {
+                                                    let p = ui.painter();
+                                                    if selected {
+                                                        p.rect_filled(rect, 0.0, sel_bg);
+                                                        if theme.high_contrast {
+                                                            p.rect_stroke(
+                                                                rect,
+                                                                0.0,
+                                                                Stroke::new(1.0_f32, theme.accent),
+                                                                egui::StrokeKind::Inside,
+                                                            );
+                                                        }
+                                                    } else if hovered {
+                                                        p.rect_filled(
+                                                            rect,
+                                                            0.0,
+                                                            theme.widget_hover_bg,
+                                                        );
+                                                    }
+                                                    let max_text_w =
+                                                        (rect.width() - 16.0).max(24.0);
+                                                    let mut job =
+                                                        egui::text::LayoutJob::single_section(
+                                                            label.to_string(),
+                                                            egui::TextFormat::simple(
+                                                                font_id.clone(),
+                                                                fg,
+                                                            ),
+                                                        );
+                                                    job.wrap =
+                                                        egui::text::TextWrapping::truncate_at_width(
+                                                            max_text_w,
+                                                        );
+                                                    let galley = ui.fonts(|f| f.layout_job(job));
+                                                    elided = galley.elided;
+                                                    let ty =
+                                                        rect.center().y - galley.size().y * 0.5;
+                                                    p.galley(
+                                                        pos2(rect.left() + 10.0, ty),
+                                                        galley,
+                                                        fg,
+                                                    );
+                                                }
+                                                if elided {
+                                                    let _ = resp.clone().on_hover_text(label);
+                                                }
+                                                if resp.clicked() {
+                                                    self.dlg.prefs_tab = cat;
+                                                }
+                                            }
+                                        });
+                                });
+                        },
+                    );
+
+                    // Coluna direita: painel da categoria ativa com rolagem própria.
+                    ui.allocate_ui_with_layout(
+                        vec2(right_outer_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::Frame::NONE
+                                .fill(theme.window_fill)
+                                .stroke(Stroke::new(1.0_f32, theme.border))
+                                .corner_radius(2.0)
+                                .inner_margin(egui::Margin::same(6))
+                                .show(ui, |ui| {
+                                    ui.set_width(right_inner_w);
+                                    ui.set_min_height(right_scroll_h);
+                                    ui.set_max_height(right_scroll_h);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("prefs_body_scroll", self.dlg.prefs_tab as u8))
+                                        .max_height(right_scroll_h)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.style_mut().wrap_mode =
+                                                Some(egui::TextWrapMode::Wrap);
+                                            let form_w = (right_inner_w - 16.0).max(120.0);
+                                            ui.set_min_width(form_w);
+                                            ui.set_max_width(form_w);
+                                            let ctx_refs = PrefsFormContext {
+                                                lang,
+                                                theme: &theme,
+                                                tab: self.dlg.prefs_tab,
+                                                rec_workers,
+                                                active_sr,
+                                                audio_device: &audio_device,
+                                                audio_sr,
+                                                audio_error: audio_error.as_deref(),
+                                                render_favs_count,
+                                                pref_path: &pref_path_text,
+                                                layout_dir: &layout_dir_text,
+                                                label_w: if form_w >= 390.0 {
+                                                    (form_w * 0.40).clamp(145.0, 225.0)
+                                                } else {
+                                                    0.0
+                                                },
+                                            };
+                                            render_prefs_category(
+                                                ui,
+                                                &ctx_refs,
+                                                &mut draft,
+                                                &mut PrefsActions {
+                                                    live_theme: &mut live_theme,
+                                                    live_language: &mut live_language,
+                                                    live_layout_preview: &mut live_layout_preview,
+                                                    clear_cache_now: &mut clear_cache_now,
+                                                    clear_recents_now: &mut clear_recents_now,
+                                                    open_shortcuts: &mut open_shortcuts,
+                                                    apply_defaults_to_session:
+                                                        &mut apply_defaults_to_session,
+                                                },
+                                            );
+                                        });
+                                });
+                        },
+                    );
+                },
+            );
 
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -8520,6 +8630,19 @@ fn prefs_file_io(ui: &mut egui::Ui, cx: &PrefsFormContext<'_>, draft: &mut Prefe
     );
 }
 
+/// Largura da lista lateral de categorias de `Preferências...`, adaptável a
+/// janelas compactas sem cortar os nomes em telas normais.
+fn prefs_sidebar_width(avail_w: f32) -> f32 {
+    if !avail_w.is_finite() || avail_w <= 0.0 {
+        return 192.0;
+    }
+    if avail_w >= 540.0 {
+        (avail_w * 0.27).clamp(192.0, 215.0)
+    } else {
+        (avail_w * 0.34).clamp(112.0, 192.0)
+    }
+}
+
 /// Altura do corpo das Preferências: o que a janela tem agora menos o rodapé
 /// (`footer`), no mínimo 110 px; sem altura útil, a altura calculada pela
 /// janela padrão (`fallback`).
@@ -8533,7 +8656,7 @@ fn prefs_body_height(available: f32, footer: f32, fallback: f32) -> f32 {
 
 #[cfg(test)]
 mod prefs_body_height_tests {
-    use super::prefs_body_height;
+    use super::{prefs_body_height, prefs_sidebar_width};
 
     #[test]
     fn corpo_das_preferencias_ocupa_a_janela() {
@@ -8541,6 +8664,17 @@ mod prefs_body_height_tests {
         assert_eq!(prefs_body_height(120.0, 40.0, 300.0), 300.0);
         assert_eq!(prefs_body_height(f32::NAN, 40.0, 300.0), 300.0);
         assert_eq!(prefs_body_height(f32::INFINITY, 40.0, 300.0), 300.0);
+    }
+
+    #[test]
+    fn barra_lateral_das_preferencias_se_adapta_com_seguranca() {
+        let normal = prefs_sidebar_width(760.0);
+        assert!((192.0..=215.0).contains(&normal));
+        let compact = prefs_sidebar_width(360.0);
+        assert!((112.0..=192.0).contains(&compact));
+        assert_eq!(prefs_sidebar_width(f32::NAN), 192.0);
+        assert_eq!(prefs_sidebar_width(f32::INFINITY), 192.0);
+        assert_eq!(prefs_sidebar_width(-50.0), 192.0);
     }
 }
 
