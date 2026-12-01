@@ -6237,6 +6237,10 @@ impl FxKind {
                         p("Escala", 0.05, 1.0, 0.35),
                         p("Rotação (graus)", -180.0, 180.0, 0.0),
                         p("Borda (%)", 0.0, 5.0, 0.5),
+                        // novos parâmetros vão no fim: projetos antigos recebem o padrão
+                        p("Opacidade (%)", 0.0, 100.0, 100.0),
+                        p("Largura (%)", 10.0, 400.0, 100.0),
+                        p("Altura (%)", 10.0, 400.0, 100.0),
                     ]
                 }
             }
