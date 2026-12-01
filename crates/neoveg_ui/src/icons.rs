@@ -2492,6 +2492,19 @@ pub fn icon_button_named(
     enabled: bool,
     theme: &ThemeColors,
 ) -> egui::Response {
+    icon_button_with_tip(ui, icon, name, name, active, enabled, theme)
+}
+
+/// Botão só de ícone com nome acessível curto e texto de dica personalizado.
+pub fn icon_button_with_tip(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    name: &str,
+    tip: impl Into<egui::WidgetText>,
+    active: bool,
+    enabled: bool,
+    theme: &ThemeColors,
+) -> egui::Response {
     draw_button(
         ui,
         BtnOpts {
@@ -2506,7 +2519,7 @@ pub fn icon_button_named(
         },
         theme,
     )
-    .on_hover_text(name)
+    .on_hover_text(tip)
 }
 
 pub fn small_icon_button(
