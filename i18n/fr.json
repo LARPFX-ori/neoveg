@@ -3288,5 +3288,12 @@
   "Canto inferior direito X": "Coin inférieur droit X",
   "Canto inferior direito Y": "Coin inférieur droit Y",
   "Canto inferior esquerdo X": "Coin inférieur gauche X",
-  "Canto inferior esquerdo Y": "Coin inférieur gauche Y"
+  "Canto inferior esquerdo Y": "Coin inférieur gauche Y",
+  "Crop": "Recadrer",
+  "Esquerda (%)": "Gauche (%)",
+  "Topo (%)": "Haut (%)",
+  "Direita (%)": "Droite (%)",
+  "Base (%)": "Bas (%)",
+  "Deslocamento X": "Décalage X",
+  "Deslocamento Y": "Décalage Y"
 }

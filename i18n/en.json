@@ -3288,5 +3288,12 @@
   "Canto inferior direito X": "Lower right corner X",
   "Canto inferior direito Y": "Lower right corner Y",
   "Canto inferior esquerdo X": "Lower left corner X",
-  "Canto inferior esquerdo Y": "Lower left corner Y"
+  "Canto inferior esquerdo Y": "Lower left corner Y",
+  "Crop": "Crop",
+  "Esquerda (%)": "Left (%)",
+  "Topo (%)": "Top (%)",
+  "Direita (%)": "Right (%)",
+  "Base (%)": "Bottom (%)",
+  "Deslocamento X": "Offset X",
+  "Deslocamento Y": "Offset Y"
 }

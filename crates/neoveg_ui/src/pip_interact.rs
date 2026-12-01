@@ -6,7 +6,6 @@
 //! anda sozinho. Aparecem com a janela de efeitos aberta num evento ou trilha
 //! e o Picture in Picture selecionado na cadeia.
 
-use crate::app::FxTarget;
 use crate::App;
 use eframe::egui::{self, vec2, Color32, Pos2, Rect, Sense, Shape, Stroke};
 use neoveg_common::time::Ticks;
@@ -224,38 +223,15 @@ struct PipDrag {
 }
 
 impl App {
-    /// Picture in Picture ativo para os controles na prévia: o efeito
-    /// selecionado na janela de efeitos de um evento sob o cursor ou de uma
-    /// trilha, com o tempo local e os valores nesse tempo.
-    fn active_pip(&mut self) -> Option<(FxTarget, usize, Ticks, Vec<f32>)> {
-        let target = self.dlg.fx_target?;
-        let slot = self.dlg.fx_selected_slot?;
-        let local_t = match target {
-            FxTarget::Event(id) => {
-                let e = self.project.event(id)?;
-                let end = e.start + e.length;
-                if self.cursor < e.start || self.cursor > end {
-                    return None;
-                }
-                self.cursor - e.start
-            }
-            FxTarget::Track(_) => self.cursor,
-            _ => return None,
-        };
-        let fx = self.fx_chain_mut(target)?.get(slot)?;
-        if fx.kind != FxKind::PictureInPicture || !fx.enabled {
-            return None;
-        }
-        let vals = fx.values(local_t);
-        Some((target, slot, local_t, vals))
-    }
-
     /// Desenha e trata os controles do Picture in Picture sobre o quadro
     /// desenhado em `img`. Fica por cima da área da prévia (zoom e
     /// deslocamento), então só pega o ponteiro sobre a caixa e as alças.
     pub(crate) fn pip_interacts(&mut self, ui: &mut egui::Ui, img: Rect) {
         let drag_id = ui.id().with("pip_interact_drag");
-        let Some((target, slot, local_t, vals)) = self.active_pip() else {
+        let active = self
+            .active_fx(FxKind::PictureInPicture)
+            .map(|(t, s, lt, fx)| (t, s, lt, fx.values(lt)));
+        let Some((target, slot, local_t, vals)) = active else {
             ui.data_mut(|d| d.remove::<PipDrag>(drag_id));
             return;
         };

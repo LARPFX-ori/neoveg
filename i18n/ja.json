@@ -3288,5 +3288,12 @@
   "Canto inferior direito X": "右下の角 X",
   "Canto inferior direito Y": "右下の角 Y",
   "Canto inferior esquerdo X": "左下の角 X",
-  "Canto inferior esquerdo Y": "左下の角 Y"
+  "Canto inferior esquerdo Y": "左下の角 Y",
+  "Crop": "クロップ",
+  "Esquerda (%)": "左 (%)",
+  "Topo (%)": "上 (%)",
+  "Direita (%)": "右 (%)",
+  "Base (%)": "下 (%)",
+  "Deslocamento X": "オフセット X",
+  "Deslocamento Y": "オフセット Y"
 }

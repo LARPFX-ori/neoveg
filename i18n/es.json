@@ -3288,5 +3288,12 @@
   "Canto inferior direito X": "Esquina inferior derecha X",
   "Canto inferior direito Y": "Esquina inferior derecha Y",
   "Canto inferior esquerdo X": "Esquina inferior izquierda X",
-  "Canto inferior esquerdo Y": "Esquina inferior izquierda Y"
+  "Canto inferior esquerdo Y": "Esquina inferior izquierda Y",
+  "Crop": "Recortar",
+  "Esquerda (%)": "Izquierda (%)",
+  "Topo (%)": "Arriba (%)",
+  "Direita (%)": "Derecha (%)",
+  "Base (%)": "Abajo (%)",
+  "Deslocamento X": "Desplazamiento X",
+  "Deslocamento Y": "Desplazamiento Y"
 }
