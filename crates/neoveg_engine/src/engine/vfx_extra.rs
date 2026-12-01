@@ -576,11 +576,15 @@ pub(crate) fn apply(kind: FxKind, v: &[f32], f: &mut Frame, t: Ticks) -> bool {
             let sc = g(v, 2, 0.35).max(0.01);
             let (rs, rc) = g(v, 3, 0.0).to_radians().sin_cos();
             let border = g(v, 4, 0.5) / 100.0 * hf;
-            let (hw, hh) = (wf * sc * 0.5, hf * sc * 0.5);
-            remap_with_border(f, border, |x, y| {
+            let opacity = (g(v, 5, 100.0) / 100.0).clamp(0.0, 1.0);
+            // largura e altura esticam a caixa sem mudar a outra medida (VEGAS Pro 21)
+            let scx = sc * (g(v, 6, 100.0) / 100.0).clamp(0.1, 4.0);
+            let scy = sc * (g(v, 7, 100.0) / 100.0).clamp(0.1, 4.0);
+            let (hw, hh) = (wf * scx * 0.5, hf * scy * 0.5);
+            remap_with_border(f, border, opacity, |x, y| {
                 let (dx, dy) = (x - px, y - py);
                 let (lx, ly) = (dx * rc + dy * rs, -dx * rs + dy * rc);
-                (lx, ly, hw, hh, sc)
+                (lx, ly, hw, hh, scx, scy)
             });
         }
         FxKind::CookieCutter => {
@@ -1140,22 +1144,25 @@ fn content_box(f: &Frame, thr: f32) -> Option<(usize, usize, usize, usize)> {
     Some((x0, y0, x1, y1))
 }
 
-/// Desenha o quadro reduzido (imagem na imagem) com borda branca opcional.
-/// `local(x, y)` devolve (lx, ly, meia-largura, meia-altura, escala).
-fn remap_with_border<F>(f: &mut Frame, border: f32, local: F)
+/// Desenha o quadro reduzido (imagem na imagem) com borda branca opcional e
+/// opacidade. `local(x, y)` devolve (lx, ly, meia-largura, meia-altura,
+/// escala horizontal, escala vertical).
+fn remap_with_border<F>(f: &mut Frame, border: f32, opacity: f32, local: F)
 where
-    F: Fn(f32, f32) -> (f32, f32, f32, f32, f32) + Sync,
+    F: Fn(f32, f32) -> (f32, f32, f32, f32, f32, f32) + Sync,
 {
     let w = f.w;
     let (wf, hf) = (f.w as f32, f.h as f32);
     let src = f.clone();
     f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for (x, p) in row.iter_mut().enumerate() {
-            let (lx, ly, hw, hh, sc) = local(x as f32 + 0.5, y as f32 + 0.5);
+            let (lx, ly, hw, hh, scx, scy) = local(x as f32 + 0.5, y as f32 + 0.5);
             if lx.abs() <= hw && ly.abs() <= hh {
-                *p = src.sample(wf * 0.5 + lx / sc, hf * 0.5 + ly / sc);
+                let s = src.sample(wf * 0.5 + lx / scx, hf * 0.5 + ly / scy);
+                // alfa pré-multiplicado: a opacidade escala os 4 canais
+                *p = s.map(|c| c * opacity);
             } else if border > 0.0 && lx.abs() <= hw + border && ly.abs() <= hh + border {
-                *p = [1.0; 4];
+                *p = [opacity; 4];
             } else {
                 *p = [0.0; 4];
             }
@@ -1183,6 +1190,32 @@ mod tests {
 
     /// Todo efeito novo roda com os padrões, com os extremos e num quadro
     /// vazio sem entrar em pânico e sem produzir valores inválidos.
+    /// Picture in Picture como no VEGAS Pro: opacidade e caixa esticada só
+    /// na largura ou só na altura; projetos antigos (5 valores) não mudam.
+    #[test]
+    fn picture_in_picture_opacidade_e_caixa_esticada() {
+        let (w, h) = (100, 50);
+        let base = [0.5, 0.5, 0.35, 0.0, 0.0];
+        let alfa = |vals: &[f32], x: usize, y: usize| {
+            let mut f = Frame::filled(w, h, [1.0, 1.0, 1.0, 1.0]);
+            assert!(apply(FxKind::PictureInPicture, vals, &mut f, Ticks(0)));
+            f.px[y * w + x][3]
+        };
+        // sem os parâmetros novos: opaco no centro, transparente fora
+        assert!((alfa(&base, 50, 25) - 1.0).abs() < 1e-4);
+        assert_eq!(alfa(&base, 2, 2), 0.0);
+        // opacidade de 40%
+        let mut v = base.to_vec();
+        v.extend([40.0, 100.0, 100.0]);
+        assert!((alfa(&v, 50, 25) - 0.4).abs() < 1e-3);
+        // largura 200%: a caixa (35% de 100 = 35 px) passa a ter 70 px de
+        // largura, e a altura continua com 17,5 px
+        let wide = [0.5, 0.5, 0.35, 0.0, 0.0, 100.0, 200.0, 100.0];
+        assert!(alfa(&wide, 20, 25) > 0.99, "a caixa cresceu na largura");
+        assert!(alfa(&base, 20, 25) < 0.01, "sem esticar, x = 20 fica fora");
+        assert!(alfa(&wide, 50, 14) < 0.01, "a altura não mudou");
+    }
+
     #[test]
     fn efeitos_novos_sao_robustos() {
         for kind in FxKind::VIDEO_EXTRA {

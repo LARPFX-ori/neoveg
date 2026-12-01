@@ -283,7 +283,42 @@ impl OfxThumbs {
 
 /// Presets de um efeito (padrão + presets salvos pelo usuário nas Preferências).
 pub(crate) fn presets(k: FxKind) -> Vec<(&'static str, FxInstance)> {
-    vec![("Padrão", FxInstance::new(k))]
+    let mut out = vec![("Padrão", FxInstance::new(k))];
+    if k == FxKind::PictureInPicture {
+        // caixa reduzida em cada canto e no centro, como os presets do VEGAS Pro
+        // (posição X, posição Y, escala)
+        for (name, x, y, sc) in [
+            ("Canto superior esquerdo", 0.2, 0.2, 0.35),
+            ("Canto superior direito", 0.8, 0.2, 0.35),
+            ("Canto inferior esquerdo", 0.2, 0.8, 0.35),
+            ("Canto inferior direito", 0.8, 0.8, 0.35),
+            ("Centro, metade do tamanho", 0.5, 0.5, 0.5),
+        ] {
+            let mut fx = FxInstance::new(k);
+            for (i, v) in [x, y, sc].into_iter().enumerate() {
+                if let Some(p) = fx.params.get_mut(i) {
+                    p.value = v;
+                }
+            }
+            out.push((name, fx));
+        }
+    }
+    out
+}
+
+/// A busca encontra o efeito pelo nome traduzido ou pelo nome do VEGAS Pro,
+/// com ou sem espaços e hífens ("picture in picture", "Picture-in-Picture").
+fn name_matches(k: FxKind, q: &str, lang: Language) -> bool {
+    let squash = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_'))
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let qs = squash(q);
+    k.name_in(lang).to_lowercase().contains(q)
+        || squash(k.name_in(lang)).contains(&qs)
+        || squash(k.id()).contains(&qs)
 }
 
 fn combined_presets(
@@ -425,8 +460,7 @@ impl FxBrowser {
         // a busca olha o nome e o grupo (manual, p. 55)
         in_cat
             && (q.is_empty()
-                || k.name_in(lang).to_lowercase().contains(q)
-                || k.name().to_lowercase().contains(q)
+                || name_matches(k, q, lang)
                 || k.category().is_some_and(|c| {
                     c.name_in(lang).to_lowercase().contains(q)
                         || c.name().to_lowercase().contains(q)
@@ -997,5 +1031,51 @@ mod fx_event_preview_tests {
         app.sel_events.clear();
         app.sync_fx_event_base();
         assert!(app.fx_browser.event_base.is_none());
+    }
+}
+
+#[cfg(test)]
+mod pip_tests {
+    use super::*;
+
+    #[test]
+    fn picture_in_picture_e_achado_pelo_nome_do_vegas_em_qualquer_idioma() {
+        for lang in [Language::PtBr, Language::En, Language::Ja] {
+            for q in [
+                "picture in picture",
+                "picture-in-picture",
+                "pictureinpicture",
+            ] {
+                assert!(
+                    name_matches(FxKind::PictureInPicture, q, lang),
+                    "{q} ({lang:?})"
+                );
+            }
+        }
+        assert!(name_matches(
+            FxKind::PictureInPicture,
+            "imagem na imagem",
+            Language::PtBr
+        ));
+        assert!(!name_matches(
+            FxKind::Sepia,
+            "picture in picture",
+            Language::En
+        ));
+    }
+
+    #[test]
+    fn presets_do_picture_in_picture_ficam_dentro_dos_limites() {
+        let ps = presets(FxKind::PictureInPicture);
+        assert_eq!(ps.len(), 6);
+        let specs = FxKind::PictureInPicture.params();
+        for (name, fx) in &ps {
+            assert_eq!(fx.params.len(), specs.len(), "{name}");
+            for (p, s) in fx.params.iter().zip(specs) {
+                assert!((s.min..=s.max).contains(&p.value), "{name}: {}", s.name);
+            }
+        }
+        // os outros efeitos continuam só com o padrão
+        assert_eq!(presets(FxKind::Sepia).len(), 1);
     }
 }
