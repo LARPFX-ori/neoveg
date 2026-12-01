@@ -404,33 +404,27 @@ pub fn decode_dpx(b: &[u8]) -> Result<RgbaImage> {
                     di += 4;
                 }
             } else {
-                // Genérico 3x10b por word de 32 bits (packing=1/2)
-                let mut bit_vals = Vec::with_capacity(pixels * comps);
-                let needed_words = (pixels * comps).div_ceil(3);
-                for wi in 0..needed_words {
-                    let word = rd_u32(data, wi * 4, be).unwrap_or(0);
-                    if packing == 1 {
-                        bit_vals.push((((word >> 22) & 0x3FF) >> 2) as u8);
-                        bit_vals.push((((word >> 12) & 0x3FF) >> 2) as u8);
-                        bit_vals.push((((word >> 2) & 0x3FF) >> 2) as u8);
-                    } else {
-                        bit_vals.push((((word >> 20) & 0x3FF) >> 2) as u8);
-                        bit_vals.push((((word >> 10) & 0x3FF) >> 2) as u8);
-                        bit_vals.push(((word & 0x3FF) >> 2) as u8);
-                    }
-                }
+                // Genérico 3x10b por word de 32 bits (packing=1/2): decodificação em fluxo
+                // sem alocar buffer intermediário proporcional a `pixels * comps` (§0.4).
+                let comp_at = |idx: usize| -> u8 {
+                    let word = rd_u32(data, (idx / 3).saturating_mul(4), be).unwrap_or(0);
+                    let shift = match (packing == 1, idx % 3) {
+                        (true, 0) => 22,
+                        (true, 1) => 12,
+                        (true, _) => 2,
+                        (false, 0) => 20,
+                        (false, 1) => 10,
+                        (false, _) => 0,
+                    };
+                    (((word >> shift) & 0x3FF) >> 2) as u8
+                };
                 for p in 0..pixels {
-                    let si = p * comps;
-                    map_dpx_pixel(
-                        descriptor,
-                        [
-                            *bit_vals.get(si).unwrap_or(&0),
-                            *bit_vals.get(si + 1).unwrap_or(&0),
-                            *bit_vals.get(si + 2).unwrap_or(&0),
-                            *bit_vals.get(si + 3).unwrap_or(&255),
-                        ],
-                        &mut out[p * 4..p * 4 + 4],
-                    );
+                    let si = p.saturating_mul(comps);
+                    let c0 = comp_at(si);
+                    let c1 = if comps > 1 { comp_at(si + 1) } else { 0 };
+                    let c2 = if comps > 2 { comp_at(si + 2) } else { 0 };
+                    let c3 = if comps > 3 { comp_at(si + 3) } else { 255 };
+                    map_dpx_pixel(descriptor, [c0, c1, c2, c3], &mut out[p * 4..p * 4 + 4]);
                 }
             }
         }
@@ -1254,6 +1248,11 @@ pub fn decode_iff_ilbm(b: &[u8]) -> Result<RgbaImage> {
         .checked_mul(total_planes)
         .and_then(|n| n.checked_mul(h as usize))
         .ok_or_else(|| anyhow!("BODY IFF grande demais"))?;
+    if expected > MAX_RGBA_BYTES
+        || (comp == 0 && body.len() < expected / 2 && expected > 1024 * 1024)
+    {
+        bail!("BODY IFF excede limite seguro ou está truncado ({expected} bytes)");
+    }
     let raw = if comp == 1 {
         byterun1_unpack(body, expected)
     } else {

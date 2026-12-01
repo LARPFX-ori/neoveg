@@ -353,41 +353,50 @@ pub fn serve_ofx(binary: &Path, plugin_id: &str) -> i32 {
                 .cloned()
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default();
-            let n = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-            let plane_bytes = n.saturating_mul(4);
             let aux_count = aux_names.len().min(4);
-            let expected_bytes = plane_bytes.saturating_mul(1 + aux_count);
-            let mut px = vec![0f32; n];
-            let reply = if w == 0
-                || h == 0
-                || w > 7680
-                || h > 4320
-                || data.len() != expected_bytes
-                || !bytes_to_f32(&data[..plane_bytes], &mut px)
-            {
-                Err("quadro inválido".to_string())
+            let dims_ok = w > 0 && h > 0 && w <= 7680 && h <= 4320;
+            let n = if dims_ok {
+                (w as usize)
+                    .checked_mul(h as usize)
+                    .and_then(|p| p.checked_mul(4))
             } else {
-                let mut aux_planes: Vec<(String, Vec<f32>)> = Vec::with_capacity(aux_count);
-                let mut ok_aux = true;
-                for (idx, name) in aux_names.iter().take(aux_count).enumerate() {
-                    let start = plane_bytes.saturating_mul(1 + idx);
-                    let end = start.saturating_add(plane_bytes);
-                    let mut apx = vec![0f32; n];
-                    if !bytes_to_f32(&data[start..end], &mut apx) {
-                        ok_aux = false;
-                        break;
+                None
+            };
+            let plane_bytes = n.and_then(|v| v.checked_mul(4));
+            let expected_bytes = plane_bytes.and_then(|pb| pb.checked_mul(1 + aux_count));
+            let mut px = Vec::new();
+            let reply = match (n, plane_bytes, expected_bytes) {
+                (Some(n), Some(plane_bytes), Some(expected_bytes))
+                    if data.len() == expected_bytes =>
+                {
+                    px.resize(n, 0.0);
+                    if !bytes_to_f32(&data[..plane_bytes], &mut px) {
+                        Err("quadro inválido".to_string())
+                    } else {
+                        let mut aux_planes: Vec<(String, Vec<f32>)> = Vec::with_capacity(aux_count);
+                        let mut ok_aux = true;
+                        for (idx, name) in aux_names.iter().take(aux_count).enumerate() {
+                            let start = plane_bytes.saturating_mul(1 + idx);
+                            let end = start.saturating_add(plane_bytes);
+                            let mut apx = vec![0f32; n];
+                            if !bytes_to_f32(&data[start..end], &mut apx) {
+                                ok_aux = false;
+                                break;
+                            }
+                            aux_planes.push((name.clone(), apx));
+                        }
+                        if !ok_aux {
+                            Err("quadro auxiliar inválido".to_string())
+                        } else {
+                            let aux_refs: Vec<(&str, &[f32])> = aux_planes
+                                .iter()
+                                .map(|(name, buf)| (name.as_str(), buf.as_slice()))
+                                .collect();
+                            fx.render_ex(w as u32, h as u32, time, fps, &values, &mut px, &aux_refs)
+                        }
                     }
-                    aux_planes.push((name.clone(), apx));
                 }
-                if !ok_aux {
-                    Err("quadro auxiliar inválido".to_string())
-                } else {
-                    let aux_refs: Vec<(&str, &[f32])> = aux_planes
-                        .iter()
-                        .map(|(name, buf)| (name.as_str(), buf.as_slice()))
-                        .collect();
-                    fx.render_ex(w as u32, h as u32, time, fps, &values, &mut px, &aux_refs)
-                }
+                _ => Err("quadro inválido".to_string()),
             };
             let sent = match reply {
                 Ok(()) => write_msg(
@@ -825,13 +834,16 @@ pub fn serve_vst3(binary: &Path, class_id: &str, sample_rate: &str) -> i32 {
                         .and_then(|v| serde_json::from_value(v).ok())
                         .unwrap_or_default();
                     let n = data.len() / 4;
-                    buf.resize(n, 0.0);
-                    let res =
-                        if n % 2 != 0 || n > VST3_MAX_BLOCK * 2 || !bytes_to_f32(&data, &mut buf) {
+                    let res = if data.len() % 4 != 0 || n % 2 != 0 || n > VST3_MAX_BLOCK * 2 {
+                        Err("bloco de áudio inválido".to_string())
+                    } else {
+                        buf.resize(n, 0.0);
+                        if !bytes_to_f32(&data, &mut buf) {
                             Err("bloco de áudio inválido".to_string())
                         } else {
                             fx.process(&mut buf, &values, &automation, &midi)
-                        };
+                        }
+                    };
                     match res {
                         Ok(()) => write_msg(
                             &mut output,
@@ -1236,7 +1248,18 @@ pub fn vst3_process_ex(
             let (k2, r2) = (key.clone(), r.clone());
             let spawned = std::thread::Builder::new()
                 .name("vst3-open".into())
-                .spawn(move || open_vst3_slot(&k2, &r2));
+                .spawn(move || {
+                    if let Err(p) = crate::util::catch_isolated(|| open_vst3_slot(&k2, &r2)) {
+                        let msg = format!(
+                            "falha interna isolada ao abrir host VST3: {}",
+                            crate::util::panic_message(p.as_ref())
+                        );
+                        let mut pool = lock_vst3_pool();
+                        if matches!(pool.get(&k2), Some(Vst3Slot::Loading)) {
+                            pool.insert(k2, Vst3Slot::Failed(Instant::now(), msg));
+                        }
+                    }
+                });
             if spawned.is_err() {
                 lock_vst3_pool().remove(&key);
                 return Err("não foi possível criar a thread do host VST3".into());

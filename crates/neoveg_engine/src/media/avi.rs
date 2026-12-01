@@ -410,19 +410,26 @@ impl AviReader {
         if !matches!(info.format_tag, 1 | 3 | 6 | 7) {
             return Ok(None);
         }
+        let ch = info.channels.max(1);
+        let max_vals = super::audio::MAX_SAMPLES.saturating_mul(usize::from(ch));
         let mut out = Vec::new();
         let chunks = self.audio_chunks.clone();
         for (off, size) in chunks {
+            if out.len() >= max_vals {
+                break;
+            }
+            let rem = max_vals - out.len();
             let data = self.read_chunk(off, size)?;
             match (info.format_tag, info.bits) {
-                (1, 8) => out.extend(data.iter().map(|&b| (b as f32 - 128.0) / 128.0)),
+                (1, 8) => out.extend(data.iter().take(rem).map(|&b| (b as f32 - 128.0) / 128.0)),
                 (1, 16) => out.extend(
                     data.as_chunks::<2>()
                         .0
                         .iter()
+                        .take(rem)
                         .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0),
                 ),
-                (1, 24) => out.extend(data.as_chunks::<3>().0.iter().map(|c| {
+                (1, 24) => out.extend(data.as_chunks::<3>().0.iter().take(rem).map(|c| {
                     let v = ((c[2] as i32) << 24 | (c[1] as i32) << 16 | (c[0] as i32) << 8) >> 8;
                     v as f32 / 8_388_608.0
                 })),
@@ -430,20 +437,23 @@ impl AviReader {
                     data.as_chunks::<4>()
                         .0
                         .iter()
+                        .take(rem)
                         .map(|c| i32::from_le_bytes(*c) as f32 / 2_147_483_648.0),
                 ),
-                (3, 32) => out.extend(
-                    data.as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|c| f32::from_le_bytes(*c)),
-                ),
-                (6, _) => out.extend(data.iter().map(|&b| super::wav::alaw_to_f32(b))),
-                (7, _) => out.extend(data.iter().map(|&b| super::wav::ulaw_to_f32(b))),
+                (3, 32) => out.extend(data.as_chunks::<4>().0.iter().take(rem).map(|c| {
+                    let v = f32::from_le_bytes(*c);
+                    if v.is_finite() {
+                        v.clamp(-4.0, 4.0)
+                    } else {
+                        0.0
+                    }
+                })),
+                (6, _) => out.extend(data.iter().take(rem).map(|&b| super::wav::alaw_to_f32(b))),
+                (7, _) => out.extend(data.iter().take(rem).map(|&b| super::wav::ulaw_to_f32(b))),
                 _ => return Ok(None),
             }
         }
-        Ok(Some((info.sample_rate, info.channels.max(1), out)))
+        Ok(Some((info.sample_rate.max(1), ch, out)))
     }
 }
 
@@ -460,22 +470,23 @@ fn yuv_to_rgba(y: u8, u: u8, v: u8) -> image::Rgba<u8> {
 
 fn parse_hdrl(buf: &[u8], streams: &mut Vec<StreamHdr>) {
     let mut pos = 0usize;
-    while pos + 8 <= buf.len() {
+    while pos.saturating_add(8) <= buf.len() {
         let id = &buf[pos..pos + 4];
         let size = rd_u32(buf, pos + 4) as usize;
         let body_start = pos + 8;
-        let body_end = (body_start + size).min(buf.len());
+        let body_end = body_start.saturating_add(size).min(buf.len());
         if id == b"LIST"
-            && body_end >= body_start + 4
+            && body_end >= body_start.saturating_add(4)
             && &buf[body_start..body_start + 4] == b"strl"
         {
             let mut s = StreamHdr::default();
             let sub = &buf[body_start + 4..body_end];
             let mut p = 0usize;
-            while p + 8 <= sub.len() {
+            while p.saturating_add(8) <= sub.len() {
                 let sid = &sub[p..p + 4];
                 let ssize = rd_u32(sub, p + 4) as usize;
-                let b = &sub[p + 8..(p + 8 + ssize).min(sub.len())];
+                let sb_end = p.saturating_add(8).saturating_add(ssize).min(sub.len());
+                let b = &sub[p + 8..sb_end];
                 if sid == b"strh" && b.len() >= 28 {
                     s.kind.copy_from_slice(&b[0..4]);
                     s.handler.copy_from_slice(&b[4..8]);
@@ -484,11 +495,22 @@ fn parse_hdrl(buf: &[u8], streams: &mut Vec<StreamHdr>) {
                 } else if sid == b"strf" {
                     s.strf = b.to_vec();
                 }
-                p += 8 + ssize + (ssize & 1);
+                let next_p = p
+                    .saturating_add(8)
+                    .saturating_add(ssize)
+                    .saturating_add(ssize & 1);
+                if next_p <= p {
+                    break;
+                }
+                p = next_p;
             }
             streams.push(s);
         }
-        pos = body_start + size + (size & 1);
+        let next_pos = body_start.saturating_add(size).saturating_add(size & 1);
+        if next_pos <= pos {
+            break;
+        }
+        pos = next_pos;
     }
 }
 

@@ -176,7 +176,8 @@ impl TransportVarispeed {
                     self.head_pos = a;
                 }
                 if self.head_pos < b {
-                    take = take.min((b - self.head_pos).max(1) as usize);
+                    let rem = i128::from(b) - i128::from(self.head_pos);
+                    take = take.min(rem.clamp(1, take as i128) as usize);
                 }
             }
             let part = &mut self.scratch[done * 2..(done + take) * 2];
@@ -196,7 +197,7 @@ impl TransportVarispeed {
         if self.head_pos <= 0 {
             return;
         }
-        let avail = (self.head_pos as usize).min(frames_needed);
+        let avail = self.head_pos.min(frames_needed as i64) as usize;
         let start = self.head_pos - avail as i64;
         self.scratch_part.resize(avail * 2, 0.0);
         mix_fn(start, &mut self.scratch_part[..avail * 2]);
@@ -1732,13 +1733,20 @@ pub fn render_event_fx_stereo(
     let total = (ev.length.to_samples_round(sr).max(1) as usize).min(max_samples);
     let mut mixer = Mixer::new_offline(sr);
     let pdc = mixer.total_latency(&iso) as i64;
+    let chunk = 2048usize;
+    let mut pre = 0i64;
+    while pre < pdc {
+        let n = ((pdc - pre) as usize).min(chunk);
+        let mut discard = vec![0.0f32; n * 2];
+        mixer.process(&iso, &audio_map, pre, &mut discard);
+        pre = pre.saturating_add(n as i64);
+    }
     let mut out = Vec::with_capacity(total.saturating_mul(2));
     let mut pos = 0usize;
-    let chunk = 2048usize;
     while pos < total {
         let n = (total - pos).min(chunk);
         let mut blk = vec![0.0f32; n * 2];
-        mixer.process(&iso, &audio_map, pos as i64 + pdc, &mut blk);
+        mixer.process(&iso, &audio_map, (pos as i64).saturating_add(pdc), &mut blk);
         out.extend_from_slice(&blk);
         pos += n;
     }
@@ -1800,13 +1808,20 @@ pub fn render_input_bus_take(bus: &crate::model::InputBus, stereo: &[f32], sr: u
     );
     let mut mixer = Mixer::new_offline(sr);
     let pdc = mixer.total_latency(&iso) as i64;
+    let chunk = 2048usize;
+    let mut pre = 0i64;
+    while pre < pdc {
+        let n = ((pdc - pre) as usize).min(chunk);
+        let mut discard = vec![0.0f32; n * 2];
+        mixer.process(&iso, &audio_map, pre, &mut discard);
+        pre = pre.saturating_add(n as i64);
+    }
     let mut out = Vec::with_capacity(frames * 2);
     let mut pos = 0usize;
-    let chunk = 2048usize;
     while pos < n_proc {
         let n = (n_proc - pos).min(chunk);
         let mut blk = vec![0.0f32; n * 2];
-        mixer.process(&iso, &audio_map, pos as i64 + pdc, &mut blk);
+        mixer.process(&iso, &audio_map, (pos as i64).saturating_add(pdc), &mut blk);
         out.extend_from_slice(&blk);
         pos += n;
     }

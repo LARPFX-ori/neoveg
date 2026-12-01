@@ -4011,6 +4011,7 @@ fn apply_script_output(
     }
 
     let mut selection_changed = false;
+    let mut staged_warnings: Vec<String> = Vec::new();
     let new_sel_track = selected_tracks.first().copied();
     if new_sel_track != staged.sel_track {
         staged.sel_track = new_sel_track;
@@ -4018,7 +4019,7 @@ fn apply_script_output(
     }
     if selected_tracks.len() > 1 {
         let n = selected_tracks.first().map_or(0, |i| i + 1);
-        messages_out.push(format!(
+        staged_warnings.push(format!(
             "O Neoveg seleciona uma trilha por vez; ficou selecionada a trilha {n}."
         ));
     }
@@ -4095,6 +4096,7 @@ fn apply_script_output(
     }
 
     *session = staged;
+    messages_out.extend(staged_warnings);
     messages_out.extend(out.messages);
     Ok(())
 }

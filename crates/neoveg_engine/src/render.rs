@@ -647,9 +647,45 @@ impl WavWriter {
     }
 }
 
+/// Limites defensivos para dimensões de renderização e instantâneos (§0.4).
+const MAX_RENDER_DIM: u32 = 16_384;
+const MAX_RENDER_PIXELS: usize = 128 * 1024 * 1024;
+
+fn validate_render_dims(w: u32, h: u32) -> Result<(usize, usize)> {
+    let wu = w.max(2);
+    let hu = h.max(2);
+    if wu > MAX_RENDER_DIM || hu > MAX_RENDER_DIM {
+        bail!(
+            "dimensões de renderização ({wu}x{hu}) excedem o limite de {MAX_RENDER_DIM}px (§0.4)"
+        );
+    }
+    let pixels = (wu as usize)
+        .checked_mul(hu as usize)
+        .ok_or_else(|| anyhow::anyhow!("dimensões de renderização inválidas ({wu}x{hu})"))?;
+    if pixels > MAX_RENDER_PIXELS {
+        bail!("área de quadro ({wu}x{hu}) excede o limite de {MAX_RENDER_PIXELS} pixels (§0.4)");
+    }
+    Ok((wu as usize, hu as usize))
+}
+
+fn sanitize_render_sr(raw: u32) -> u32 {
+    if raw == 0 {
+        48_000
+    } else {
+        raw.clamp(8_000, 192_000)
+    }
+}
+
 pub(crate) fn to_i16(s: &[f32]) -> Vec<i16> {
     s.iter()
-        .map(|v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+        .map(|&v| {
+            let safe = if v.is_finite() {
+                v.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            (safe * 32767.0).round() as i16
+        })
         .collect()
 }
 
@@ -693,7 +729,7 @@ fn wait_if_paused(prog: &RenderProgress, pause: Option<&AtomicBool>) -> Result<(
 
 fn encode_jpeg_rgb(f: &Frame, w: usize, h: usize, quality: u8) -> Result<Vec<u8>> {
     let rgb = f.to_rgb8_opaque();
-    let mut jpg = Vec::with_capacity((w * h / 4).max(512));
+    let mut jpg = Vec::with_capacity((w.saturating_mul(h) / 4).max(512));
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, quality).encode(
         &rgb,
         w as u32,
@@ -706,7 +742,7 @@ fn encode_jpeg_rgb(f: &Frame, w: usize, h: usize, quality: u8) -> Result<Vec<u8>
 fn encode_png_rgba(f: &Frame, w: usize, h: usize) -> Result<Vec<u8>> {
     use image::ImageEncoder;
     let rgba = f.to_rgba8();
-    let mut png = Vec::with_capacity((w * h / 2).max(512));
+    let mut png = Vec::with_capacity((w.saturating_mul(h) / 2).max(512));
     image::codecs::png::PngEncoder::new(&mut png).write_image(
         &rgba,
         w as u32,
@@ -927,12 +963,17 @@ pub fn run_with_options(
         bail!("intervalo de renderização vazio");
     }
     let fps = opts.fps_override.unwrap_or(p.settings.fps);
-    let sr = p.settings.sample_rate;
+    let sr = sanitize_render_sr(p.settings.sample_rate);
     let dur = (s.end - s.start).0 as i128;
     let den = TICKS_PER_SEC as i128 * fps.den.max(1) as i128;
     let n_frames = ((dur * fps.num.max(1) as i128 + den / 2) / den).max(1) as u64;
-    let (w, h) = (s.width.max(2) as usize, s.height.max(2) as usize);
     let sample_at = |i: u64| (s.start + fps.frame_to_ticks(i as i64)).to_samples_round(sr);
+
+    if let Some(parent) = s.path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
 
     if s.format.is_audio_only() {
         return run_audio_only_with_pause(
@@ -945,6 +986,11 @@ pub fn run_with_options(
             sample_at(0),
             sample_at(n_frames),
         );
+    }
+
+    let (w, h) = validate_render_dims(s.width, s.height)?;
+    if let Some((sw, sh)) = opts.source_size {
+        let _ = validate_render_dims(sw, sh)?;
     }
 
     prog.total.store(n_frames, Ordering::Relaxed);
@@ -975,12 +1021,6 @@ pub fn run_with_options(
         Y4m(Y4mWriter),
         #[cfg(windows)]
         Mf(Box<MfVideoEnc>),
-    }
-
-    if let Some(parent) = s.path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
     }
 
     let (w_even, h_even) = ((w / 2).max(1) * 2, (h / 2).max(1) * 2);
@@ -1319,32 +1359,43 @@ pub fn run_with_options(
             if has_audio {
                 let a0 = sample_at(fi);
                 let a1 = sample_at(fi + 1);
-                let n = (a1 - a0).max(0) as usize;
-                let mut buf = vec![0f32; n * audio_ch];
-                if audio_ch == 2 {
-                    mixer.process(p, &audio_map, a0.saturating_add(pdc), &mut buf);
-                } else {
-                    mixer.process_multichannel(p, &audio_map, a0.saturating_add(pdc), &mut buf);
-                }
-                match (&mut sink, &mut side_wav) {
-                    (Sink::Avi(wr), _) => wr.write_audio(&to_i16(&buf))?,
-                    (Sink::Mov(wr), _) => wr.write_audio(&to_i16(&buf))?,
-                    (
-                        Sink::Mkv {
-                            writer,
-                            audio_samples,
-                            ..
-                        },
-                        _,
-                    ) => {
-                        let pts_ms = MkvWriter::samples_pts_ms(*audio_samples, sr);
-                        writer.write_audio_pcm_i16(pts_ms, &to_i16(&buf))?;
-                        *audio_samples = audio_samples.saturating_add(n as u64);
+                let total_n = a1.saturating_sub(a0).max(0) as usize;
+                // Renderiza em blocos fixos de 8192 quadros para impedir OOM com FPS extremo (§0.4).
+                const AUDIO_CHUNK: usize = 8192;
+                let mut done_n = 0usize;
+                let mut buf = Vec::new();
+                while done_n < total_n {
+                    let take = (total_n - done_n).min(AUDIO_CHUNK);
+                    let len = take.saturating_mul(audio_ch);
+                    buf.resize(len, 0.0);
+                    buf.fill(0.0);
+                    let pos = a0.saturating_add(done_n as i64).saturating_add(pdc);
+                    if audio_ch == 2 {
+                        mixer.process(p, &audio_map, pos, &mut buf);
+                    } else {
+                        mixer.process_multichannel(p, &audio_map, pos, &mut buf);
                     }
-                    #[cfg(windows)]
-                    (Sink::Mf(wr), _) => wr.write_audio_f32(&buf)?,
-                    (_, Some(wav)) => wav.write(&buf)?,
-                    _ => {}
+                    match (&mut sink, &mut side_wav) {
+                        (Sink::Avi(wr), _) => wr.write_audio(&to_i16(&buf))?,
+                        (Sink::Mov(wr), _) => wr.write_audio(&to_i16(&buf))?,
+                        (
+                            Sink::Mkv {
+                                writer,
+                                audio_samples,
+                                ..
+                            },
+                            _,
+                        ) => {
+                            let pts_ms = MkvWriter::samples_pts_ms(*audio_samples, sr);
+                            writer.write_audio_pcm_i16(pts_ms, &to_i16(&buf))?;
+                            *audio_samples = audio_samples.saturating_add(take as u64);
+                        }
+                        #[cfg(windows)]
+                        (Sink::Mf(wr), _) => wr.write_audio_f32(&buf)?,
+                        (_, Some(wav)) => wav.write(&buf)?,
+                        _ => {}
+                    }
+                    done_n += take;
                 }
             }
             prog.done.store(fi + 1, Ordering::Relaxed);
@@ -1392,13 +1443,8 @@ pub fn save_rgba_snapshot(img: &image::RgbaImage, path: &Path) -> Result<()> {
 
 /// Salva o quadro atual em arquivo de imagem (PNG, JPEG, TIFF, BMP, TGA, WebP, DPX, EXR, QOI, PNM, etc.).
 pub fn save_snapshot(p: &Project, media: &MediaCache, t: Ticks, path: &Path) -> Result<()> {
-    let f = render_frame(
-        p,
-        media,
-        t,
-        p.settings.width as usize,
-        p.settings.height as usize,
-    );
+    let (w, h) = validate_render_dims(p.settings.width, p.settings.height)?;
+    let f = render_frame(p, media, t, w, h);
     let Some(img) = f.to_image() else {
         bail!("quadro com tamanho inválido")
     };
@@ -1740,5 +1786,39 @@ mod wav_tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_valida_dimensoes_sr_nan_e_cria_pasta_em_somente_audio() {
+        assert!(validate_render_dims(1920, 1080).is_ok());
+        assert!(validate_render_dims(MAX_RENDER_DIM + 1, 1080).is_err());
+        assert!(validate_render_dims(16_384, 16_384).is_err());
+        assert_eq!(sanitize_render_sr(0), 48_000);
+        assert_eq!(sanitize_render_sr(100), 8_000);
+        assert_eq!(sanitize_render_sr(999_999), 192_000);
+        assert_eq!(
+            to_i16(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0]),
+            vec![0, 0, 0, 32767]
+        );
+
+        // Somente áudio em subpasta ainda inexistente deve criar a pasta sem falhar
+        let dir = std::env::temp_dir()
+            .join(format!("neoveg_render_audio_dir_{}", std::process::id()))
+            .join("subpasta");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        let out = dir.join("som.wav");
+        let p = Project::new_default();
+        let cache = MediaCache::default();
+        let s = RenderSettings {
+            format: RenderFormat::Wav,
+            path: out.clone(),
+            start: Ticks::ZERO,
+            end: Ticks::from_millis_i64(100),
+            include_audio: true,
+            ..RenderSettings::default()
+        };
+        run(&p, &cache, &s, &RenderProgress::default()).expect("render somente áudio cria pasta");
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

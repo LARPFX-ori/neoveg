@@ -494,7 +494,15 @@ fn host_sender() -> Result<&'static mpsc::Sender<HostJob>, NeovegError> {
             .spawn(move || {
                 let mut runtime_ctx: Option<HostfxrContext<InitializedForRuntimeConfig>> = None;
                 while let Ok(job) = rx.recv() {
-                    let res = execute_on_host_thread(&mut runtime_ctx, &job);
+                    let res = match neoveg_common::util::catch_isolated(|| {
+                        execute_on_host_thread(&mut runtime_ctx, &job)
+                    }) {
+                        Ok(r) => r,
+                        Err(p) => Err(NeovegError::Internal(format!(
+                            "falha interna isolada no host .NET: {}",
+                            neoveg_common::util::panic_message(p.as_ref())
+                        ))),
+                    };
                     let _ = job.reply.send(res);
                 }
             })
