@@ -33,6 +33,7 @@ mod encoder_panel;
 mod float_dock;
 pub mod fonts;
 mod fx_browser;
+mod fx_interact;
 mod gen_browser;
 mod hand;
 mod icons;

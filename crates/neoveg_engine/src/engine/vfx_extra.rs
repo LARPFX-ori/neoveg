@@ -614,6 +614,30 @@ pub(crate) fn apply(kind: FxKind, v: &[f32], f: &mut Frame, t: Ticks) -> bool {
                 }
             }
         }
+        FxKind::Crop => {
+            let frac = |i: usize| (g(v, i, 0.0) / 100.0).clamp(0.0, 1.0);
+            let (x0, y0) = (frac(0) * wf, frac(1) * hf);
+            let (x1, y1) = ((1.0 - frac(2)) * wf, (1.0 - frac(3)) * hf);
+            if x1 - x0 < 0.5 || y1 - y0 < 0.5 {
+                // recorte que some com o quadro inteiro
+                f.px.fill([0.0; 4]);
+            } else {
+                let (sx, sy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+                let (cx, cy) = (sx + g(v, 4, 0.0) * wf, sy + g(v, 5, 0.0) * hf);
+                let (rs, rc) = g(v, 6, 0.0).to_radians().sin_cos();
+                remap(f, |x, y| {
+                    let (dx, dy) = (x - cx, y - cy);
+                    let (px, py) = (sx + dx * rc + dy * rs, sy - dx * rs + dy * rc);
+                    (px >= x0 && px <= x1 && py >= y0 && py <= y1).then_some((px, py))
+                });
+                let op = (g(v, 7, 100.0) / 100.0).clamp(0.0, 1.0);
+                if op < 1.0 {
+                    for p in f.px.iter_mut() {
+                        *p = p.map(|c| c * op);
+                    }
+                }
+            }
+        }
         FxKind::CookieCutter => {
             let shape = g(v, 0, 0.0).round() as i32;
             let size = g(v, 1, 0.5);
@@ -1346,6 +1370,38 @@ mod tests {
         para[9] = 1.0;
         assert!(alfa(&para, 20, 15) > 0.5 && fixo(20, 15) < 0.5);
         assert!(alfa(&para, 80, 35) > 0.5 && fixo(80, 35) < 0.5);
+    }
+
+    /// Crop como no VEGAS Pro: a área recortada fica no lugar, sem esticar,
+    /// e o resto some; deslocamento e opacidade valem para a área.
+    #[test]
+    fn crop_recorta_sem_esticar_e_desloca() {
+        let (w, h) = (40, 20);
+        let run = |vals: &[f32]| {
+            let mut f = pattern(w, h);
+            assert!(apply(FxKind::Crop, vals, &mut f, Ticks(0)));
+            f
+        };
+        let orig = pattern(w, h);
+        let same = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
+        // 25% de cada lado: fica x 10..30, y 5..15
+        let f = run(&[25.0, 25.0, 25.0, 25.0, 0.0, 0.0, 0.0, 100.0]);
+        assert!(
+            same(f.px[10 * w + 20], orig.px[10 * w + 20]),
+            "o centro não muda"
+        );
+        assert_eq!(f.px[10 * w + 5][3], 0.0, "a esquerda saiu");
+        assert_eq!(f.px[2 * w + 20][3], 0.0, "o topo saiu");
+        // deslocar 25% para a direita leva a área para x 20..40
+        let f = run(&[25.0, 25.0, 25.0, 25.0, 0.25, 0.0, 0.0, 100.0]);
+        assert_eq!(f.px[10 * w + 12][3], 0.0);
+        assert!(same(f.px[10 * w + 30], orig.px[10 * w + 20]));
+        // opacidade de 50%
+        let f = run(&[25.0, 25.0, 25.0, 25.0, 0.0, 0.0, 0.0, 50.0]);
+        assert!((f.px[10 * w + 20][3] - orig.px[10 * w + 20][3] * 0.5).abs() < 1e-4);
+        // lados que se cruzam: nada sobra, sem pânico
+        let f = run(&[70.0, 0.0, 70.0, 0.0, 0.0, 0.0, 0.0, 100.0]);
+        assert!(f.px.iter().all(|p| p[3] == 0.0));
     }
 
     #[test]

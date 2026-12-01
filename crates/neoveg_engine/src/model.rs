@@ -5169,6 +5169,8 @@ pub enum FxKind {
     BlackBarFill,
     PictureInPicture,
     CookieCutter,
+    /// Recorte da área do quadro com alças na prévia (VEGAS Pro: Crop OFX).
+    Crop,
     ColorCorrectorSecondary,
     LensCorrection,
     BumpMap,
@@ -5608,7 +5610,8 @@ impl FxKind {
             FxKind::Border
             | FxKind::BlackBarFill
             | FxKind::PictureInPicture
-            | FxKind::CookieCutter => Some(FxCategory::Composite),
+            | FxKind::CookieCutter
+            | FxKind::Crop => Some(FxCategory::Composite),
             FxKind::MaskGenerator => Some(FxCategory::Key),
             FxKind::Gain
             | FxKind::ParametricEq
@@ -5626,7 +5629,7 @@ impl FxKind {
         }
     }
 
-    pub const VIDEO: [FxKind; 58] = [
+    pub const VIDEO: [FxKind; 59] = [
         FxKind::BrightnessContrast,
         FxKind::HslAdjust,
         FxKind::ColorCorrector,
@@ -5673,6 +5676,7 @@ impl FxKind {
         FxKind::BlackBarFill,
         FxKind::PictureInPicture,
         FxKind::CookieCutter,
+        FxKind::Crop,
         FxKind::ColorCorrectorSecondary,
         FxKind::LensCorrection,
         FxKind::BumpMap,
@@ -5687,7 +5691,7 @@ impl FxKind {
         FxKind::AutoLooks,
     ];
     /// Efeitos complementares implementados em `engine::vfx_extra`.
-    pub const VIDEO_EXTRA: [FxKind; 38] = [
+    pub const VIDEO_EXTRA: [FxKind; 39] = [
         FxKind::WhiteBalance,
         FxKind::ColorBalance,
         FxKind::SaturationAdjust,
@@ -5714,6 +5718,7 @@ impl FxKind {
         FxKind::BlackBarFill,
         FxKind::PictureInPicture,
         FxKind::CookieCutter,
+        FxKind::Crop,
         FxKind::ColorCorrectorSecondary,
         FxKind::LensCorrection,
         FxKind::BumpMap,
@@ -5793,6 +5798,7 @@ impl FxKind {
             FxKind::BlackBarFill => "BlackBarFill",
             FxKind::PictureInPicture => "PictureInPicture",
             FxKind::CookieCutter => "CookieCutter",
+            FxKind::Crop => "Crop",
             FxKind::ColorCorrectorSecondary => "ColorCorrectorSecondary",
             FxKind::LensCorrection => "LensCorrection",
             FxKind::BumpMap => "BumpMap",
@@ -5877,6 +5883,7 @@ impl FxKind {
             FxKind::BlackBarFill => "Preencher Barras Pretas",
             FxKind::PictureInPicture => "Imagem na Imagem",
             FxKind::CookieCutter => "Recorte em Forma",
+            FxKind::Crop => "Crop",
             FxKind::ColorCorrectorSecondary => "Corretor de Cor Secundário",
             FxKind::LensCorrection => "Correção de Lente",
             FxKind::BumpMap => "Mapa de Relevo",
@@ -6258,6 +6265,22 @@ impl FxKind {
                         p("Canto inferior direito Y", -1.0, 1.0, 0.0),
                         p("Canto inferior esquerdo X", -1.0, 1.0, 0.0),
                         p("Canto inferior esquerdo Y", -1.0, 1.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::Crop => {
+                const {
+                    &[
+                        // quanto sai de cada lado: arrastar uma alça mantém a
+                        // oposta fixa (a âncora do VEGAS Pro)
+                        p("Esquerda (%)", 0.0, 100.0, 0.0),
+                        p("Topo (%)", 0.0, 100.0, 0.0),
+                        p("Direita (%)", 0.0, 100.0, 0.0),
+                        p("Base (%)", 0.0, 100.0, 0.0),
+                        p("Deslocamento X", -1.0, 1.0, 0.0),
+                        p("Deslocamento Y", -1.0, 1.0, 0.0),
+                        p("Ângulo (graus)", -180.0, 180.0, 0.0),
+                        p("Opacidade (%)", 0.0, 100.0, 100.0),
                     ]
                 }
             }

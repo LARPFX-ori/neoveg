@@ -3288,5 +3288,12 @@
   "Canto inferior direito X": "Untere rechte Ecke X",
   "Canto inferior direito Y": "Untere rechte Ecke Y",
   "Canto inferior esquerdo X": "Untere linke Ecke X",
-  "Canto inferior esquerdo Y": "Untere linke Ecke Y"
+  "Canto inferior esquerdo Y": "Untere linke Ecke Y",
+  "Crop": "Zuschneiden",
+  "Esquerda (%)": "Links (%)",
+  "Topo (%)": "Oben (%)",
+  "Direita (%)": "Rechts (%)",
+  "Base (%)": "Unten (%)",
+  "Deslocamento X": "Versatz X",
+  "Deslocamento Y": "Versatz Y"
 }
