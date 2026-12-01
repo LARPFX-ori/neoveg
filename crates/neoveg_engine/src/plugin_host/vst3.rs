@@ -1066,11 +1066,11 @@ impl HostedVst3 {
         }
         let cid = hex_to_cid(class_id).ok_or("identificador de classe VST3 inválido")?;
         let module = Module::load(path)?;
+        let host = ComWrapper::new(HostApp);
+        let handler = ComWrapper::new(Handler::default());
         let component: ComPtr<IComponent> = module
             .create(&cid)
             .ok_or("o plug-in não criou o componente pedido")?;
-        let host = ComWrapper::new(HostApp);
-        let handler = ComWrapper::new(Handler::default());
         let host_ptr = host
             .as_com_ref::<IHostApplication>()
             .map(|r| r.as_ptr() as *mut FUnknown)
@@ -1182,11 +1182,16 @@ impl HostedVst3 {
         }
         let mut ins = vec![SpeakerArr::kStereo; n_in as usize];
         let mut outs = vec![SpeakerArr::kStereo; n_out as usize];
-        // SAFETY: os vetores têm `n_in`/`n_out` elementos graváveis. Falha
-        // aqui não é fatal: o plug-in fica no arranjo que ele preferir.
+        let ins_ptr = if ins.is_empty() {
+            ptr::null_mut()
+        } else {
+            ins.as_mut_ptr()
+        };
+        // SAFETY: os vetores têm `n_in`/`n_out` elementos graváveis (ou nulo se `n_in == 0`).
+        // Falha aqui não é fatal: o plug-in fica no arranjo que ele preferir.
         unsafe {
             self.processor
-                .setBusArrangements(ins.as_mut_ptr(), n_in, outs.as_mut_ptr(), n_out);
+                .setBusArrangements(ins_ptr, n_in, outs.as_mut_ptr(), n_out);
             for i in 0..n_in {
                 self.component.activateBus(audio, din, i, u8::from(i == 0));
             }
@@ -1413,12 +1418,14 @@ impl HostedVst3 {
         ) -> LRESULT {
             match msg {
                 WM_CLOSE => {
-                    // SAFETY: `hwnd` é a janela criada neste processo.
-                    let _ = unsafe { DestroyWindow(hwnd) };
+                    // Encerra o laço antes de destruir o HWND, para `IPlugView::removed()`
+                    // rodar com a janela pai ainda válida.
+                    // SAFETY: encerra apenas o laço de mensagens desta thread do subprocesso.
+                    unsafe { PostQuitMessage(0) };
                     LRESULT(0)
                 }
                 WM_DESTROY => {
-                    // SAFETY: encerra apenas o laço de mensagens desta thread do subprocesso.
+                    // SAFETY: garante saída do laço caso o HWND seja destruído externamente.
                     unsafe { PostQuitMessage(0) };
                     LRESULT(0)
                 }
@@ -1530,17 +1537,18 @@ impl HostedVst3 {
             ));
         }
 
-        // SAFETY: exibe a janela e processa mensagens Win32 até `WM_QUIT`.
+        // SAFETY: exibe a janela e processa mensagens Win32 até `WM_QUIT` ou erro (`-1`).
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            *lock(&frame.hwnd) = 0;
             view.removed();
             view.setFrame(ptr::null_mut());
-            *lock(&frame.hwnd) = 0;
+            let _ = DestroyWindow(hwnd);
         }
 
         // Coleta estado atualizado (parâmetros editados + estado binário do componente).

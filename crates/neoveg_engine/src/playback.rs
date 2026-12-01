@@ -128,7 +128,12 @@ impl AudioOut {
         let device = host.default_output_device();
         let config = device.as_ref().and_then(|d| d.default_output_config().ok());
         if let Some(c) = &config {
-            sr = c.sample_rate().0;
+            let raw_sr = c.sample_rate().0;
+            sr = if raw_sr == 0 {
+                48_000
+            } else {
+                raw_sr.clamp(8_000, 192_000)
+            };
         }
         let shared = Arc::new(Mutex::new(Shared {
             project,
@@ -196,16 +201,23 @@ impl AudioOut {
 
     /// Avança o relógio quando não há dispositivo de áudio.
     pub fn tick_without_device(&self, dt: f64) {
-        if self.has_device() {
+        if self.has_device() || !dt.is_finite() || dt < 0.0 {
             return;
         }
+        let dt = dt.min(10.0);
         let mut s = crate::util::lock(&self.shared);
         if s.playing {
-            let adv = dt * self.sr as f64 * s.speed + s.frac;
-            s.pos += adv.trunc() as i64;
-            s.frac = adv.fract();
+            let speed = if s.speed.is_finite() { s.speed } else { 1.0 };
+            let frac = if s.frac.is_finite() { s.frac } else { 0.0 };
+            let adv = dt * self.sr as f64 * speed + frac;
+            if adv.is_finite() {
+                s.pos = s.pos.saturating_add(adv.trunc() as i64);
+                s.frac = adv.fract();
+            } else {
+                s.frac = 0.0;
+            }
             if let Some((a, b)) = s.loop_range {
-                if s.pos >= b {
+                if b > a && s.pos >= b {
                     s.pos = a;
                 }
             }
@@ -216,12 +228,17 @@ impl AudioOut {
         } else if let Some(ref mut trim) = s.trimmer_audio {
             if trim.playing {
                 let spd = trim.effective_speed();
-                let adv = dt * self.sr as f64 * spd;
-                trim.pos = trim.pos.saturating_add(adv.trunc() as i64);
+                let adv = if spd.is_finite() {
+                    dt * self.sr as f64 * spd
+                } else {
+                    0.0
+                };
+                if adv.is_finite() {
+                    trim.pos = trim.pos.saturating_add(adv.trunc() as i64);
+                }
                 if let Some((a, b)) = trim.loop_range {
                     if b > a && (trim.pos >= b || trim.pos < a) {
-                        let span = b - a;
-                        trim.pos = a + (trim.pos - a).rem_euclid(span);
+                        trim.pos = wrap_loop_pos(trim.pos, a, b);
                     }
                 } else if trim.pos < 0 {
                     trim.pos = 0;
@@ -229,6 +246,25 @@ impl AudioOut {
                 }
             }
         }
+    }
+}
+
+#[inline]
+fn wrap_loop_pos(pos: i64, start: i64, end: i64) -> i64 {
+    if end <= start {
+        return pos;
+    }
+    let span = i128::from(end) - i128::from(start);
+    let wrapped = i128::from(start) + (i128::from(pos) - i128::from(start)).rem_euclid(span);
+    wrapped.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+#[inline]
+fn sanitize_audio_sample(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(-1.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -240,11 +276,22 @@ fn build_stream(
     let fmt = cfg.sample_format();
     let config: cpal::StreamConfig = cfg.into();
     let channels = config.channels as usize;
-    let err_fn = |e| eprintln!("erro no fluxo de áudio: {e}");
+    let err_shared = shared.clone();
+    // §0.2 / §0.6: nunca usar `eprintln!` em callback de áudio (pode entrar em
+    // pânico com stderr fechado no Windows GUI). Registra no estado compartilhado.
+    let err_fn = move |e: cpal::StreamError| {
+        let _ = crate::util::catch_isolated(|| {
+            let msg = format!("erro no fluxo de áudio: {e}");
+            crate::util::log_warn(&msg);
+            if let Ok(mut s) = err_shared.try_lock() {
+                s.error = Some(msg);
+            }
+        });
+    };
     let stream = match fmt {
         cpal::SampleFormat::F32 => dev.build_output_stream(
             &config,
-            move |data: &mut [f32], _| fill(data, channels, &shared, |v| v),
+            move |data: &mut [f32], _| fill(data, channels, &shared, sanitize_audio_sample),
             err_fn,
             None,
         )?,
@@ -252,7 +299,7 @@ fn build_stream(
             &config,
             move |data: &mut [i16], _| {
                 fill(data, channels, &shared, |v| {
-                    (v.clamp(-1.0, 1.0) * 32767.0) as i16
+                    (sanitize_audio_sample(v) * 32767.0) as i16
                 })
             },
             err_fn,
@@ -262,7 +309,7 @@ fn build_stream(
             &config,
             move |data: &mut [u16], _| {
                 fill(data, channels, &shared, |v| {
-                    ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16
+                    ((sanitize_audio_sample(v) * 0.5 + 0.5) * 65535.0) as u16
                 })
             },
             err_fn,
@@ -286,10 +333,12 @@ fn fill<T: Copy>(
     let ok = crate::util::guard("mixagem de áudio", || mix_into(&mut buf, frames, shared));
     if ok.is_err() {
         buf.iter_mut().for_each(|v| *v = 0.0);
-        let mut s = crate::util::lock(shared);
-        s.playing = false;
-        s.reset_dsp();
-        s.error = Some("falha interna na mixagem de áudio; reprodução interrompida".into());
+        let _ = crate::util::guard("recuperação de erro de áudio", || {
+            let mut s = crate::util::lock(shared);
+            s.playing = false;
+            s.reset_dsp();
+            s.error = Some("falha interna na mixagem de áudio; reprodução interrompida".into());
+        });
     }
     for f in 0..frames {
         let l = buf.get(f * 2).copied().unwrap_or(0.0);
@@ -374,8 +423,7 @@ fn mix_into(buf: &mut [f32], frames: usize, shared: &Arc<Mutex<Shared>>) {
                     let cur_sample = trim.pos.saturating_add(offset);
                     let sample_in_range = if let Some((start_s, end_s)) = trim.loop_range {
                         if end_s > start_s {
-                            let span = end_s - start_s;
-                            start_s + (cur_sample - start_s).rem_euclid(span)
+                            wrap_loop_pos(cur_sample, start_s, end_s)
                         } else {
                             cur_sample
                         }
@@ -399,8 +447,7 @@ fn mix_into(buf: &mut [f32], frames: usize, shared: &Arc<Mutex<Shared>>) {
                 trim.pos = trim.pos.saturating_add(delta);
                 if let Some((start_s, end_s)) = trim.loop_range {
                     if end_s > start_s && (trim.pos >= end_s || trim.pos < start_s) {
-                        let span = end_s - start_s;
-                        trim.pos = start_s + (trim.pos - start_s).rem_euclid(span);
+                        trim.pos = wrap_loop_pos(trim.pos, start_s, end_s);
                     }
                 } else {
                     let audio_dur = (audio.data.len() / 2) as i64;
@@ -732,7 +779,13 @@ impl Preview {
                     });
                     let (image, split_alt, sc, ab, error) = match rendered {
                         Ok((img, split_alt, sc, ab)) => (img, split_alt, sc, ab, None),
-                        Err(e) => (error_image(req.w, req.h), None, None, None, Some(e)),
+                        Err(e) => {
+                            let fallback = crate::util::guard("imagem de erro da prévia", || {
+                                error_image(req.w, req.h)
+                            })
+                            .unwrap_or_else(|_| image::RgbaImage::new(2, 2));
+                            (fallback, None, None, None, Some(e))
+                        }
                     };
                     if tx_res
                         .send(PreviewResult {
@@ -747,7 +800,7 @@ impl Preview {
                     {
                         break;
                     }
-                    notify();
+                    let _ = crate::util::guard("notificação da prévia", || notify());
                 }
             });
         let error = spawned
@@ -838,8 +891,10 @@ impl AudioRecorder {
 
         let err_state = inner.clone();
         let err_fn = move |e: cpal::StreamError| {
-            let mut st = crate::util::lock(&err_state);
-            st.error = Some(format!("Erro de gravação de áudio: {e}"));
+            let _ = crate::util::catch_isolated(|| {
+                let mut st = crate::util::lock(&err_state);
+                st.error = Some(format!("Erro de gravação de áudio: {e}"));
+            });
         };
         let state = inner.clone();
         let stream = match sample_format {
@@ -1174,5 +1229,19 @@ mod tests {
             s.trimmer_audio.as_ref().map(|t| (t.pos, t.playing)),
             Some((0, false))
         );
+    }
+
+    #[test]
+    fn sanitizacao_de_amostras_e_loop_extremo_nao_entram_em_panico() {
+        assert_eq!(sanitize_audio_sample(f32::NAN), 0.0);
+        assert_eq!(sanitize_audio_sample(f32::INFINITY), 0.0);
+        assert_eq!(sanitize_audio_sample(f32::NEG_INFINITY), 0.0);
+        assert_eq!(sanitize_audio_sample(2.5), 1.0);
+        assert_eq!(sanitize_audio_sample(-2.5), -1.0);
+
+        // Antes, `(end_s - start_s)` entrava em overflow de `i64`
+        let wrapped = wrap_loop_pos(i64::MAX, -100, i64::MAX - 10);
+        assert!((-100..i64::MAX - 10).contains(&wrapped));
+        assert_eq!(wrap_loop_pos(50, 10, 10), 50);
     }
 }

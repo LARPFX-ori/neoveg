@@ -881,49 +881,61 @@ unsafe extern "C" fn ie_clip_get_property_set(
     STAT_OK
 }
 
+const MAX_CLIP_IMAGES: usize = 256;
+
 unsafe extern "C" fn ie_clip_get_image(
     clip: *mut Clip,
     _time: f64,
     _region: *const c_void,
     out: *mut *mut PropSet,
 ) -> OfxStatus {
-    // SAFETY: handle deste host; `owner` aponta para o efeito dono do clipe.
-    let Some(c) = (unsafe { clip.as_mut() }) else {
+    if clip.is_null() {
         return STAT_ERR_BAD_HANDLE;
-    };
-    // SAFETY: o efeito vive enquanto seus clipes vivem.
-    let Some(eff) = (unsafe { c.owner.as_mut() }) else {
-        return STAT_ERR_BAD_HANDLE;
-    };
+    }
     if out.is_null() {
         return STAT_ERR_VALUE;
     }
-    let b = &mut eff.bufs;
-    if b.w <= 0 || b.h <= 0 {
-        return STAT_FAILED;
-    }
-    let data = match c.name.as_str() {
-        "Output" => b.dst.as_mut_ptr(),
-        "Source" | "SourceFrom" => {
-            if b.src.is_empty() {
-                return STAT_FAILED;
-            }
-            b.src.as_mut_ptr()
-        }
-        other => match b.aux_srcs.get_mut(other) {
-            Some(buf) if !buf.is_empty() => buf.as_mut_ptr(),
-            _ => return STAT_FAILED,
-        },
+    // Lê `owner` e `name` antes de criar `&mut Effect` para evitar referências
+    // mutáveis sobrepostas (`Effect` é dono da lista de `Box<Clip>`).
+    // SAFETY: `clip` não nulo, handle deste host; nenhum `&mut Effect` ativo ainda.
+    let (owner, clip_name) = unsafe {
+        let c_ref = &*clip;
+        (c_ref.owner, c_ref.name.clone())
     };
-    let bpp: c_int = if b.float { 16 } else { 4 };
+    if owner.is_null() {
+        return STAT_ERR_BAD_HANDLE;
+    }
+    // SAFETY: `owner` vive enquanto seus clipes vivem; nenhuma referência a `clip` ativa aqui.
+    let (data, w, h, float_px) = {
+        let eff = unsafe { &mut *owner };
+        let b = &mut eff.bufs;
+        if b.w <= 0 || b.h <= 0 {
+            return STAT_FAILED;
+        }
+        let ptr = match clip_name.as_str() {
+            "Output" => b.dst.as_mut_ptr(),
+            "Source" | "SourceFrom" => {
+                if b.src.is_empty() {
+                    return STAT_FAILED;
+                }
+                b.src.as_mut_ptr()
+            }
+            other => match b.aux_srcs.get_mut(other) {
+                Some(buf) if !buf.is_empty() => buf.as_mut_ptr(),
+                _ => return STAT_FAILED,
+            },
+        };
+        (ptr, b.w, b.h, b.float)
+    };
+    let bpp: c_int = if float_px { 16 } else { 4 };
     let mut img = Box::<PropSet>::default();
     img.set_ptr("OfxImagePropData", data as usize);
-    img.set_int("OfxImagePropBounds", &[0, 0, b.w, b.h]);
-    img.set_int("OfxImagePropRegionOfDefinition", &[0, 0, b.w, b.h]);
-    img.set_int("OfxImagePropRowBytes", &[b.w.saturating_mul(bpp)]);
+    img.set_int("OfxImagePropBounds", &[0, 0, w, h]);
+    img.set_int("OfxImagePropRegionOfDefinition", &[0, 0, w, h]);
+    img.set_int("OfxImagePropRowBytes", &[w.saturating_mul(bpp)]);
     img.set_str(
         "OfxImageEffectPropPixelDepth",
-        &[if b.float {
+        &[if float_px {
             "OfxBitDepthFloat"
         } else {
             "OfxBitDepthByte"
@@ -939,8 +951,13 @@ unsafe extern "C" fn ie_clip_get_image(
     img.set_str("OfxImagePropField", &["OfxImageFieldNone"]);
     img.set_str(
         "OfxImagePropUniqueIdentifier",
-        &[&format!("neoveg-{}", c.name)],
+        &[&format!("neoveg-{clip_name}")],
     );
+    // SAFETY: `&mut Effect` já foi descartado; acesso exclusivo a `clip`.
+    let c = unsafe { &mut *clip };
+    if c.images.len() >= MAX_CLIP_IMAGES {
+        return STAT_ERR_MEMORY;
+    }
     c.images.push(img);
     if let Some(last) = c.images.last_mut() {
         // SAFETY: `out` não nulo; a caixa vive até o fim da renderização.
@@ -962,8 +979,8 @@ struct RectD {
 }
 
 unsafe extern "C" fn ie_clip_get_rod(clip: *mut Clip, _time: f64, out: *mut RectD) -> OfxStatus {
-    // SAFETY: handle deste host.
-    let Some(c) = (unsafe { clip.as_mut() }) else {
+    // SAFETY: handle deste host; leitura compartilhada sem aliasing mutável.
+    let Some(c) = (unsafe { clip.as_ref() }) else {
         return STAT_ERR_BAD_HANDLE;
     };
     // SAFETY: dono vivo enquanto o clipe vive.
@@ -997,7 +1014,12 @@ unsafe extern "C" fn ie_image_memory_alloc(
     if out.is_null() || n > MAX_ALLOC {
         return STAT_ERR_MEMORY;
     }
-    let b = Box::new(vec![0u8; n]);
+    let mut v = Vec::new();
+    if v.try_reserve_exact(n).is_err() {
+        return STAT_ERR_MEMORY;
+    }
+    v.resize(n, 0);
+    let b = Box::new(v);
     // SAFETY: `out` não nulo.
     unsafe { *out = Box::into_raw(b) };
     STAT_OK
@@ -1189,8 +1211,14 @@ unsafe fn write_vals(
             return STAT_ERR_VALUE;
         }
         if is_int {
+            let iv = if v.is_finite() {
+                v.round()
+                    .clamp(f64::from(c_int::MIN), f64::from(c_int::MAX)) as c_int
+            } else {
+                0
+            };
             // SAFETY: pré-condição (ponteiro para `int`).
-            unsafe { *o.cast::<c_int>() = v.round() as c_int };
+            unsafe { *o.cast::<c_int>() = iv };
         } else {
             // SAFETY: pré-condição (ponteiro para `double`).
             unsafe { *o.cast::<f64>() = v };
@@ -1570,8 +1598,12 @@ unsafe extern "C" fn mem_free(p: *mut c_void) -> OfxStatus {
     unsafe {
         let base = p.cast::<u8>().sub(MEM_HEADER);
         let n = base.cast::<usize>().read();
-        if let Ok(layout) = std::alloc::Layout::from_size_align(n + MEM_HEADER, 16) {
-            std::alloc::dealloc(base, layout);
+        if n <= MAX_ALLOC {
+            if let Some(total) = n.checked_add(MEM_HEADER) {
+                if let Ok(layout) = std::alloc::Layout::from_size_align(total, 16) {
+                    std::alloc::dealloc(base, layout);
+                }
+            }
         }
     }
     STAT_OK
@@ -1682,7 +1714,14 @@ unsafe extern "C" fn msg_message(
 ) -> OfxStatus {
     // SAFETY: strings C do plug-in (os argumentos variádicos são ignorados).
     let (k, f) = unsafe { (key(kind), key(fmt)) };
-    eprintln!("[ofx] {}: {}", k.unwrap_or_default(), f.unwrap_or_default());
+    let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!(
+            "[ofx] {}: {}\n",
+            k.unwrap_or_default(),
+            f.unwrap_or_default()
+        ),
+    );
     STAT_OK
 }
 

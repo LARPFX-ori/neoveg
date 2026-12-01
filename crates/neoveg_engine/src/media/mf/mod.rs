@@ -321,98 +321,115 @@ impl MfVideoReader {
                     match req {
                         DecodeReq::Shutdown => break,
                         DecodeReq::FrameAt { hns, reply } => {
-                            let target = hns.max(0);
-                            if let (Some(ch), Some(img)) = (cur_hns, &last_img) {
-                                if (target - ch).abs() <= frame_hns / 2 {
-                                    let _ = reply.send(Ok(((**img).clone(), true)));
-                                    continue;
-                                }
-                            }
-
-                            let need_seek = match cur_hns {
-                                None => true,
-                                Some(ch) => target < ch || target.saturating_sub(ch) > 10_000_000,
-                            };
-                            if need_seek {
-                                let pos = PROPVARIANT::from(target);
-                                // SAFETY: busca com `GUID::zeroed()` (formato padrão em 100 ns)
-                                // usando `PROPVARIANT(VT_I8)`.
-                                if let Err(e) =
-                                    unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &pos) }
-                                {
-                                    let _ = reply.send(Err(anyhow!("seek MF falhou: {e}")));
-                                    continue;
-                                }
-                            }
-
-                            let mut decoded: Option<RgbaImage> = None;
-                            let mut read_err: Option<anyhow::Error> = None;
-                            // Limite defensivo contra arquivos malformados que não avançam timestamp (§0.4).
-                            for _ in 0..512 {
-                                let mut flags: u32 = 0;
-                                let mut ts: i64 = 0;
-                                let mut sample: Option<IMFSample> = None;
-                                // SAFETY: ponteiros válidos na stack e `reader` pertence a esta thread MTA.
-                                let rr = unsafe {
-                                    reader.ReadSample(
-                                        stream,
-                                        0,
-                                        None,
-                                        Some(&mut flags),
-                                        Some(&mut ts),
-                                        Some(&mut sample),
-                                    )
-                                };
-                                if let Err(e) = rr {
-                                    read_err = Some(anyhow!("ReadSample falhou: {e}"));
-                                    break;
-                                }
-                                if (flags & MF_SOURCE_READERF_ERROR.0 as u32) != 0 {
-                                    read_err = Some(anyhow!("erro no fluxo Media Foundation"));
-                                    break;
-                                }
-                                if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                                    break;
-                                }
-                                // SAFETY: atualiza stride caso o decodificador anuncie mudança dinâmica.
-                                if let Ok(cur_mt) = unsafe { reader.GetCurrentMediaType(stream) } {
-                                    // SAFETY: leitura de atributo simples na interface válida.
-                                    if let Ok(ns) =
-                                        unsafe { cur_mt.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
-                                    {
-                                        if ns != 0 {
-                                            stride = ns as i32;
+                            let res = match crate::util::catch_isolated(
+                                || -> Result<(RgbaImage, bool)> {
+                                    let target = hns.max(0);
+                                    let half_frame = (frame_hns / 2).max(0);
+                                    if let (Some(ch), Some(img)) = (cur_hns, &last_img) {
+                                        if target.abs_diff(ch) <= half_frame as u64 {
+                                            return Ok(((**img).clone(), true));
                                         }
                                     }
-                                }
-                                if let Some(s) = sample {
-                                    if ts + frame_hns / 2 >= target || decoded.is_none() {
-                                        match decode_rgb32_sample(&s, w, h, stride) {
-                                            Ok(img) => {
-                                                cur_hns = Some(ts);
-                                                decoded = Some(img);
+
+                                    let need_seek = match cur_hns {
+                                        None => true,
+                                        Some(ch) => {
+                                            target < ch || target.saturating_sub(ch) > 10_000_000
+                                        }
+                                    };
+                                    if need_seek {
+                                        let pos = PROPVARIANT::from(target);
+                                        // SAFETY: busca com `GUID::zeroed()` (formato padrão em 100 ns)
+                                        // usando `PROPVARIANT(VT_I8)`.
+                                        unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &pos) }
+                                            .map_err(|e| anyhow!("seek MF falhou: {e}"))?;
+                                    }
+
+                                    let mut decoded: Option<RgbaImage> = None;
+                                    let mut read_err: Option<anyhow::Error> = None;
+                                    // Limite defensivo contra arquivos malformados que não avançam timestamp (§0.4).
+                                    for _ in 0..512 {
+                                        let mut flags: u32 = 0;
+                                        let mut ts: i64 = 0;
+                                        let mut sample: Option<IMFSample> = None;
+                                        // SAFETY: ponteiros válidos na stack e `reader` pertence a esta thread MTA.
+                                        let rr = unsafe {
+                                            reader.ReadSample(
+                                                stream,
+                                                0,
+                                                None,
+                                                Some(&mut flags),
+                                                Some(&mut ts),
+                                                Some(&mut sample),
+                                            )
+                                        };
+                                        if let Err(e) = rr {
+                                            read_err = Some(anyhow!("ReadSample falhou: {e}"));
+                                            break;
+                                        }
+                                        if (flags & MF_SOURCE_READERF_ERROR.0 as u32) != 0 {
+                                            read_err =
+                                                Some(anyhow!("erro no fluxo Media Foundation"));
+                                            break;
+                                        }
+                                        if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                                            break;
+                                        }
+                                        // SAFETY: atualiza stride caso o decodificador anuncie mudança dinâmica.
+                                        if let Ok(cur_mt) =
+                                            unsafe { reader.GetCurrentMediaType(stream) }
+                                        {
+                                            // SAFETY: leitura de atributo simples na interface válida.
+                                            if let Ok(ns) =
+                                                unsafe { cur_mt.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
+                                            {
+                                                let cand = ns as i32;
+                                                let min_stride = (w as usize).saturating_mul(4);
+                                                if cand != 0
+                                                    && cand.unsigned_abs() as usize >= min_stride
+                                                {
+                                                    stride = cand;
+                                                }
                                             }
-                                            Err(e) => {
-                                                read_err = Some(e);
+                                        }
+                                        if let Some(s) = sample {
+                                            let ts_end = ts.saturating_add(half_frame);
+                                            if ts_end >= target || decoded.is_none() {
+                                                match decode_rgb32_sample(&s, w, h, stride) {
+                                                    Ok(img) => {
+                                                        cur_hns = Some(ts);
+                                                        decoded = Some(img);
+                                                    }
+                                                    Err(e) => {
+                                                        read_err = Some(e);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if ts_end >= target {
                                                 break;
                                             }
                                         }
                                     }
-                                    if ts + frame_hns / 2 >= target {
-                                        break;
-                                    }
-                                }
-                            }
 
-                            let res = if let Some(img) = decoded {
-                                last_img = Some(Arc::new(img.clone()));
-                                Ok((img, true))
-                            } else if let Some(img) = &last_img {
-                                // Após o último quadro (EOF suave), devolve último quadro válido.
-                                Ok(((**img).clone(), false))
-                            } else {
-                                Err(read_err
-                                    .unwrap_or_else(|| anyhow!("nenhum quadro decodificado")))
+                                    if let Some(img) = decoded {
+                                        last_img = Some(Arc::new(img.clone()));
+                                        Ok((img, true))
+                                    } else if let Some(img) = &last_img {
+                                        // Após o último quadro (EOF suave), devolve último quadro válido.
+                                        Ok(((**img).clone(), false))
+                                    } else {
+                                        Err(read_err.unwrap_or_else(|| {
+                                            anyhow!("nenhum quadro decodificado")
+                                        }))
+                                    }
+                                },
+                            ) {
+                                Ok(r) => r,
+                                Err(p) => Err(anyhow!(
+                                    "falha interna isolada na decodificação Media Foundation: {}",
+                                    crate::util::panic_message(p.as_ref())
+                                )),
                             };
                             let _ = reply.send(res);
                         }
@@ -511,12 +528,13 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
     if !use_float {
         // SAFETY: fallback para PCM linear 16 bits.
         let mt_pcm = unsafe { MFCreateMediaType() }.ok()?;
-        // SAFETY: configuração de GUIDs de formato no tipo recém-criado.
+        // SAFETY: configuração de GUIDs e profundidade 16 bits no tipo recém-criado.
         let ok = unsafe {
             mt_pcm
                 .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
                 .is_ok()
                 && mt_pcm.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).is_ok()
+                && mt_pcm.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).is_ok()
                 && reader.SetCurrentMediaType(stream, None, &mt_pcm).is_ok()
         };
         if !ok {
@@ -524,8 +542,15 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
         }
     }
 
-    // SAFETY: consulta tipo negociado para taxa e número de canais reais.
+    // SAFETY: consulta tipo negociado para taxa, canais e profundidade reais.
     let cur = unsafe { reader.GetCurrentMediaType(stream) }.ok()?;
+    if !use_float {
+        // SAFETY: leitura do atributo de bits por amostra na interface válida.
+        let bits = unsafe { cur.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE) }.unwrap_or(16);
+        if bits != 16 {
+            return None;
+        }
+    }
     // SAFETY: leitura de atributos numéricos de áudio na interface válida.
     let sr = unsafe { cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) }
         .ok()?
@@ -538,7 +563,12 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
     let mut samples: Vec<f32> = Vec::new();
     let max_in_samples = MAX_SAMPLES.saturating_mul(ch).min(48_000 * 60 * 120 * 2);
 
-    loop {
+    // Limites defensivos contra fluxos hostis sem progresso (§0.4 / §0.5).
+    const MAX_EMPTY_AUDIO_READS: usize = 256;
+    const MAX_AUDIO_PACKETS: usize = 2_000_000;
+    let mut empty_reads = 0usize;
+
+    for _ in 0..MAX_AUDIO_PACKETS {
         let mut flags: u32 = 0;
         let mut sample: Option<IMFSample> = None;
         // SAFETY: ponteiros válidos na stack para ler pacotes de áudio em sequência.
@@ -553,15 +583,31 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
             break;
         }
         let Some(s) = sample else {
+            empty_reads += 1;
+            if empty_reads >= MAX_EMPTY_AUDIO_READS {
+                break;
+            }
             continue;
         };
         // SAFETY: `s` é amostra COM válida.
         let Ok(buf) = (unsafe { s.ConvertToContiguousBuffer() }) else {
+            empty_reads += 1;
+            if empty_reads >= MAX_EMPTY_AUDIO_READS {
+                break;
+            }
             continue;
         };
         let Ok(locked) = LockedBuffer::lock(&buf, 4 * 1024 * 1024) else {
             break;
         };
+        if locked.bytes.is_empty() {
+            empty_reads += 1;
+            if empty_reads >= MAX_EMPTY_AUDIO_READS {
+                break;
+            }
+            continue;
+        }
+        empty_reads = 0;
         if use_float {
             for &chunk in locked.bytes.as_chunks::<4>().0 {
                 if samples.len() >= max_in_samples {

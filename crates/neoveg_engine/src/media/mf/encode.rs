@@ -497,9 +497,8 @@ impl MfSinkEncoder {
             )?;
             let _ = std::fs::remove_file(&self.temp_path);
         } else {
-            if self.final_path.exists() {
-                let _ = std::fs::remove_file(&self.final_path);
-            }
+            // No Windows, `std::fs::rename` usa MOVEFILE_REPLACE_EXISTING: evita
+            // apagar o arquivo anterior antes da renomeação atômica.
             std::fs::rename(&self.temp_path, &self.final_path)?;
         }
         self.finalized = true;
@@ -616,9 +615,6 @@ fn remux_mp4_to_mkv(
     }
     mkv.finish()?;
 
-    if mkv_out_path.exists() {
-        let _ = std::fs::remove_file(mkv_out_path);
-    }
     std::fs::rename(&mkv_part, mkv_out_path)?;
     part_guard.armed = false;
     Ok(())
