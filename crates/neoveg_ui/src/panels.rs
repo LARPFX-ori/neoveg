@@ -1779,6 +1779,8 @@ impl App {
                 ui.id().with("pv_zoom_pan_canvas"),
                 Sense::click_and_drag(),
             );
+            // controles do Picture in Picture por cima da área (VEGAS Pro: interacts)
+            self.pip_interacts(ui, img_rect);
             canvas_resp.context_menu(|ui| {
                 let floating = self.preview_detached;
                 self.preview_context_menu(ui, floating);

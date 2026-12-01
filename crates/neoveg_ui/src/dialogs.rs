@@ -931,7 +931,7 @@ pub struct Dialogs {
     fx_chooser_filter: String,
     fx_chooser_selected: Option<FxChooserItem>,
     fx_chooser_snapshot: Option<Vec<FxInstance>>,
-    fx_selected_slot: Option<usize>,
+    pub(crate) fx_selected_slot: Option<usize>,
     pub gen_editor: Option<Id>,
     pub paste_attrs_open: bool,
     pub paste_attrs_mask: neoveg_engine::session::PasteAttributesMask,
