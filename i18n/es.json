@@ -3278,5 +3278,15 @@
   "Canto superior direito": "Esquina superior derecha",
   "Canto inferior esquerdo": "Esquina inferior izquierda",
   "Canto inferior direito": "Esquina inferior derecha",
-  "Centro, metade do tamanho": "Centrado, mitad del tamaño"
+  "Centro, metade do tamanho": "Centrado, mitad del tamaño",
+  "Modo (0 forma fixa, 1 paralelogramo, 2 livre)": "Modo (0 forma fija, 1 paralelogramo, 2 libre)",
+  "Cisalhamento": "Cizalla",
+  "Canto superior esquerdo X": "Esquina superior izquierda X",
+  "Canto superior esquerdo Y": "Esquina superior izquierda Y",
+  "Canto superior direito X": "Esquina superior derecha X",
+  "Canto superior direito Y": "Esquina superior derecha Y",
+  "Canto inferior direito X": "Esquina inferior derecha X",
+  "Canto inferior direito Y": "Esquina inferior derecha Y",
+  "Canto inferior esquerdo X": "Esquina inferior izquierda X",
+  "Canto inferior esquerdo Y": "Esquina inferior izquierda Y"
 }

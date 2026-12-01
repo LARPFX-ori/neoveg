@@ -3278,5 +3278,15 @@
   "Canto superior direito": "Upper right corner",
   "Canto inferior esquerdo": "Lower left corner",
   "Canto inferior direito": "Lower right corner",
-  "Centro, metade do tamanho": "Centered, half size"
+  "Centro, metade do tamanho": "Centered, half size",
+  "Modo (0 forma fixa, 1 paralelogramo, 2 livre)": "Mode (0 fixed shape, 1 parallelogram, 2 free form)",
+  "Cisalhamento": "Shear",
+  "Canto superior esquerdo X": "Upper left corner X",
+  "Canto superior esquerdo Y": "Upper left corner Y",
+  "Canto superior direito X": "Upper right corner X",
+  "Canto superior direito Y": "Upper right corner Y",
+  "Canto inferior direito X": "Lower right corner X",
+  "Canto inferior direito Y": "Lower right corner Y",
+  "Canto inferior esquerdo X": "Lower left corner X",
+  "Canto inferior esquerdo Y": "Lower left corner Y"
 }

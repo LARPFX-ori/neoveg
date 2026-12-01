@@ -3278,5 +3278,15 @@
   "Canto superior direito": "Obere rechte Ecke",
   "Canto inferior esquerdo": "Untere linke Ecke",
   "Canto inferior direito": "Untere rechte Ecke",
-  "Centro, metade do tamanho": "Zentriert, halbe Größe"
+  "Centro, metade do tamanho": "Zentriert, halbe Größe",
+  "Modo (0 forma fixa, 1 paralelogramo, 2 livre)": "Modus (0 feste Form, 1 Parallelogramm, 2 frei)",
+  "Cisalhamento": "Scherung",
+  "Canto superior esquerdo X": "Obere linke Ecke X",
+  "Canto superior esquerdo Y": "Obere linke Ecke Y",
+  "Canto superior direito X": "Obere rechte Ecke X",
+  "Canto superior direito Y": "Obere rechte Ecke Y",
+  "Canto inferior direito X": "Untere rechte Ecke X",
+  "Canto inferior direito Y": "Untere rechte Ecke Y",
+  "Canto inferior esquerdo X": "Untere linke Ecke X",
+  "Canto inferior esquerdo Y": "Untere linke Ecke Y"
 }

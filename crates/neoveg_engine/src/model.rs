@@ -6241,6 +6241,23 @@ impl FxKind {
                         p("Opacidade (%)", 0.0, 100.0, 100.0),
                         p("Largura (%)", 10.0, 400.0, 100.0),
                         p("Altura (%)", 10.0, 400.0, 100.0),
+                        // modos do VEGAS Pro: forma fixa, paralelogramo (cisalhamento)
+                        // e livre (cada canto deslocado da caixa, em fração do quadro)
+                        p(
+                            "Modo (0 forma fixa, 1 paralelogramo, 2 livre)",
+                            0.0,
+                            2.0,
+                            0.0,
+                        ),
+                        p("Cisalhamento", -1.0, 1.0, 0.0),
+                        p("Canto superior esquerdo X", -1.0, 1.0, 0.0),
+                        p("Canto superior esquerdo Y", -1.0, 1.0, 0.0),
+                        p("Canto superior direito X", -1.0, 1.0, 0.0),
+                        p("Canto superior direito Y", -1.0, 1.0, 0.0),
+                        p("Canto inferior direito X", -1.0, 1.0, 0.0),
+                        p("Canto inferior direito Y", -1.0, 1.0, 0.0),
+                        p("Canto inferior esquerdo X", -1.0, 1.0, 0.0),
+                        p("Canto inferior esquerdo Y", -1.0, 1.0, 0.0),
                     ]
                 }
             }

@@ -3278,5 +3278,15 @@
   "Canto superior direito": "右上",
   "Canto inferior esquerdo": "左下",
   "Canto inferior direito": "右下",
-  "Centro, metade do tamanho": "中央、半分のサイズ"
+  "Centro, metade do tamanho": "中央、半分のサイズ",
+  "Modo (0 forma fixa, 1 paralelogramo, 2 livre)": "モード (0 固定形状、1 平行四辺形、2 自由形状)",
+  "Cisalhamento": "せん断",
+  "Canto superior esquerdo X": "左上の角 X",
+  "Canto superior esquerdo Y": "左上の角 Y",
+  "Canto superior direito X": "右上の角 X",
+  "Canto superior direito Y": "右上の角 Y",
+  "Canto inferior direito X": "右下の角 X",
+  "Canto inferior direito Y": "右下の角 Y",
+  "Canto inferior esquerdo X": "左下の角 X",
+  "Canto inferior esquerdo Y": "左下の角 Y"
 }
