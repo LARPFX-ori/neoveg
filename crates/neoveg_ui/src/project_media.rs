@@ -84,10 +84,10 @@ impl MediaViewMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            MediaViewMode::Thumbnails => "Miniaturas",
-            MediaViewMode::List => "Lista",
-            MediaViewMode::Details => "Detalhes",
-            MediaViewMode::Storyboard => "Storyboard",
+            MediaViewMode::Thumbnails => "",
+            MediaViewMode::List => "",
+            MediaViewMode::Details => "",
+            MediaViewMode::Storyboard => "",
         }
     }
 
@@ -620,7 +620,7 @@ impl App {
             if icons::icon_button(
                 ui,
                 Icon::ImportMedia,
-                Some(tr(lang, "Importar...")),
+                Some(tr(lang, "")),
                 false,
                 true,
                 &self.theme,
@@ -633,7 +633,7 @@ impl App {
             if icons::icon_button(
                 ui,
                 Icon::GeneratorFrame,
-                Some(tr(lang, "Sequência de imagens...")),
+                Some(tr(lang, "")),
                 false,
                 true,
                 &self.theme,
@@ -645,7 +645,7 @@ impl App {
             if icons::icon_button(
                 ui,
                 Icon::ScreenCapture,
-                Some(tr(lang, "Neoveg Capture...")),
+                Some(tr(lang, "")),
                 self.detached_tabs.contains(&crate::DockTab::Capture),
                 true,
                 &self.theme,
@@ -661,7 +661,7 @@ impl App {
             if icons::icon_button(
                 ui,
                 Icon::DeleteTrash,
-                Some(tr(lang, "Remover não usadas")),
+                Some(tr(lang, "")),
                 false,
                 true,
                 &self.theme,
