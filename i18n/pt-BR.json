@@ -3278,5 +3278,15 @@
   "Canto superior direito": "Canto superior direito",
   "Canto inferior esquerdo": "Canto inferior esquerdo",
   "Canto inferior direito": "Canto inferior direito",
-  "Centro, metade do tamanho": "Centro, metade do tamanho"
+  "Centro, metade do tamanho": "Centro, metade do tamanho",
+  "Modo (0 forma fixa, 1 paralelogramo, 2 livre)": "Modo (0 forma fixa, 1 paralelogramo, 2 livre)",
+  "Cisalhamento": "Cisalhamento",
+  "Canto superior esquerdo X": "Canto superior esquerdo X",
+  "Canto superior esquerdo Y": "Canto superior esquerdo Y",
+  "Canto superior direito X": "Canto superior direito X",
+  "Canto superior direito Y": "Canto superior direito Y",
+  "Canto inferior direito X": "Canto inferior direito X",
+  "Canto inferior direito Y": "Canto inferior direito Y",
+  "Canto inferior esquerdo X": "Canto inferior esquerdo X",
+  "Canto inferior esquerdo Y": "Canto inferior esquerdo Y"
 }

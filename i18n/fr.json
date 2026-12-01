@@ -3278,5 +3278,15 @@
   "Canto superior direito": "Coin supérieur droit",
   "Canto inferior esquerdo": "Coin inférieur gauche",
   "Canto inferior direito": "Coin inférieur droit",
-  "Centro, metade do tamanho": "Centré, moitié de la taille"
+  "Centro, metade do tamanho": "Centré, moitié de la taille",
+  "Modo (0 forma fixa, 1 paralelogramo, 2 livre)": "Mode (0 forme fixe, 1 parallélogramme, 2 libre)",
+  "Cisalhamento": "Cisaillement",
+  "Canto superior esquerdo X": "Coin supérieur gauche X",
+  "Canto superior esquerdo Y": "Coin supérieur gauche Y",
+  "Canto superior direito X": "Coin supérieur droit X",
+  "Canto superior direito Y": "Coin supérieur droit Y",
+  "Canto inferior direito X": "Coin inférieur droit X",
+  "Canto inferior direito Y": "Coin inférieur droit Y",
+  "Canto inferior esquerdo X": "Coin inférieur gauche X",
+  "Canto inferior esquerdo Y": "Coin inférieur gauche Y"
 }

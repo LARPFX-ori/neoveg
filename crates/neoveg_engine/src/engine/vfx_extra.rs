@@ -581,11 +581,38 @@ pub(crate) fn apply(kind: FxKind, v: &[f32], f: &mut Frame, t: Ticks) -> bool {
             let scx = sc * (g(v, 6, 100.0) / 100.0).clamp(0.1, 4.0);
             let scy = sc * (g(v, 7, 100.0) / 100.0).clamp(0.1, 4.0);
             let (hw, hh) = (wf * scx * 0.5, hf * scy * 0.5);
-            remap_with_border(f, border, opacity, |x, y| {
-                let (dx, dy) = (x - px, y - py);
-                let (lx, ly) = (dx * rc + dy * rs, -dx * rs + dy * rc);
-                (lx, ly, hw, hh, scx, scy)
-            });
+            match g(v, 8, 0.0).round() as i32 {
+                // livre: os cantos da caixa girada, cada um com o seu deslocamento
+                2 => {
+                    let corner = |sx: f32, sy: f32, i: usize| {
+                        let (lx, ly) = (sx * hw, sy * hh);
+                        [
+                            px + lx * rc - ly * rs + g(v, 10 + 2 * i, 0.0) * wf,
+                            py + lx * rs + ly * rc + g(v, 11 + 2 * i, 0.0) * hf,
+                        ]
+                    };
+                    let quad = [
+                        corner(-1.0, -1.0, 0),
+                        corner(1.0, -1.0, 1),
+                        corner(1.0, 1.0, 2),
+                        corner(-1.0, 1.0, 3),
+                    ];
+                    remap_quad(f, quad, opacity);
+                }
+                // paralelogramo: os lados verticais deslizam com o cisalhamento
+                mode => {
+                    let shear = if mode == 1 {
+                        g(v, 9, 0.0).clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    remap_with_border(f, border, opacity, |x, y| {
+                        let (dx, dy) = (x - px, y - py);
+                        let (lx, ly) = (dx * rc + dy * rs, -dx * rs + dy * rc);
+                        (lx - shear * ly, ly, hw, hh, scx, scy)
+                    });
+                }
+            }
         }
         FxKind::CookieCutter => {
             let shape = g(v, 0, 0.0).round() as i32;
@@ -1144,6 +1171,60 @@ fn content_box(f: &Frame, thr: f32) -> Option<(usize, usize, usize, usize)> {
     Some((x0, y0, x1, y1))
 }
 
+/// Coordenadas (u, v) de `p` dentro do quadrilátero `q` (superior esquerdo,
+/// superior direito, inferior direito, inferior esquerdo), pela inversa da
+/// interpolação bilinear; `None` fora dele ou num quadrilátero degenerado.
+fn quad_uv(q: [[f32; 2]; 4], p: [f32; 2]) -> Option<(f32, f32)> {
+    let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
+    let sub = |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]];
+    let [a, b, c, d] = q;
+    let e = sub(b, a);
+    let fv = sub(d, a);
+    let gv = [a[0] - b[0] + c[0] - d[0], a[1] - b[1] + c[1] - d[1]];
+    let h = sub(p, a);
+    let k2 = cross(gv, fv);
+    let k1 = cross(e, fv) + cross(h, gv);
+    let k0 = cross(h, e);
+    let u_of = |v: f32| {
+        let (dx, dy) = (e[0] + gv[0] * v, e[1] + gv[1] * v);
+        if dx.abs() >= dy.abs() {
+            (dx.abs() > 1e-6).then(|| (h[0] - fv[0] * v) / dx)
+        } else {
+            Some((h[1] - fv[1] * v) / dy)
+        }
+    };
+    let ok = |t: f32| t.is_finite() && (-1e-4..=1.0 + 1e-4).contains(&t);
+    let try_v = |v: f32| u_of(v).filter(|u| ok(v) && ok(*u)).map(|u| (u, v));
+    if k2.abs() < 1e-6 {
+        if k1.abs() < 1e-6 {
+            return None;
+        }
+        return try_v(-k0 / k1);
+    }
+    let disc = k1 * k1 - 4.0 * k0 * k2;
+    if !disc.is_finite() || disc < 0.0 {
+        return None;
+    }
+    let r = disc.sqrt();
+    try_v((-k1 - r) / (2.0 * k2)).or_else(|| try_v((-k1 + r) / (2.0 * k2)))
+}
+
+/// Desenha o quadro inteiro deformado no quadrilátero `q` (modo livre do
+/// Picture in Picture), com opacidade; fora dele fica transparente.
+fn remap_quad(f: &mut Frame, q: [[f32; 2]; 4], opacity: f32) {
+    let w = f.w;
+    let (wf, hf) = (f.w as f32, f.h as f32);
+    let src = f.clone();
+    f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, p) in row.iter_mut().enumerate() {
+            *p = match quad_uv(q, [x as f32 + 0.5, y as f32 + 0.5]) {
+                Some((u, v)) => src.sample(u * wf, v * hf).map(|c| c * opacity),
+                None => [0.0; 4],
+            };
+        }
+    });
+}
+
 /// Desenha o quadro reduzido (imagem na imagem) com borda branca opcional e
 /// opacidade. `local(x, y)` devolve (lx, ly, meia-largura, meia-altura,
 /// escala horizontal, escala vertical).
@@ -1214,6 +1295,57 @@ mod tests {
         assert!(alfa(&wide, 20, 25) > 0.99, "a caixa cresceu na largura");
         assert!(alfa(&base, 20, 25) < 0.01, "sem esticar, x = 20 fica fora");
         assert!(alfa(&wide, 50, 14) < 0.01, "a altura não mudou");
+    }
+
+    /// Modo livre: a inversa bilinear acha (u, v) num retângulo e num
+    /// trapézio, e quadriláteros degenerados ou valores inválidos não travam.
+    #[test]
+    fn quadrilatero_livre_inversa_bilinear() {
+        let ret = [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0], [0.0, 20.0]];
+        let (u, v) = quad_uv(ret, [5.0, 5.0]).expect("dentro");
+        assert!((u - 0.5).abs() < 1e-4 && (v - 0.25).abs() < 1e-4);
+        assert!(quad_uv(ret, [11.0, 5.0]).is_none());
+        // trapézio: topo de 0 a 10, base de 2 a 8
+        let trap = [[0.0, 0.0], [10.0, 0.0], [8.0, 10.0], [2.0, 10.0]];
+        let (u, v) = quad_uv(trap, [5.0, 10.0]).expect("meio da base");
+        assert!((u - 0.5).abs() < 1e-3 && (v - 1.0).abs() < 1e-3);
+        assert!(quad_uv(trap, [1.0, 9.0]).is_none(), "fora da base estreita");
+        // degenerados e inválidos
+        assert!(quad_uv([[3.0, 3.0]; 4], [3.0, 3.0]).is_none());
+        assert!(quad_uv(ret, [f32::NAN, 1.0]).is_none());
+        let nan = [[f32::NAN, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert!(quad_uv(nan, [0.5, 0.5]).is_none());
+    }
+
+    /// Paralelogramo e livre pelo efeito: sem deslocamento, o modo livre é a
+    /// mesma caixa do modo de forma fixa; o cisalhamento inclina os lados.
+    #[test]
+    fn picture_in_picture_modos_paralelogramo_e_livre() {
+        let (w, h) = (100, 50);
+        let mut vals = vec![0.5, 0.5, 0.5, 0.0, 0.0, 100.0, 100.0, 100.0, 0.0, 0.0];
+        vals.extend([0.0; 8]);
+        let alfa = |vals: &[f32], x: usize, y: usize| {
+            let mut f = Frame::filled(w, h, [1.0, 1.0, 1.0, 1.0]);
+            assert!(apply(FxKind::PictureInPicture, vals, &mut f, Ticks(0)));
+            f.px[y * w + x][3]
+        };
+        // caixa de 50x25 centrada: x 25..75, y 12,5..37,5
+        let fixo = |x, y| alfa(&vals, x, y);
+        let mut livre = vals.clone();
+        livre[8] = 2.0;
+        for (x, y) in [(30, 20), (70, 30), (20, 20), (80, 30), (50, 5)] {
+            assert_eq!(fixo(x, y) > 0.5, alfa(&livre, x, y) > 0.5, "({x}, {y})");
+        }
+        // livre: puxar o canto inferior direito 20% para a direita alarga a base
+        livre[14] = 0.2;
+        assert!(alfa(&livre, 85, 36) > 0.5 && fixo(85, 36) < 0.5);
+        // paralelogramo: cisalhamento 1 desloca o topo para a esquerda e a base
+        // para a direita (y = 15 fica 10 px acima do centro)
+        let mut para = vals.clone();
+        para[8] = 1.0;
+        para[9] = 1.0;
+        assert!(alfa(&para, 20, 15) > 0.5 && fixo(20, 15) < 0.5);
+        assert!(alfa(&para, 80, 35) > 0.5 && fixo(80, 35) < 0.5);
     }
 
     #[test]
