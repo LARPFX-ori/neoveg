@@ -42,6 +42,7 @@ pub mod layout;
 mod pan_crop_geom;
 mod pan_crop_window;
 mod panels;
+mod pip_interact;
 mod plugin_manager;
 mod preview_overlays;
 mod preview_toolbar;
