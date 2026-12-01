@@ -800,7 +800,7 @@ impl Preview {
                     {
                         break;
                     }
-                    let _ = crate::util::guard("notificação da prévia", || notify());
+                    let _ = crate::util::guard("notificação da prévia", &notify);
                 }
             });
         let error = spawned
