@@ -84,10 +84,10 @@ impl MediaViewMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            MediaViewMode::Thumbnails => "",
-            MediaViewMode::List => "",
-            MediaViewMode::Details => "",
-            MediaViewMode::Storyboard => "",
+            MediaViewMode::Thumbnails => "Miniaturas",
+            MediaViewMode::List => "Lista",
+            MediaViewMode::Details => "Detalhes",
+            MediaViewMode::Storyboard => "Storyboard",
         }
     }
 
@@ -355,71 +355,174 @@ impl App {
         items
     }
 
+    fn media_footer_base_height(&self, ui: &egui::Ui) -> f32 {
+        let sp = ui.spacing().item_spacing.y;
+        let small_h = ui.text_style_height(&egui::TextStyle::Small);
+        let row_h = ui.spacing().interact_size.y.max(small_h);
+        let has_sel = self
+            .session
+            .active_media_id
+            .and_then(|id| self.project.media(id))
+            .is_some();
+        // Espaço antes do separador + separador (6 px) + espaço + linha de resumo
+        // (+ linha de origem quando há mídia selecionada) + folga de arredondamento.
+        let base = sp * 2.0 + 6.0 + row_h + 2.0;
+        if has_sel {
+            base + sp + small_h
+        } else {
+            base
+        }
+    }
+
     pub(crate) fn project_media_ui(&mut self, ui: &mut egui::Ui) {
         self.sanitize_media_panel_selection();
         self.draw_media_toolbar(ui);
         ui.separator();
         self.draw_smart_bin_editor(ui);
 
-        let visible_w = (ui.clip_rect().right() - ui.cursor().left()).min(ui.available_width());
-        let visible_w = visible_w - ui.spacing().scroll.allocated_width();
-        let avail_h = media_body_height(ui.available_height());
-        // O corpo inteiro (pastas, mídias e as informações abaixo) rola na
-        // vertical: num painel baixo, as informações da mídia ficavam cortadas
-        // sob a borda do painel, sem como alcançá-las.
+        let visible_w = (ui.clip_rect().right() - ui.cursor().left())
+            .min(ui.available_width())
+            .max(120.0);
+        // Dentro do arrow_scroll_area do dock, available_height pode ultrapassar
+        // a área visível; limitar por clip_rect mantém o rodapé visível sem rolar.
+        let view_h = (ui.clip_rect().bottom() - ui.cursor().top())
+            .min(ui.available_height())
+            .max(0.0);
+        let base_footer_h = self.media_footer_base_height(ui);
+        let footer_id = ui.make_persistent_id("pm_footer_measured_h");
+        let measured_footer_h = ui
+            .ctx()
+            .data(|d| d.get_temp::<f32>(footer_id))
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or(base_footer_h);
+        let footer_h = measured_footer_h
+            .max(base_footer_h)
+            .min(base_footer_h + 48.0);
+        let compact_hdr_id = ui.make_persistent_id("pm_compact_hdr_measured_h");
+        let compact_hdr_h = if visible_w < 430.0 {
+            ui.ctx()
+                .data(|d| d.get_temp::<f32>(compact_hdr_id))
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .unwrap_or(32.0)
+                .min(96.0)
+        } else {
+            0.0
+        };
+        let avail_h = media_body_height(view_h - compact_hdr_h, footer_h);
+        let needs_outer_scroll = avail_h + compact_hdr_h + footer_h > view_h + 0.5;
+        let body_w = if needs_outer_scroll {
+            (visible_w - ui.spacing().scroll.allocated_width()).max(120.0)
+        } else {
+            (visible_w - 2.0).max(120.0)
+        };
+        // O corpo inteiro (pastas, mídias e as informações abaixo) só rola na
+        // vertical num painel baixo demais para manter a área mínima de mídias
+        // junto com o rodapé; num painel normal, o rodapé fica sempre visível.
         egui::ScrollArea::vertical()
             .id_salt("pm_body_scroll")
+            .max_height(view_h)
             .auto_shrink([false, true])
-            .show(ui, |ui| self.project_media_body(ui, visible_w, avail_h));
+            .show(ui, |ui| {
+                self.project_media_body(ui, body_w, avail_h, footer_h, footer_id, compact_hdr_id)
+            });
     }
 
-    fn project_media_body(&mut self, ui: &mut egui::Ui, visible_w: f32, avail_h: f32) {
+    fn project_media_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        visible_w: f32,
+        avail_h: f32,
+        reserved_footer_h: f32,
+        footer_id: egui::Id,
+        compact_hdr_id: egui::Id,
+    ) {
         if visible_w < 430.0 {
+            let hdr_top = ui.cursor().top();
             self.draw_compact_bin_selector(ui);
             ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(visible_w.max(200.0));
-                ui.set_min_height(avail_h);
-                ui.set_max_height(avail_h);
-                if self.project_media.view_mode == MediaViewMode::Storyboard {
-                    self.draw_storyboard_view(ui);
-                } else {
-                    self.draw_media_collection(ui);
-                }
-            });
-            ui.separator();
-            self.draw_media_status_footer(ui);
+            let hdr_h = (ui.cursor().top() - hdr_top).max(0.0);
+            ui.ctx().data_mut(|d| d.insert_temp(compact_hdr_id, hdr_h));
+            ui.allocate_ui_with_layout(
+                vec2(visible_w.max(200.0), avail_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_height(avail_h);
+                    ui.set_max_height(avail_h);
+                    if self.project_media.view_mode == MediaViewMode::Storyboard {
+                        self.draw_storyboard_view(ui);
+                    } else {
+                        self.draw_media_collection(ui);
+                    }
+                },
+            );
+            self.draw_measured_media_footer(ui, visible_w, reserved_footer_h, footer_id);
             return;
         }
-        let left_w = (visible_w * 0.24).clamp(150.0, 225.0);
-        let right_w = (visible_w - left_w - 18.0).max(200.0);
+        let left_w = (visible_w * 0.25).clamp(176.0, 225.0);
 
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(left_w);
+        // Limitar explicitamente a altura da linha dividida impede que o
+        // `ui.separator()` vertical entre pastas e mídias estique até a altura
+        // inteira do viewport e empurre o rodapé para fora da área visível.
+        ui.allocate_ui_with_layout(
+            vec2(visible_w, avail_h),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
                 ui.set_min_height(avail_h);
                 ui.set_max_height(avail_h);
-                egui::ScrollArea::vertical()
-                    .id_salt("pm_bins_tree")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.draw_bins_rail(ui);
-                    });
-            });
+                ui.vertical(|ui| {
+                    ui.set_width(left_w);
+                    ui.set_max_width(left_w);
+                    ui.set_min_height(avail_h);
+                    ui.set_max_height(avail_h);
+                    egui::ScrollArea::vertical()
+                        .id_salt("pm_bins_tree")
+                        .max_height(avail_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.draw_bins_rail(ui);
+                        });
+                });
+                ui.separator();
+                // Usa a largura restante real: se a árvore lateral alargar além
+                // de `left_w` (por idioma ou nome de pasta), a coluna de mídias
+                // absorve a diferença sem estourar a largura do painel nem criar
+                // barra de rolagem horizontal no dock.
+                let right_w = (ui.max_rect().right() - ui.cursor().left()).max(120.0);
+                ui.vertical(|ui| {
+                    ui.set_width(right_w);
+                    ui.set_max_width(right_w);
+                    ui.set_min_height(avail_h);
+                    ui.set_max_height(avail_h);
+                    if self.project_media.view_mode == MediaViewMode::Storyboard {
+                        self.draw_storyboard_view(ui);
+                    } else {
+                        self.draw_media_collection(ui);
+                    }
+                });
+            },
+        );
+        self.draw_measured_media_footer(ui, visible_w, reserved_footer_h, footer_id);
+    }
+
+    fn draw_measured_media_footer(
+        &self,
+        ui: &mut egui::Ui,
+        visible_w: f32,
+        reserved_footer_h: f32,
+        footer_id: egui::Id,
+    ) {
+        let top = ui.cursor().top();
+        ui.vertical(|ui| {
+            ui.set_width(visible_w);
+            ui.set_max_width(visible_w);
             ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(right_w);
-                ui.set_min_height(avail_h);
-                ui.set_max_height(avail_h);
-                if self.project_media.view_mode == MediaViewMode::Storyboard {
-                    self.draw_storyboard_view(ui);
-                } else {
-                    self.draw_media_collection(ui);
-                }
-            });
+            self.draw_media_status_footer(ui);
         });
-        ui.separator();
-        self.draw_media_status_footer(ui);
+        let measured = (ui.cursor().top() - top).max(0.0) + 2.0;
+        ui.ctx().data_mut(|d| d.insert_temp(footer_id, measured));
+        if measured > reserved_footer_h + 0.5 {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Barra inferior de metadados estilo VEGAS Pro (manual p. 142): mostra formato,
@@ -465,20 +568,25 @@ impl App {
             } else {
                 format!("{shown}/{total}")
             };
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(summary)
-                        .small()
-                        .color(self.theme.text_muted),
-                )
-                .truncate(),
-            );
+            // Desenha o contador à direita primeiro para que `summary.truncate()`
+            // ocupe apenas a largura restante à esquerda e nunca empurre
+            // `N mídia(s)` para fora da borda direita do painel.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(count_txt)
                         .small()
                         .color(self.theme.text_muted),
                 );
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(summary)
+                                .small()
+                                .color(self.theme.text_muted),
+                        )
+                        .truncate(),
+                    );
+                });
             });
         });
         // Origem da mídia selecionada (caminho do arquivo, gerador ou sequência).
@@ -617,23 +725,22 @@ impl App {
         let lang = self.lang();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            if icons::icon_button(
+            if icons::icon_button_named(
                 ui,
                 Icon::ImportMedia,
-                Some(tr(lang, "")),
+                tr(lang, "Importar mídia para o projeto"),
                 false,
                 true,
                 &self.theme,
             )
-            .on_hover_text(tr(lang, "Importar mídia para o projeto"))
             .clicked()
             {
                 self.import_dialog();
             }
-            if icons::icon_button(
+            if icons::icon_button_named(
                 ui,
                 Icon::GeneratorFrame,
-                Some(tr(lang, "")),
+                tr(lang, "Sequência de imagens..."),
                 false,
                 true,
                 &self.theme,
@@ -642,48 +749,42 @@ impl App {
             {
                 self.import_sequence_dialog();
             }
-            if icons::icon_button(
+            if icons::icon_button_named(
                 ui,
                 Icon::ScreenCapture,
-                Some(tr(lang, "")),
+                tr(
+                    lang,
+                    "Gravar tela, janelas, câmeras e áudio (Neoveg Capture)",
+                ),
                 self.detached_tabs.contains(&crate::DockTab::Capture),
                 true,
                 &self.theme,
             )
-            .on_hover_text(tr(
-                lang,
-                "Gravar tela, janelas, câmeras e áudio (Neoveg Capture)",
-            ))
             .clicked()
             {
                 self.exec_cmd(Some(ui.ctx()), "file.capture");
             }
-            if icons::icon_button(
+            if icons::icon_button_named(
                 ui,
                 Icon::DeleteTrash,
-                Some(tr(lang, "")),
+                tr(lang, "Remover mídias que não estão em nenhuma sequência"),
                 false,
                 true,
                 &self.theme,
             )
-            .on_hover_text(tr(
-                lang,
-                "Remover mídias que não estão em nenhuma sequência",
-            ))
             .clicked()
             {
                 self.remove_unused_media();
             }
             let active_mid = self.session.active_media_id;
-            if icons::icon_button(
+            if icons::icon_button_named(
                 ui,
                 Icon::TrimmerBlade,
-                None,
+                tr(lang, "Abrir mídia selecionada no Trimmer"),
                 false,
                 active_mid.is_some(),
                 &self.theme,
             )
-            .on_hover_text(tr(lang, "Abrir mídia selecionada no Trimmer"))
             .clicked()
             {
                 if let Some(mid) = active_mid {
@@ -694,10 +795,8 @@ impl App {
             for mode in MediaViewMode::ALL {
                 let active = self.project_media.view_mode == mode;
                 let lbl = tr(lang, mode.label());
-                let resp =
-                    icons::icon_button(ui, mode.icon(), Some(lbl), active, true, &self.theme);
-                if resp
-                    .on_hover_text(tr_args(lang, "Exibir como {mode}", &[("mode", &lbl)]))
+                let tip = tr_args(lang, "Exibir como {mode}", &[("mode", &lbl)]);
+                if icons::icon_button_with_tip(ui, mode.icon(), lbl, tip, active, true, &self.theme)
                     .clicked()
                 {
                     self.project_media.view_mode = mode;
@@ -709,16 +808,19 @@ impl App {
             }
             if self.project_media.view_mode == MediaViewMode::Thumbnails {
                 ui.separator();
-                for sz in MediaThumbSize::ALL {
-                    let active = self.project_media.thumb_size == sz;
-                    if ui
-                        .selectable_label(active, sz.short_label())
-                        .on_hover_text(tr(lang, sz.tip_key()))
-                        .clicked()
-                    {
-                        self.project_media.thumb_size = sz;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for sz in MediaThumbSize::ALL {
+                        let active = self.project_media.thumb_size == sz;
+                        if ui
+                            .selectable_label(active, sz.short_label())
+                            .on_hover_text(tr(lang, sz.tip_key()))
+                            .clicked()
+                        {
+                            self.project_media.thumb_size = sz;
+                        }
                     }
-                }
+                });
             }
             ui.separator();
             ui.add(
@@ -1151,6 +1253,7 @@ impl App {
         let mut actions: Vec<MediaRowAction> = Vec::new();
         egui::ScrollArea::both()
             .id_salt("pm_collection_scroll")
+            .max_height(ui.available_height())
             .auto_shrink([false, false])
             .show(ui, |ui| match self.project_media.view_mode {
                 MediaViewMode::Thumbnails => {
@@ -1991,6 +2094,7 @@ impl App {
                 .max(1.0) as usize;
             egui::ScrollArea::both()
                 .id_salt("pm_storyboard_scroll")
+                .max_height(ui.available_height())
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     egui::Grid::new("pm_storyboard_grid")
@@ -2080,16 +2184,21 @@ impl App {
     }
 }
 
-/// Altura reservada para as informações abaixo das mídias.
-const MEDIA_FOOTER_H: f32 = 22.0;
+/// Altura padrão reservada para o separador e o rodapé abaixo das mídias.
+const MEDIA_FOOTER_H: f32 = 30.0;
 /// Altura mínima da área de mídias: num painel mais baixo que isto, o corpo
 /// do painel passa a rolar para mostrar as informações de baixo.
 const MEDIA_BODY_MIN_H: f32 = 110.0;
 
 /// Altura da área de pastas e mídias para um painel com `view_h` de altura
-/// livre, deixando espaço para as informações de baixo.
-fn media_body_height(view_h: f32) -> f32 {
-    let h = view_h - MEDIA_FOOTER_H - 6.0;
+/// livre, deixando espaço para `footer_h` abaixo.
+fn media_body_height(view_h: f32, footer_h: f32) -> f32 {
+    let fh = if footer_h.is_finite() {
+        footer_h.max(0.0)
+    } else {
+        MEDIA_FOOTER_H
+    };
+    let h = view_h - fh;
     if h.is_finite() {
         h.max(MEDIA_BODY_MIN_H)
     } else {
@@ -2194,8 +2303,10 @@ mod media_body_tests {
     /// Painel alto: a área de mídias e as informações cabem juntas, sem rolar.
     #[test]
     fn painel_alto_cabe_sem_rolar() {
-        let h = media_body_height(500.0);
-        assert!(h + MEDIA_FOOTER_H + 6.0 <= 500.0 + 0.01);
+        let h = media_body_height(500.0, MEDIA_FOOTER_H);
+        assert!(h + MEDIA_FOOTER_H <= 500.0 + 0.01);
+        let h_sel = media_body_height(500.0, MEDIA_FOOTER_H + 18.0);
+        assert!(h_sel + MEDIA_FOOTER_H + 18.0 <= 500.0 + 0.01);
     }
 
     /// Painel baixo: a área de mídias mantém a altura mínima e o conteúdo
@@ -2204,11 +2315,18 @@ mod media_body_tests {
     #[test]
     fn painel_baixo_mantem_minimo_e_exige_rolagem() {
         let view = 80.0;
-        let h = media_body_height(view);
+        let h = media_body_height(view, MEDIA_FOOTER_H);
         assert_eq!(h, MEDIA_BODY_MIN_H);
         assert!(h + MEDIA_FOOTER_H > view);
-        assert_eq!(media_body_height(f32::NAN), MEDIA_BODY_MIN_H);
-        assert_eq!(media_body_height(f32::INFINITY), MEDIA_BODY_MIN_H);
+        assert_eq!(
+            media_body_height(f32::NAN, MEDIA_FOOTER_H),
+            MEDIA_BODY_MIN_H
+        );
+        assert_eq!(
+            media_body_height(f32::INFINITY, MEDIA_FOOTER_H),
+            MEDIA_BODY_MIN_H
+        );
+        assert_eq!(media_body_height(500.0, f32::NAN), 500.0 - MEDIA_FOOTER_H);
     }
 }
 

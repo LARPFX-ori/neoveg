@@ -2057,7 +2057,17 @@ fn kittest_midia_do_projeto_bins_modos_substituir_e_storyboard() {
     harness.run_steps(2);
     assert_eq!(harness.state().project.smart_bins.len(), 1);
 
-    // 2. Alternar entre modos Lista, Detalhes e Storyboard.
+    // 2. Botões só de ícone preservam nomes acessíveis e alternam Lista, Detalhes e Storyboard.
+    assert!(
+        harness
+            .query_by_label("Importar mídia para o projeto")
+            .is_some(),
+        "botão só de ícone Importar deve manter nome acessível"
+    );
+    assert!(
+        harness.query_by_label("Sequência de imagens...").is_some(),
+        "botão só de ícone Sequência de imagens deve manter nome acessível e dica"
+    );
     harness.get_by_label("Lista").click();
     harness.run_steps(2);
     assert_eq!(

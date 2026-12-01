@@ -439,7 +439,7 @@ pub(super) fn collect_galley_shapes(
 ) {
     match shape {
         egui::epaint::Shape::Text(ts) => {
-            let rect = egui::Rect::from_min_size(ts.pos, ts.galley.size());
+            let rect = ts.galley.rect.translate(ts.pos.to_vec2());
             out.push((
                 ts.galley.text().to_owned(),
                 ts.galley.rows.len(),
@@ -519,17 +519,19 @@ fn assert_narrow_layout_fixes(app: &mut App, media_idx: usize) {
         );
     }
 
-    let import_btn = texts.iter().find(|(txt, _, _, _)| txt == "Importar...");
+    let filter_hint = texts
+        .iter()
+        .find(|(txt, _, _, _)| txt == "Filtrar mídias...");
     assert!(
-        import_btn.is_some(),
-        "botão 'Importar...' deve aparecer na Mídia do Projeto; textos={}",
+        filter_hint.is_some(),
+        "campo 'Filtrar mídias...' deve aparecer na barra da Mídia do Projeto; textos={}",
         sample_texts()
     );
-    if let Some((_, rows, rect, clip)) = import_btn {
+    if let Some((_, rows, rect, clip)) = filter_hint {
         assert_eq!(*rows, 1);
         assert!(
             rect.right() <= clip.right() + 1.5 && rect.bottom() <= clip.bottom() + 1.5,
-            "'Importar...' não pode ser cortado em janela estreita: rect={rect:?}, clip={clip:?}"
+            "'Filtrar mídias...' não pode ser cortado em janela estreita: rect={rect:?}, clip={clip:?}"
         );
     }
     for (txt, _, rect, clip) in &texts {
@@ -579,6 +581,116 @@ fn assert_narrow_layout_fixes(app: &mut App, media_idx: usize) {
     app.dock_tab = prev_tab;
     app.dock_visible = prev_dock_vis;
     app.loading = prev_loading;
+}
+
+/// Regressão: na aba Mídia do Projeto em janela normal, tanto o topo da árvore
+/// quanto o rodapé de detalhes (`Selecione uma mídia...` / `N mídia(s)`) devem
+/// ficar visíveis juntos sem precisar rolar o corpo do painel, e os controles
+/// da barra (incluindo P/M/G e o filtro) devem caber em linha única.
+#[test]
+fn project_media_footer_visible_without_scroll_and_toolbar_single_row() {
+    let _prefs_lock = PREFS_LOCK
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ctx = egui::Context::default();
+    crate::fonts::configure_fonts(&ctx, false);
+    let mut app = App::with_context(&ctx, None);
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1366.0, 768.0))),
+        time: Some(1.0),
+        ..Default::default()
+    };
+    let _ = ctx.run(raw.clone(), |c| app.frame_ui(c));
+    app.dismiss_splash();
+    let _ = ctx.run(raw.clone(), |c| app.frame_ui(c));
+    app.dismiss_welcome();
+
+    app.closed_tabs.clear();
+    app.dock_tab = DockTab::ProjectMedia;
+    app.pending_dock_focus = Some(DockTab::ProjectMedia);
+    app.dock_visible = true;
+    app.detached_tabs.clear();
+    app.project_media.view_mode = crate::project_media::MediaViewMode::Thumbnails;
+
+    let _ = ctx.run(raw.clone(), |c| app.frame_ui(c));
+    let out = ctx.run(raw.clone(), |c| app.frame_ui(c));
+
+    let mut texts = Vec::new();
+    for clipped in &out.shapes {
+        collect_galley_shapes(&clipped.shape, clipped.clip_rect, &mut texts);
+    }
+    let find_visible = |needle: &str| {
+        texts
+            .iter()
+            .find(|(txt, _, _, _)| txt == needle)
+            .unwrap_or_else(|| panic!("texto '{needle}' não encontrado na Mídia do Projeto"))
+    };
+
+    for expected in [
+        "Todas as Mídias (0)",
+        "Selecione uma mídia para ver os detalhes",
+        "0 mídia(s)",
+    ] {
+        let (_, _, rect, clip) = find_visible(expected);
+        assert!(
+            rect.left() >= clip.left() - 1.5
+                && rect.right() <= clip.right() + 1.5
+                && rect.top() >= clip.top() - 1.5
+                && rect.bottom() <= clip.bottom() + 1.5,
+            "'{expected}' ficou cortado fora da área visível sem rolagem: rect={rect:?}, clip={clip:?}"
+        );
+    }
+
+    let (_, _, p_rect, _) = find_visible("P");
+    let (_, _, g_rect, _) = find_visible("G");
+    let (_, _, filter_rect, _) = find_visible("Filtrar mídias...");
+    assert!(
+        (p_rect.top() - g_rect.top()).abs() <= 4.0
+            && (p_rect.top() - filter_rect.top()).abs() <= 4.0,
+        "barra da Mídia do Projeto quebrou em duas linhas em 1366x768: P={p_rect:?}, G={g_rect:?}, filtro={filter_rect:?}"
+    );
+
+    // Também com uma mídia selecionada (rodapé com duas linhas: resumo + origem).
+    let sample_id = app.session.register_imported_media(
+        MediaItem {
+            id: new_id(),
+            name: "clipe_teste.mp4".into(),
+            source: MediaSource::File {
+                path: "/projetos/teste/clipe_teste.mp4".into(),
+            },
+            duration: Some(Ticks::from_secs_i64(5)),
+            has_video: true,
+            has_audio: true,
+            width: 1920,
+            height: 1080,
+            fps: Some(FrameRate::FPS_30),
+            info: "1920x1080".into(),
+            proxy_path: None,
+        },
+        None,
+    );
+    app.sync_after_session();
+    app.session.active_media_id = Some(sample_id);
+
+    let _ = ctx.run(raw.clone(), |c| app.frame_ui(c));
+    let out_sel = ctx.run(raw, |c| app.frame_ui(c));
+    let mut texts_sel = Vec::new();
+    for clipped in &out_sel.shapes {
+        collect_galley_shapes(&clipped.shape, clipped.clip_rect, &mut texts_sel);
+    }
+    for needle in ["1 mídia(s)", "/projetos/teste/clipe_teste.mp4"] {
+        let (_, _, rect, clip) = texts_sel
+            .iter()
+            .find(|(txt, _, _, _)| txt == needle)
+            .unwrap_or_else(|| panic!("texto '{needle}' não encontrado com mídia selecionada"));
+        assert!(
+            rect.left() >= clip.left() - 1.5
+                && rect.right() <= clip.right() + 1.5
+                && rect.top() >= clip.top() - 1.5
+                && rect.bottom() <= clip.bottom() + 1.5,
+            "'{needle}' ficou cortado fora da área visível com mídia selecionada: rect={rect:?}, clip={clip:?}"
+        );
+    }
 }
 
 /// Garante Visor de Tempo dedicado, Barra de Status de Renderização, janela responsiva
