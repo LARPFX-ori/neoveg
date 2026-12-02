@@ -74,6 +74,224 @@ struct ScriptFxSnap {
     preset: String,
     parameters: Vec<ScriptFxParamSnap>,
     keyframes: Vec<ScriptFxKeySnap>,
+    /// Parâmetros tipados (`Effect.OFXEffect.Parameters`); vazio para VST3.
+    ofx_params: Vec<ScriptOfxParamSnap>,
+}
+
+/// Parâmetro tipado de efeito (`OFXParameter`): `kind` é o tipo OFX sem o
+/// prefixo (`Double`, `Integer`, `Boolean`, `Choice`, `Double2D`, `Double3D`,
+/// `Integer2D`, `Integer3D`, `RGB`, `RGBA`).
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct ScriptOfxParamSnap {
+    name: String,
+    label: String,
+    kind: String,
+    values: Vec<f64>,
+    display_min: f64,
+    display_max: f64,
+    choices: Vec<String>,
+    keys: Vec<ScriptOfxKey>,
+}
+
+/// Quadro-chave de um parâmetro tipado: tempo local em ticks e valores.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct ScriptOfxKey {
+    time: i64,
+    values: Vec<f64>,
+}
+
+/// Valores de um parâmetro tipado devolvidos pelo script.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ScriptOfxParamOut {
+    name: String,
+    kind: String,
+    values: Vec<f64>,
+    keys: Vec<ScriptOfxKey>,
+}
+
+/// Componentes por tipo de parâmetro tipado; 0 = tipo não suportado.
+fn ofx_kind_dims(kind: &str) -> usize {
+    match kind {
+        "Double" | "Integer" | "Boolean" | "Choice" => 1,
+        "Double2D" | "Integer2D" => 2,
+        "Double3D" | "Integer3D" | "RGB" => 3,
+        "RGBA" => 4,
+        _ => 0,
+    }
+}
+
+/// Máximo de quadros-chave por parâmetro tipado vindo do script (§0.4).
+const MAX_SCRIPT_PARAM_KEYS: usize = 4096;
+
+/// Parâmetros tipados de um efeito. Nativo: um `Double` (ou `Boolean`) por
+/// parâmetro, com os quadros-chave dele. OFX de terceiros: o tipo, a faixa e as
+/// opções vêm do descritor do plug-in (host isolado); sem ele, só os parâmetros
+/// já guardados, com o tipo deduzido dos valores.
+fn ofx_param_snaps(f: &FxInstance, lang: neoveg_common::Language) -> Vec<ScriptOfxParamSnap> {
+    match f.kind {
+        FxKind::Vst3 => Vec::new(),
+        FxKind::Ofx => {
+            let Some(r) = f.ofx.as_ref() else {
+                return Vec::new();
+            };
+            let infos = neoveg_engine::plugin_host::default_host_exe()
+                .and_then(|exe| neoveg_engine::plugin_host::ofx_params(&exe, r).ok())
+                .unwrap_or_default();
+            let keys_of = |v: &neoveg_engine::model::OfxParamValue| -> Vec<ScriptOfxKey> {
+                v.keys
+                    .iter()
+                    .map(|(t, vals)| ScriptOfxKey {
+                        time: t.0,
+                        values: vals.clone(),
+                    })
+                    .collect()
+            };
+            if infos.is_empty() {
+                return r
+                    .params
+                    .iter()
+                    .filter_map(|v| {
+                        let kind = match (v.values.len(), v.integer || v.hold) {
+                            (1, false) => "Double",
+                            (1, true) => "Integer",
+                            (2, false) => "Double2D",
+                            (2, true) => "Integer2D",
+                            (3, false) => "Double3D",
+                            (3, true) => "Integer3D",
+                            (4, _) => "RGBA",
+                            _ => return None,
+                        };
+                        Some(ScriptOfxParamSnap {
+                            name: v.name.clone(),
+                            label: v.name.clone(),
+                            kind: kind.into(),
+                            values: v.values.clone(),
+                            display_min: 0.0,
+                            display_max: 1.0,
+                            choices: Vec::new(),
+                            keys: keys_of(v),
+                        })
+                    })
+                    .collect();
+            }
+            infos
+                .iter()
+                .filter(|i| ofx_kind_dims(&i.kind) > 0)
+                .map(|i| {
+                    let stored = r.params.iter().find(|v| v.name == i.name);
+                    ScriptOfxParamSnap {
+                        name: i.name.clone(),
+                        label: if i.label.is_empty() {
+                            i.name.clone()
+                        } else {
+                            i.label.clone()
+                        },
+                        kind: i.kind.clone(),
+                        values: stored.map_or_else(|| i.default.clone(), |v| v.values.clone()),
+                        display_min: i.min.unwrap_or(0.0),
+                        display_max: i.max.unwrap_or(1.0),
+                        choices: i.choices.clone(),
+                        keys: stored.map(keys_of).unwrap_or_default(),
+                    }
+                })
+                .collect()
+        }
+        _ => f
+            .params
+            .iter()
+            .zip(f.kind.params().iter())
+            .map(|(p, spec)| ScriptOfxParamSnap {
+                name: spec.name.to_string(),
+                label: spec.name_in(lang).to_string(),
+                kind: if spec.toggle { "Boolean" } else { "Double" }.into(),
+                values: vec![f64::from(p.value)],
+                display_min: f64::from(spec.min),
+                display_max: f64::from(spec.max),
+                choices: Vec::new(),
+                keys: p
+                    .keys
+                    .iter()
+                    .map(|(t, v)| ScriptOfxKey {
+                        time: t.0,
+                        values: vec![f64::from(*v)],
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// Aplica os parâmetros tipados devolvidos pelo script (§0.4: números finitos,
+/// tempos não negativos, quantidades limitadas; nada é cortado em silêncio).
+fn apply_ofx_params(fx: &mut FxInstance, list: &[ScriptOfxParamOut]) -> Result<(), NeovegError> {
+    let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+    for po in list {
+        let dims = ofx_kind_dims(&po.kind);
+        if dims == 0 || po.values.len() != dims || !finite(&po.values) {
+            return Err(bad(format!("valor inválido no parâmetro '{}'", po.name)));
+        }
+        if po.keys.len() > MAX_SCRIPT_PARAM_KEYS {
+            return Err(bad(format!(
+                "mais de {MAX_SCRIPT_PARAM_KEYS} quadros-chave no parâmetro '{}'",
+                po.name
+            )));
+        }
+        let mut keys: Vec<(Ticks, Vec<f64>)> = Vec::with_capacity(po.keys.len());
+        for k in &po.keys {
+            if k.time < 0 || k.values.len() != dims || !finite(&k.values) {
+                return Err(bad(format!(
+                    "quadro-chave inválido no parâmetro '{}'",
+                    po.name
+                )));
+            }
+            keys.push((Ticks::from_raw(k.time), k.values.clone()));
+        }
+        keys.sort_by_key(|k| k.0);
+        keys.dedup_by_key(|k| k.0);
+        match fx.kind {
+            FxKind::Vst3 => return Err(bad("efeito VST3 não tem parâmetros OFX")),
+            FxKind::Ofx => {
+                let Some(r) = fx.ofx.as_mut() else {
+                    return Err(bad("efeito OFX sem plug-in"));
+                };
+                let hold = matches!(po.kind.as_str(), "Boolean" | "Choice");
+                let integer = po.kind.starts_with("Integer") || hold;
+                let v = match r.params.iter_mut().position(|v| v.name == po.name) {
+                    Some(i) => &mut r.params[i],
+                    None => {
+                        r.params.push(neoveg_engine::model::OfxParamValue {
+                            name: truncate_str(&po.name, 256),
+                            ..Default::default()
+                        });
+                        let last = r.params.len() - 1;
+                        &mut r.params[last]
+                    }
+                };
+                v.values = po.values.clone();
+                v.keys = keys;
+                v.hold = hold;
+                v.integer = integer;
+            }
+            _ => {
+                let specs = fx.kind.params();
+                let Some(i) = specs.iter().position(|sp| sp.name == po.name) else {
+                    return Err(bad(format!("o efeito não tem o parâmetro '{}'", po.name)));
+                };
+                let (Some(p), Some(sp)) = (fx.params.get_mut(i), specs.get(i)) else {
+                    return Err(bad(format!("o efeito não tem o parâmetro '{}'", po.name)));
+                };
+                let clamp = |x: f64| (x as f32).clamp(sp.min, sp.max);
+                p.value = clamp(po.values[0]);
+                p.keys = keys.iter().map(|(t, v)| (*t, clamp(v[0]))).collect();
+                p.curves.clear();
+                p.eases.clear();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ponto de envelope (`EnvelopePoint`): tempo em ticks, valor e curva
@@ -259,6 +477,7 @@ struct ScriptFxOut {
     preset: Option<String>,
     parameters: Option<Vec<ScriptFxParamOut>>,
     keyframes: Option<Vec<ScriptFxKeyOut>>,
+    ofx_params: Option<Vec<ScriptOfxParamOut>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1233,6 +1452,21 @@ namespace ScriptPortal.Vegas
             foreach (var fx in Effects)
             {
                 var nf = new Effect(fx.PlugIn) { _id = fx._id, Bypass = fx.Bypass, Preset = fx.Preset };
+                var typed = JsonSerializer.Deserialize<List<OfxParamSnap>>(JsonSerializer.Serialize(fx.CurrentOfx()));
+                foreach (var tp in typed)
+                {
+                    foreach (var k in tp.keys ?? new List<OfxKeySnap>())
+                    {
+                        k.time -= shift;
+                    }
+                }
+                nf._ofxSnap = typed;
+                if (fx.OfxChanged)
+                {
+                    // mudanças do script na origem vão junto na cópia
+                    _ = nf.OFXEffect;
+                    nf.MarkOfxChanged();
+                }
                 foreach (var prm in fx.Parameters)
                 {
                     nf.Parameters.Add(new EffectParameter
@@ -1642,7 +1876,30 @@ namespace ScriptPortal.Vegas
         public PlugInNode PlugIn { get; }
         public string Description => PlugIn.Name;
         public bool Bypass { get; set; }
-        public bool IsOFX => PlugIn.IsOFX;
+        // no VEGAS todo efeito de vídeo é OFX: aqui também os nativos de vídeo
+        public bool IsOFX => PlugIn.IsOFX || (PlugIn.IsVideo && !(PlugIn.UniqueID ?? "").StartsWith("vst3:"));
+
+        internal List<OfxParamSnap> _ofxSnap;
+        private OFXEffect _ofx;
+
+        // Effect.OFXEffect (Scripting API Summary): parâmetros tipados.
+        public OFXEffect OFXEffect
+        {
+            get
+            {
+                if (!IsOFX)
+                {
+                    throw new InvalidOperationException("OFXEffect: o efeito não é OFX");
+                }
+                return _ofx ??= new OFXEffect(this, _ofxSnap);
+            }
+        }
+
+        internal bool OfxChanged => _ofx != null && _ofx._dirty;
+        internal void MarkOfxChanged() { if (_ofx != null) { _ofx._dirty = true; } }
+
+        // parâmetros tipados atuais (os do snapshot se o script não os tocou)
+        internal List<OfxParamSnap> CurrentOfx() => _ofx != null ? _ofx.ToSnap() : (_ofxSnap ?? new List<OfxParamSnap>());
         public int Index => _owner == null ? -1 : _owner.IndexOf(this);
         public bool IsValid() => _owner != null;
 
@@ -1661,6 +1918,354 @@ namespace ScriptPortal.Vegas
 
         public EffectKeyframes Keyframes { get; } = new EffectKeyframes();
         public EffectParameters Parameters { get; } = new EffectParameters();
+    }
+
+    // OFXEffect e parâmetros tipados (Scripting API Summary: OFXEffect,
+    // OFXParameter e derivados). Valores e quadros-chave por parâmetro; tempos
+    // locais ao evento.
+    public sealed class OFXEffect
+    {
+        internal bool _dirty;
+        internal OFXEffect(Effect owner, List<OfxParamSnap> snaps)
+        {
+            Label = owner.PlugIn.Name;
+            foreach (var sp in snaps ?? new List<OfxParamSnap>())
+            {
+                var prm = OFXParameter.Create(sp);
+                if (prm != null)
+                {
+                    prm._owner = this;
+                    Parameters.Add(prm);
+                }
+            }
+        }
+        public string Label { get; }
+        public OFXParameters Parameters { get; } = new OFXParameters();
+        public OFXParameter FindParameterByName(string name) => Parameters.FindByName(name);
+
+        internal List<OfxParamSnap> ToSnap()
+        {
+            var list = new List<OfxParamSnap>();
+            foreach (var prm in Parameters)
+            {
+                list.Add(prm.ToSnap());
+            }
+            return list;
+        }
+    }
+
+    public sealed class OFXParameters : List<OFXParameter>
+    {
+        internal OFXParameters() { }
+        public OFXParameter FindByName(string name) =>
+            Find(p => string.Equals(p.Name, name, StringComparison.Ordinal))
+            ?? Find(p => string.Equals(p.Label, name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public abstract class OFXParameter
+    {
+        internal OFXEffect _owner;
+        internal string _kind = "";
+        internal double[] _values = new double[0];
+        internal double _min;
+        internal double _max = 1.0;
+        internal readonly SortedDictionary<long, double[]> _keys = new SortedDictionary<long, double[]>();
+
+        public string Name { get; internal set; } = "";
+        public string Label { get; internal set; } = "";
+        public bool IsAnimated => _keys.Count > 0;
+
+        internal static OFXParameter Create(OfxParamSnap sp)
+        {
+            OFXParameter prm = sp.kind switch
+            {
+                "Double" => new OFXDoubleParameter(),
+                "Integer" => new OFXIntegerParameter(),
+                "Boolean" => new OFXBooleanParameter(),
+                "Choice" => new OFXChoiceParameter(sp.choices),
+                "Double2D" => new OFXDouble2DParameter(),
+                "Double3D" => new OFXDouble3DParameter(),
+                "Integer2D" => new OFXInteger2DParameter(),
+                "Integer3D" => new OFXInteger3DParameter(),
+                "RGB" => new OFXRGBParameter(),
+                "RGBA" => new OFXRGBAParameter(),
+                _ => null
+            };
+            if (prm == null)
+            {
+                return null;
+            }
+            int dims = prm.Dims;
+            prm._kind = sp.kind;
+            prm.Name = sp.name ?? "";
+            prm.Label = string.IsNullOrEmpty(sp.label) ? prm.Name : sp.label;
+            prm._values = Fit(sp.values, dims);
+            prm._min = sp.display_min;
+            prm._max = sp.display_max;
+            foreach (var k in sp.keys ?? new List<OfxKeySnap>())
+            {
+                prm._keys[k.time] = Fit(k.values, dims);
+            }
+            return prm;
+        }
+
+        internal abstract int Dims { get; }
+
+        private static double[] Fit(double[] v, int dims)
+        {
+            var r = new double[dims];
+            for (int i = 0; i < dims && v != null && i < v.Length; i++)
+            {
+                r[i] = v[i];
+            }
+            return r;
+        }
+
+        internal OfxParamSnap ToSnap()
+        {
+            var keys = new List<OfxKeySnap>();
+            foreach (var kv in _keys)
+            {
+                keys.Add(new OfxKeySnap { time = kv.Key, values = kv.Value });
+            }
+            return new OfxParamSnap
+            {
+                name = Name,
+                label = Label,
+                kind = _kind,
+                values = _values,
+                display_min = _min,
+                display_max = _max,
+                keys = keys,
+            };
+        }
+
+        internal void SetStatic(double[] v)
+        {
+            if (Array.Exists(v, x => double.IsNaN(x) || double.IsInfinity(x)))
+            {
+                throw new ArgumentException("OFXParameter: valor não finito");
+            }
+            _values = v;
+            if (_owner != null)
+            {
+                _owner._dirty = true;
+            }
+        }
+
+        internal void SetAt(Timecode time, double[] v)
+        {
+            long t = time?._ticks ?? 0;
+            if (t < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(time), "OFXParameter: tempo negativo");
+            }
+            if (Array.Exists(v, x => double.IsNaN(x) || double.IsInfinity(x)))
+            {
+                throw new ArgumentException("OFXParameter: valor não finito");
+            }
+            _keys[t] = v;
+            if (_owner != null)
+            {
+                _owner._dirty = true;
+            }
+        }
+
+        // valor no tempo: sem quadros-chave o valor fixo; entre dois, interpolação
+        // linear; antes do primeiro e depois do último, o valor da ponta
+        internal double[] At(Timecode time)
+        {
+            if (_keys.Count == 0)
+            {
+                return _values;
+            }
+            long t = time?._ticks ?? 0;
+            long prevT = 0;
+            double[] prev = null;
+            foreach (var kv in _keys)
+            {
+                if (kv.Key == t)
+                {
+                    return kv.Value;
+                }
+                if (kv.Key > t)
+                {
+                    if (prev == null)
+                    {
+                        return kv.Value;
+                    }
+                    double f = (double)(t - prevT) / (kv.Key - prevT);
+                    var r = new double[prev.Length];
+                    for (int i = 0; i < r.Length; i++)
+                    {
+                        r[i] = prev[i] + (kv.Value[i] - prev[i]) * f;
+                    }
+                    return r;
+                }
+                prevT = kv.Key;
+                prev = kv.Value;
+            }
+            return prev;
+        }
+
+        public void RemoveKeyframes()
+        {
+            _keys.Clear();
+            if (_owner != null)
+            {
+                _owner._dirty = true;
+            }
+        }
+    }
+
+    public struct OFXDouble2D { public double X; public double Y; }
+    public struct OFXDouble3D { public double X; public double Y; public double Z; }
+    public struct OFXInteger2D { public int X; public int Y; }
+    public struct OFXInteger3D { public int X; public int Y; public int Z; }
+
+    public sealed class OFXColor
+    {
+        public OFXColor(double r, double g, double b) : this(r, g, b, 1.0) { }
+        public OFXColor(double r, double g, double b, double a) { R = r; G = g; B = b; A = a; }
+        public double R { get; set; }
+        public double G { get; set; }
+        public double B { get; set; }
+        public double A { get; set; }
+    }
+
+    public sealed class OFXChoice
+    {
+        internal OFXChoice(int index, string name) { Index = index; Name = name ?? ""; }
+        public int Index { get; }
+        public string Name { get; }
+        public override string ToString() => Name;
+    }
+
+    public sealed class OFXDoubleParameter : OFXParameter
+    {
+        internal override int Dims => 1;
+        public double Value { get => _values[0]; set => SetStatic(new[] { value }); }
+        public double Default => _values[0];
+        public double DisplayMin => _min;
+        public double DisplayMax => _max;
+        public double Min => _min;
+        public double Max => _max;
+        public void SetValueAtTime(Timecode time, double value) => SetAt(time, new[] { value });
+        public double GetValueAtTime(Timecode time) => At(time)[0];
+    }
+
+    public sealed class OFXIntegerParameter : OFXParameter
+    {
+        internal override int Dims => 1;
+        public int Value { get => (int)Math.Round(_values[0]); set => SetStatic(new double[] { value }); }
+        public int DisplayMin => (int)Math.Round(_min);
+        public int DisplayMax => (int)Math.Round(_max);
+        public int Min => DisplayMin;
+        public int Max => DisplayMax;
+        public void SetValueAtTime(Timecode time, int value) => SetAt(time, new double[] { value });
+        public int GetValueAtTime(Timecode time) => (int)Math.Round(At(time)[0]);
+    }
+
+    public sealed class OFXBooleanParameter : OFXParameter
+    {
+        internal override int Dims => 1;
+        public bool Value { get => _values[0] >= 0.5; set => SetStatic(new[] { value ? 1.0 : 0.0 }); }
+        public void SetValueAtTime(Timecode time, bool value) => SetAt(time, new[] { value ? 1.0 : 0.0 });
+        public bool GetValueAtTime(Timecode time) => At(time)[0] >= 0.5;
+    }
+
+    public sealed class OFXChoiceParameter : OFXParameter
+    {
+        internal OFXChoiceParameter(List<string> names)
+        {
+            var list = new List<OFXChoice>();
+            int i = 0;
+            foreach (var n in names ?? new List<string>())
+            {
+                list.Add(new OFXChoice(i++, n));
+            }
+            Choices = list.ToArray();
+        }
+        internal override int Dims => 1;
+        public OFXChoice[] Choices { get; }
+        public OFXChoice Value
+        {
+            get => ChoiceAt(_values[0]);
+            set => SetStatic(new double[] { Check(value) });
+        }
+        public void SetValueAtTime(Timecode time, OFXChoice value) => SetAt(time, new double[] { Check(value) });
+        public OFXChoice GetValueAtTime(Timecode time) => ChoiceAt(At(time)[0]);
+        private OFXChoice ChoiceAt(double v)
+        {
+            int i = (int)Math.Round(v);
+            return i >= 0 && i < Choices.Length ? Choices[i] : null;
+        }
+        private int Check(OFXChoice c)
+        {
+            if (c == null || c.Index < 0 || c.Index >= Choices.Length)
+            {
+                throw new ArgumentException("OFXChoiceParameter: opção fora da lista");
+            }
+            return c.Index;
+        }
+    }
+
+    public sealed class OFXDouble2DParameter : OFXParameter
+    {
+        internal override int Dims => 2;
+        public OFXDouble2D Value { get => new OFXDouble2D { X = _values[0], Y = _values[1] }; set => SetStatic(new[] { value.X, value.Y }); }
+        public OFXDouble2D DisplayMin => new OFXDouble2D { X = _min, Y = _min };
+        public OFXDouble2D DisplayMax => new OFXDouble2D { X = _max, Y = _max };
+        public void SetValueAtTime(Timecode time, OFXDouble2D v) => SetAt(time, new[] { v.X, v.Y });
+        public OFXDouble2D GetValueAtTime(Timecode time) { var a = At(time); return new OFXDouble2D { X = a[0], Y = a[1] }; }
+    }
+
+    public sealed class OFXDouble3DParameter : OFXParameter
+    {
+        internal override int Dims => 3;
+        public OFXDouble3D Value { get => new OFXDouble3D { X = _values[0], Y = _values[1], Z = _values[2] }; set => SetStatic(new[] { value.X, value.Y, value.Z }); }
+        public OFXDouble3D DisplayMin => new OFXDouble3D { X = _min, Y = _min, Z = _min };
+        public OFXDouble3D DisplayMax => new OFXDouble3D { X = _max, Y = _max, Z = _max };
+        public void SetValueAtTime(Timecode time, OFXDouble3D v) => SetAt(time, new[] { v.X, v.Y, v.Z });
+        public OFXDouble3D GetValueAtTime(Timecode time) { var a = At(time); return new OFXDouble3D { X = a[0], Y = a[1], Z = a[2] }; }
+    }
+
+    public sealed class OFXInteger2DParameter : OFXParameter
+    {
+        internal override int Dims => 2;
+        private int I(double v) => (int)Math.Round(v);
+        public OFXInteger2D Value { get => new OFXInteger2D { X = I(_values[0]), Y = I(_values[1]) }; set => SetStatic(new double[] { value.X, value.Y }); }
+        public OFXInteger2D DisplayMin => new OFXInteger2D { X = I(_min), Y = I(_min) };
+        public OFXInteger2D DisplayMax => new OFXInteger2D { X = I(_max), Y = I(_max) };
+        public void SetValueAtTime(Timecode time, OFXInteger2D v) => SetAt(time, new double[] { v.X, v.Y });
+        public OFXInteger2D GetValueAtTime(Timecode time) { var a = At(time); return new OFXInteger2D { X = I(a[0]), Y = I(a[1]) }; }
+    }
+
+    public sealed class OFXInteger3DParameter : OFXParameter
+    {
+        internal override int Dims => 3;
+        private int I(double v) => (int)Math.Round(v);
+        public OFXInteger3D Value { get => new OFXInteger3D { X = I(_values[0]), Y = I(_values[1]), Z = I(_values[2]) }; set => SetStatic(new double[] { value.X, value.Y, value.Z }); }
+        public OFXInteger3D DisplayMin => new OFXInteger3D { X = I(_min), Y = I(_min), Z = I(_min) };
+        public OFXInteger3D DisplayMax => new OFXInteger3D { X = I(_max), Y = I(_max), Z = I(_max) };
+        public void SetValueAtTime(Timecode time, OFXInteger3D v) => SetAt(time, new double[] { v.X, v.Y, v.Z });
+        public OFXInteger3D GetValueAtTime(Timecode time) { var a = At(time); return new OFXInteger3D { X = I(a[0]), Y = I(a[1]), Z = I(a[2]) }; }
+    }
+
+    public sealed class OFXRGBParameter : OFXParameter
+    {
+        internal override int Dims => 3;
+        public OFXColor Value { get => new OFXColor(_values[0], _values[1], _values[2]); set => SetStatic(new[] { value.R, value.G, value.B }); }
+        public void SetValueAtTime(Timecode time, OFXColor c) => SetAt(time, new[] { c.R, c.G, c.B });
+        public OFXColor GetValueAtTime(Timecode time) { var a = At(time); return new OFXColor(a[0], a[1], a[2]); }
+    }
+
+    public sealed class OFXRGBAParameter : OFXParameter
+    {
+        internal override int Dims => 4;
+        public OFXColor Value { get => new OFXColor(_values[0], _values[1], _values[2], _values[3]); set => SetStatic(new[] { value.R, value.G, value.B, value.A }); }
+        public void SetValueAtTime(Timecode time, OFXColor c) => SetAt(time, new[] { c.R, c.G, c.B, c.A });
+        public OFXColor GetValueAtTime(Timecode time) { var a = At(time); return new OFXColor(a[0], a[1], a[2], a[3]); }
     }
 
     public sealed class Effects : Collection<Effect>
@@ -2233,6 +2838,7 @@ namespace ScriptPortal.Vegas
                     _id = f.id,
                     Bypass = f.bypass,
                     Preset = f.preset ?? "",
+                    _ofxSnap = f.ofx_params,
                 };
                 foreach (var p in f.parameters ?? new List<FxParamSnap>())
                 {
@@ -2561,6 +3167,7 @@ namespace ScriptPortal.Vegas
                     unique_id = e.PlugIn.UniqueID ?? "",
                     bypass = e.Bypass,
                     preset = string.IsNullOrEmpty(e.Preset) ? null : e.Preset,
+                    ofx_params = e.OfxChanged ? e.CurrentOfx() : null,
                 };
                 if (e.Keyframes.Count > 0)
                 {
@@ -2630,7 +3237,7 @@ namespace ScriptPortal.Vegas
             {
                 var n = now[i];
                 var o = old[i];
-                if (n.id == 0 || n.id != o.id || n.bypass != o.bypass)
+                if (n.id == 0 || n.id != o.id || n.bypass != o.bypass || n.ofx_params != null)
                 {
                     return false;
                 }
@@ -3034,6 +3641,25 @@ namespace ScriptPortal.Vegas
         public string preset { get; set; }
         public List<FxParamSnap> parameters { get; set; }
         public List<FxKeySnap> keyframes { get; set; }
+        public List<OfxParamSnap> ofx_params { get; set; }
+    }
+
+    internal sealed class OfxKeySnap
+    {
+        public long time { get; set; }
+        public double[] values { get; set; }
+    }
+
+    internal sealed class OfxParamSnap
+    {
+        public string name { get; set; }
+        public string label { get; set; }
+        public string kind { get; set; }
+        public double[] values { get; set; }
+        public double display_min { get; set; }
+        public double display_max { get; set; }
+        public List<string> choices { get; set; }
+        public List<OfxKeySnap> keys { get; set; }
     }
 
     internal sealed class PluginSnap
@@ -3134,6 +3760,7 @@ namespace ScriptPortal.Vegas
         public string preset { get; set; }
         public List<FxParamOut> parameters { get; set; }
         public List<FxKeyOut> keyframes { get; set; }
+        public List<OfxParamSnap> ofx_params { get; set; }
     }
 
     internal sealed class EventOut
@@ -3996,6 +4623,7 @@ fn fx_snaps(list: &[FxInstance], lang: neoveg_common::Language) -> Vec<ScriptFxS
                 .collect();
 
             ScriptFxSnap {
+                ofx_params: ofx_param_snaps(f, lang),
                 id: f.id,
                 unique_id,
                 name,
@@ -4182,6 +4810,10 @@ fn script_effects(
                     p.set_curve(t, curve, Ticks::from_millis_i64(5));
                 }
             }
+        }
+
+        if let Some(list) = &f.ofx_params {
+            apply_ofx_params(&mut fx, list)?;
         }
 
         out.push(fx);
@@ -5337,6 +5969,7 @@ mod efeitos_envelopes_tests {
             preset: None,
             parameters: None,
             keyframes: None,
+            ofx_params: None,
         }
     }
 
@@ -5475,6 +6108,7 @@ mod efeitos_envelopes_tests {
 
         // Modificar parâmetro pelo nome e adicionar keyframes com curvas
         let mod_out = ScriptFxOut {
+            ofx_params: None,
             id: blur.id,
             unique_id: "".into(),
             bypass: false,

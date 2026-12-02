@@ -1623,6 +1623,76 @@ public class EntryPoint
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Projeto com um efeito nativo de vídeo no evento, cujo primeiro parâmetro é
+    /// numérico (não liga/desliga).
+    fn projeto_com_efeito() -> Option<(Project, neoveg_engine::model::FxKind)> {
+        use neoveg_engine::model::{FxInstance, FxKind};
+        let kind = FxKind::VIDEO.into_iter().find(|k| {
+            !matches!(k, FxKind::Ofx | FxKind::Vst3)
+                && k.params()
+                    .first()
+                    .is_some_and(|s| !s.toggle && s.max > s.min)
+        })?;
+        let mut p = projeto_com_takes();
+        p.tracks[0].events[0].fx.push(FxInstance::new(kind));
+        Some((p, kind))
+    }
+
+    /// Effect.OFXEffect com parâmetros tipados: SetValueAtTime cria quadros-chave
+    /// no parâmetro do efeito nativo, como o Automator faz.
+    #[test]
+    fn script_anima_parametro_tipado_de_efeito() {
+        use neoveg_engine::time::Ticks;
+        let Some((p, kind)) = projeto_com_efeito() else {
+            return;
+        };
+        let spec = kind.params()[0];
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var fx = vegas.Project.Tracks[0].Events[0].Effects[0];
+        if (!fx.IsOFX) throw new System.Exception("efeito de vídeo é OFX");
+        var prm = fx.OFXEffect.Parameters[0] as OFXDoubleParameter;
+        if (prm == null) throw new System.Exception("primeiro parâmetro devia ser Double");
+        if (fx.OFXEffect.FindParameterByName(prm.Name) != prm) throw new System.Exception("busca");
+        prm.SetValueAtTime(Timecode.FromFrames(0), prm.DisplayMin);
+        prm.SetValueAtTime(Timecode.FromSeconds(1), prm.DisplayMax);
+        if (!prm.IsAnimated) throw new System.Exception("animado");
+        double mid = prm.GetValueAtTime(Timecode.FromMilliseconds(500));
+        if (mid <= prm.DisplayMin || mid >= prm.DisplayMax) throw new System.Exception("interpolação");"#;
+        let Some((ctx, r)) = roda_script("ofx_typed", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let ev = ctx.session.project.event(id).expect("evento");
+        let keys = &ev.fx[0].params[0].keys;
+        assert_eq!(
+            keys,
+            &vec![(Ticks::ZERO, spec.min), (Ticks::from_secs_i64(1), spec.max)]
+        );
+        assert_eq!(ctx.session.undo.len(), 1);
+    }
+
+    /// Valor não finito num parâmetro tipado recusa o script inteiro.
+    #[test]
+    fn script_recusa_valor_nao_finito_em_parametro_tipado() {
+        let Some((p, _)) = projeto_com_efeito() else {
+            return;
+        };
+        let before = p.tracks[0].events[0].fx[0].params[0].clone();
+        let corpo = r#"
+        var prm = (OFXDoubleParameter)vegas.Project.Tracks[0].Events[0].Effects[0].OFXEffect.Parameters[0];
+        prm.SetValueAtTime(Timecode.FromFrames(0), double.NaN);"#;
+        let Some((ctx, r)) = roda_script("ofx_nan", corpo, p) else {
+            return;
+        };
+        assert!(r.is_err());
+        assert_eq!(
+            ctx.session.project.tracks[0].events[0].fx[0].params[0],
+            before
+        );
+        assert!(ctx.session.undo.is_empty());
+    }
+
     /// AddVideoEvent/AddAudioEvent + AddTake criam eventos com mídia do
     /// projeto, com tempo exato e um passo de Desfazer.
     #[test]
