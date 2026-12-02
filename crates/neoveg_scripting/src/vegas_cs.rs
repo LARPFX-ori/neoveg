@@ -395,6 +395,8 @@ struct ScriptInputPayload {
     /// Tamanho do quadro do projeto (`Project.Video`).
     width: u32,
     height: u32,
+    /// Taxa de amostragem do projeto (`Project.Audio`).
+    sample_rate: u32,
     /// Função que renderiza durante o script (`dotnet_host::render_fn_addr`).
     render_fn: u64,
     /// Formatos de render do Neoveg (`Vegas.Renderers`), na ordem de `RenderFormat::ALL`.
@@ -2673,6 +2675,19 @@ namespace ScriptPortal.Vegas
         internal ProjectVideoProperties() { }
     }
 
+    // AudioProperties e ProjectAudioProperties (Scripting API Summary): só
+    // leitura no Neoveg, como o vídeo.
+    public class AudioProperties
+    {
+        internal AudioProperties() { }
+        public int SampleRate { get; internal set; }
+    }
+
+    public sealed class ProjectAudioProperties : AudioProperties
+    {
+        internal ProjectAudioProperties() { }
+    }
+
     // UndoBlock (Scripting API Summary): agrupa as mudanças num passo de
     // desfazer. No Neoveg o script inteiro já é um passo só; o bloco guarda o
     // nome e não muda nada ao ser descartado.
@@ -2716,6 +2731,8 @@ namespace ScriptPortal.Vegas
         public Tracks Tracks { get; } = new Tracks();
         // Project.Video (Scripting API Summary): propriedades de vídeo do projeto.
         public ProjectVideoProperties Video { get; } = new ProjectVideoProperties();
+        // Project.Audio (Scripting API Summary): propriedades de áudio do projeto.
+        public ProjectAudioProperties Audio { get; } = new ProjectAudioProperties();
         // Project.FilePath (Scripting API Summary): vazio se ainda não foi salvo.
         public string FilePath { get; internal set; } = "";
         public Markers Markers { get; } = new Markers();
@@ -3017,6 +3034,7 @@ namespace ScriptPortal.Vegas
                 r.Templates.Add(new RenderTemplate { _format = rf.index, Name = rf.name ?? "", Renderer = r });
             }
             Project.Video.Height = snap.height;
+            Project.Audio.SampleRate = snap.sample_rate;
             foreach (var ms in snap.media ?? new List<MediaSnap>())
             {
                 Project.MediaPool.AddInternal(new Media(ms));
@@ -3847,6 +3865,7 @@ namespace ScriptPortal.Vegas
         public string extension_command { get; set; }
         public int width { get; set; }
         public int height { get; set; }
+        public int sample_rate { get; set; }
         public ulong render_fn { get; set; }
         public List<RenderFormatSnap> render_formats { get; set; }
     }
@@ -5033,6 +5052,7 @@ fn build_snapshot_ext(
         extension_command,
         width: session.project.settings.width,
         height: session.project.settings.height,
+        sample_rate: session.project.settings.sample_rate,
         project_path: session
             .path
             .as_ref()
