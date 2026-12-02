@@ -41,6 +41,9 @@ struct ScriptEventSnap {
     active_take: usize,
     effects: Vec<ScriptFxSnap>,
     envelopes: Vec<ScriptEnvSnap>,
+    /// Velocidade de reprodução (`TrackEvent.PlaybackRate`), como razão exata.
+    rate_num: u64,
+    rate_den: u64,
 }
 
 /// Parâmetro de efeito como o script o vê (`EffectParameter`).
@@ -200,6 +203,12 @@ struct ScriptEventOut {
     fade_out: Option<i64>,
     effects: Option<Vec<ScriptFxOut>>,
     envelopes: Option<Vec<ScriptEnvOut>>,
+    /// Evento novo que é cópia de um evento do projeto (`TrackEvent.Split`/`Copy`):
+    /// o id de origem e quanto o conteúdo andou (a parte da direita de um Split).
+    copy_of: Option<u64>,
+    shift: i64,
+    rate_num: Option<u64>,
+    rate_den: Option<u64>,
 }
 
 /// Parâmetro de efeito devolvido pelo script.
@@ -979,6 +988,183 @@ namespace ScriptPortal.Vegas
         internal bool _isNew;
         internal Take _active;
         public Takes Takes { get; }
+
+        // cópia de um evento do projeto (Split/Copy): id de origem, deslocamento do
+        // conteúdo e o snapshot original da origem
+        internal ulong _copyOf;
+        internal long _shift;
+        internal EventSnap _snap;
+        internal ulong _rateNum = 1;
+        internal ulong _rateDen = 1;
+
+        // TrackEvent.PlaybackRate (Scripting API Summary): velocidade de reprodução,
+        // de 0 (exclusive) a 4. Guardada como razão exata (1/10000).
+        public double PlaybackRate
+        {
+            get => _rateDen == 0 ? 1.0 : (double)_rateNum / _rateDen;
+            set
+            {
+                if (double.IsNaN(value) || value <= 0.0 || value > 4.0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), "PlaybackRate: entre 0 (exclusive) e 4");
+                }
+                ulong num = (ulong)Math.Round(value * 10000.0);
+                ulong den = 10000;
+                ulong g = Gcd(num, den);
+                _rateNum = num / g;
+                _rateDen = den / g;
+            }
+        }
+
+        // TrackEvent.AdjustPlaybackRate (Scripting API Summary): com adjustLength a
+        // duração muda para tocar o mesmo trecho da mídia.
+        public void AdjustPlaybackRate(double rate, bool adjustLength)
+        {
+            ulong oldNum = _rateNum, oldDen = _rateDen;
+            PlaybackRate = rate;
+            if (adjustLength)
+            {
+                // len * old / new, em inteiros
+                var len = new BigInteger(Length._ticks) * oldNum * _rateDen;
+                var div = new BigInteger(oldDen) * _rateNum;
+                Length = Timecode.FromTicks((long)(div.IsZero ? new BigInteger(Length._ticks) : len / div));
+            }
+        }
+
+        private static ulong Gcd(ulong a, ulong b)
+        {
+            while (b != 0)
+            {
+                (a, b) = (b, a % b);
+            }
+            return a == 0 ? 1 : a;
+        }
+
+        // TrackEvent.Split (Scripting API Summary): divide o evento em `offset` (a
+        // partir do início dele) e devolve a parte da direita, que fica logo depois
+        // na trilha. Como no programa: o fade de saída fica na direita e o de
+        // entrada na esquerda, e o take da direita começa mais adiante na mídia.
+        public TrackEvent Split(Timecode offset)
+        {
+            long d = offset?._ticks ?? 0;
+            long len = Length._ticks;
+            if (d <= 0 || d >= len)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset), "Split: o ponto precisa ficar dentro do evento");
+            }
+            if (_track == null)
+            {
+                throw new InvalidOperationException("Split: o evento não está numa trilha");
+            }
+            if (Locked)
+            {
+                throw new InvalidOperationException("Split: o evento está travado");
+            }
+            var right = CloneEvent(d);
+            right.Start = Timecode.FromTicks(Start._ticks + d);
+            right.Length = Timecode.FromTicks(len - d);
+            right.FadeOut.Length = FadeOut.Length;
+            right.FadeIn.Length = new Timecode();
+            long media = (long)(new BigInteger(d) * _rateNum / _rateDen);
+            foreach (var t in right.Takes)
+            {
+                t.Offset = Timecode.FromTicks(t.Offset._ticks + media);
+            }
+            Length = Timecode.FromTicks(d);
+            FadeOut.Length = new Timecode();
+            if (FadeIn.Length._ticks > d)
+            {
+                FadeIn.Length = Timecode.FromTicks(d);
+            }
+            if (right.FadeOut.Length._ticks > len - d)
+            {
+                right.FadeOut.Length = Timecode.FromTicks(len - d);
+            }
+            right._track = _track;
+            _track.Events.Insert(_track.Events.IndexOf(this) + 1, right);
+            return right;
+        }
+
+        // TrackEvent.Copy (Scripting API Summary): cópia do evento em outra trilha
+        // do mesmo tipo (ou na mesma), começando em `start`.
+        public TrackEvent Copy(Track destination, Timecode start)
+        {
+            if (destination is null)
+            {
+                throw new ArgumentNullException(nameof(destination));
+            }
+            if (destination.IsVideo() != IsVideo())
+            {
+                throw new ArgumentException("Copy: a trilha precisa ser do mesmo tipo do evento");
+            }
+            var c = CloneEvent(0);
+            c.Start = start ?? new Timecode();
+            c.Length = Length;
+            c.FadeIn.Length = FadeIn.Length;
+            c.FadeOut.Length = FadeOut.Length;
+            c._track = destination;
+            destination.Events.Add(c);
+            return c;
+        }
+
+        // Cópia com o conteúdo deslocado `shift` ticks (0 = cópia inteira).
+        private TrackEvent CloneEvent(long shift)
+        {
+            TrackEvent c = IsVideo() ? new VideoEvent() : new AudioEvent();
+            c._isNew = true;
+            if (_copyOf != 0)
+            {
+                c._copyOf = _copyOf;
+                c._shift = _shift + shift;
+                c._snap = _snap;
+            }
+            else if (!_isNew && _id != 0)
+            {
+                c._copyOf = _id;
+                c._shift = shift;
+                c._snap = _snap;
+            }
+            c.Name = Name;
+            c.Mute = Mute;
+            c.Locked = Locked;
+            c._rateNum = _rateNum;
+            c._rateDen = _rateDen;
+            foreach (var t in Takes)
+            {
+                var nt = new Take(t.MediaStream, t.Name) { Offset = t.Offset };
+                c.Takes.Add(nt);
+                if (ReferenceEquals(t, ActiveTake))
+                {
+                    c._active = nt;
+                }
+            }
+            foreach (var fx in Effects)
+            {
+                var nf = new Effect(fx.PlugIn) { _id = fx._id, Bypass = fx.Bypass, Preset = fx.Preset };
+                foreach (var prm in fx.Parameters)
+                {
+                    nf.Parameters.Add(new EffectParameter
+                    {
+                        Name = prm.Name, Value = prm.Value, Min = prm.Min, Max = prm.Max, DefaultValue = prm.DefaultValue,
+                    });
+                }
+                foreach (var k in fx.Keyframes)
+                {
+                    nf.Keyframes.Add(new EffectKeyframe(Timecode.FromTicks(k.Time._ticks - shift), k.Preset, k.Curve));
+                }
+                c.Effects.Add(nf);
+            }
+            foreach (var env in Envelopes)
+            {
+                var ne = new Envelope(env.Type, false);
+                foreach (var pt in env.Points)
+                {
+                    ne.Points.Add(new EnvelopePoint(Timecode.FromTicks(pt.X._ticks - shift), pt.Y, pt.Curve));
+                }
+                c.Envelopes.Add(ne);
+            }
+            return c;
+        }
 
         // TrackEvent.MediaType (Scripting API Summary): vídeo ou áudio.
         public MediaType MediaType => IsVideo() ? MediaType.Video : MediaType.Audio;
@@ -1977,6 +2163,9 @@ namespace ScriptPortal.Vegas
                     {
                         TrackEvent ev = t.is_video ? new VideoEvent() : new AudioEvent();
                         ev._id = e.id;
+                        ev._snap = e;
+                        ev._rateNum = e.rate_num == 0 ? 1 : e.rate_num;
+                        ev._rateDen = e.rate_den == 0 ? 1 : e.rate_den;
                         ev._track = tr;
                         ev.Name = e.name ?? "";
                         ev.Start = Timecode.FromTicks(e.start);
@@ -2147,6 +2336,33 @@ namespace ScriptPortal.Vegas
             return list;
         }
 
+        // snapshot da origem com os tempos andados `shift` (para comparar a cópia)
+        private static List<FxSnap> ShiftFx(List<FxSnap> list, long shift)
+        {
+            var copy = JsonSerializer.Deserialize<List<FxSnap>>(JsonSerializer.Serialize(list ?? new List<FxSnap>()));
+            foreach (var f in copy)
+            {
+                foreach (var k in f.keyframes ?? new List<FxKeySnap>())
+                {
+                    k.time -= shift;
+                }
+            }
+            return copy;
+        }
+
+        private static List<EnvSnap> ShiftEnv(List<EnvSnap> list, long shift)
+        {
+            var copy = JsonSerializer.Deserialize<List<EnvSnap>>(JsonSerializer.Serialize(list ?? new List<EnvSnap>()));
+            foreach (var e in copy)
+            {
+                foreach (var p in e.points ?? new List<EnvPointSnap>())
+                {
+                    p.x -= shift;
+                }
+            }
+            return copy;
+        }
+
         private static bool SameFx(List<FxOut> now, List<FxSnap> old)
         {
             old ??= new List<FxSnap>();
@@ -2303,6 +2519,34 @@ namespace ScriptPortal.Vegas
                     long fi = Ticks(ev.FadeIn.Length), fo = Ticks(ev.FadeOut.Length);
                     var takesNow = TakesOut(ev);
                     int activeNow = ev.Takes.IndexOf(ev.ActiveTake);
+                    if (ev._isNew && ev._copyOf != 0)
+                    {
+                        // cópia (Split/Copy) de um evento do projeto: o Neoveg clona a
+                        // origem; efeitos e envelopes só vão se o script os mudou
+                        var fxCopy = FxOutList(ev.Effects);
+                        var envCopy = EnvOutList(ev.Envelopes);
+                        evOut.Add(new EventOut
+                        {
+                            is_new = true,
+                            copy_of = ev._copyOf,
+                            shift = ev._shift,
+                            selected = ev.Selected,
+                            name = ev.Name ?? "",
+                            start = st,
+                            length = ln,
+                            mute = ev.Mute,
+                            locked = ev.Locked,
+                            fade_in = fi,
+                            fade_out = fo,
+                            takes = takesNow,
+                            active_take = activeNow,
+                            rate_num = ev._rateNum,
+                            rate_den = ev._rateDen,
+                            effects = SameFx(fxCopy, ShiftFx(ev._snap?.effects, ev._shift)) ? null : fxCopy,
+                            envelopes = SameEnv(envCopy, ShiftEnv(ev._snap?.envelopes, ev._shift)) ? null : envCopy
+                        });
+                        continue;
+                    }
                     if (ev._isNew)
                     {
                         // evento criado pelo script: vai inteiro, sem id
@@ -2353,7 +2597,9 @@ namespace ScriptPortal.Vegas
                         takes = takesChanged ? takesNow : null,
                         active_take = takesChanged ? activeNow : (int?)null,
                         effects = SameFx(fxNow, oe.effects) ? null : fxNow,
-                        envelopes = SameEnv(envNow, oe.envelopes) ? null : envNow
+                        envelopes = SameEnv(envNow, oe.envelopes) ? null : envNow,
+                        rate_num = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateNum : (ulong?)null,
+                        rate_den = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateDen : (ulong?)null
                     });
                 }
                 if (cur._origIndex >= 0)
@@ -2553,6 +2799,8 @@ namespace ScriptPortal.Vegas
         public int active_take { get; set; }
         public List<FxSnap> effects { get; set; }
         public List<EnvSnap> envelopes { get; set; }
+        public ulong rate_num { get; set; } = 1;
+        public ulong rate_den { get; set; } = 1;
     }
 
     internal sealed class TrackSnap
@@ -2634,6 +2882,10 @@ namespace ScriptPortal.Vegas
         public int? active_take { get; set; }
         public List<FxOut> effects { get; set; }
         public List<EnvOut> envelopes { get; set; }
+        public ulong? copy_of { get; set; }
+        public long shift { get; set; }
+        public ulong? rate_num { get; set; }
+        public ulong? rate_den { get; set; }
     }
 
     internal sealed class TrackOut
@@ -3159,6 +3411,8 @@ fn build_snapshot(
                 .events
                 .iter()
                 .map(|e| ScriptEventSnap {
+                    rate_num: e.rate.num,
+                    rate_den: e.rate.den,
                     id: e.id,
                     name: e.name.clone(),
                     start: e.start.0,
@@ -3950,7 +4204,59 @@ fn apply_event_changes(
     if ev.fade_in.len > ev.length || ev.fade_out.len > ev.length {
         return Err(bad("fade maior que o evento"));
     }
+    match (o.rate_num, o.rate_den) {
+        (Some(n), Some(d)) => {
+            // TrackEvent.PlaybackRate: maior que zero e até 4x, como no VEGAS
+            if n == 0 || d == 0 || n > d.saturating_mul(4) {
+                return Err(bad("velocidade de reprodução fora de (0, 4]"));
+            }
+            ev.rate = neoveg_common::time::Rate::from_ratio(n, d)
+                .ok_or_else(|| bad("velocidade de reprodução inválida"))?;
+        }
+        (None, None) => {}
+        _ => return Err(bad("velocidade de reprodução incompleta")),
+    }
     Ok(())
+}
+
+/// Conteúdo de uma cópia (`TrackEvent.Split`/`Copy`): id novo, efeitos com ids
+/// novos, fora de grupo e sem transição; com `shift` > 0 (a parte da direita de
+/// um Split) o Pan/Crop, os quadros-chave dos efeitos e os envelopes andam junto,
+/// como na divisão do programa (`split_event_in_track`).
+fn script_copy_content(
+    src: &neoveg_engine::model::Event,
+    shift: i64,
+) -> Result<neoveg_engine::model::Event, NeovegError> {
+    if shift < 0 || shift >= src.length.0 {
+        return Err(bad("deslocamento da cópia fora do evento"));
+    }
+    let d = Ticks::from_raw(shift);
+    let mut ev = src.clone();
+    ev.id = neoveg_engine::model::new_id();
+    ev.group = None;
+    ev.transition = None;
+    for k in &mut ev.pan_crop.keys {
+        k.t -= d;
+    }
+    ev.fx = ev
+        .fx
+        .iter()
+        .map(|f| {
+            let mut f = f.duplicate();
+            for p in &mut f.params {
+                for k in &mut p.keys {
+                    k.0 -= d;
+                }
+            }
+            f
+        })
+        .collect();
+    for env in &mut ev.envelopes {
+        for p in &mut env.points {
+            p.t -= d;
+        }
+    }
+    Ok(ev)
 }
 
 /// Takes informados pelo script, validados (§0.4): a mídia existe e é do
@@ -4102,6 +4408,36 @@ fn rebuild_tracks(
         }
         let mut events = Vec::with_capacity(t.events.len());
         for eo in &t.events {
+            if let (true, Some(src_id)) = (eo.is_new, eo.copy_of) {
+                let Some((kind, src)) = pool.get(&src_id) else {
+                    return Err(bad(format!("evento de origem desconhecido: {src_id}")));
+                };
+                if *kind != tr.kind {
+                    return Err(bad(
+                        "cópia de evento de vídeo em trilha de áudio, ou o contrário",
+                    ));
+                }
+                let mut ev = script_copy_content(src, eo.shift)?;
+                apply_event_changes(&mut ev, eo)?;
+                if let Some(list) = &eo.effects {
+                    ev.fx = script_effects(list, &ev.fx, video, "evento")?;
+                }
+                if let Some(list) = &eo.envelopes {
+                    ev.envelopes = script_envelopes(list, &ev.envelopes, tr.kind)?;
+                }
+                if let Some(list) = &eo.takes {
+                    let list = script_takes(list, tr.kind, media)?;
+                    let a = script_active(eo.active_take, list.len())?;
+                    if !takes::replace_takes(&mut ev, list, a) {
+                        return Err(NeovegError::Internal("lista de takes recusada".into()));
+                    }
+                }
+                if eo.selected {
+                    new_selected.push(ev.id);
+                }
+                events.push(ev);
+                continue;
+            }
             if eo.is_new {
                 let mut ev = new_script_event(eo, tr.kind, media)?;
                 if let Some(list) = &eo.effects {
@@ -4795,6 +5131,8 @@ mod efeitos_envelopes_tests {
             active_take: 0,
             effects: vec![],
             envelopes: ev.envelopes.iter().map(env_snap).collect(),
+            rate_num: 1,
+            rate_den: 1,
         };
         assert_eq!(snap.envelopes.len(), 1);
         assert_eq!(snap.envelopes[0].kind, "Volume");

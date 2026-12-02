@@ -1413,6 +1413,121 @@ public class EntryPoint
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// TrackEvent.Split com PlaybackRate 2: as duas partes, fades nas pontas, o
+    /// take da direita mais adiante na mídia (2x) e o Pan/Crop deslocado.
+    #[test]
+    fn script_divide_evento_com_split() {
+        use neoveg_engine::time::Ticks;
+        let mut p = projeto_com_takes();
+        // quadro-chave de Pan/Crop em 2 s, para conferir o deslocamento
+        let mut k = p.tracks[0].events[0].pan_crop.keys[0].clone();
+        k.t = Ticks::from_secs_i64(2);
+        p.tracks[0].events[0].pan_crop.keys.push(k);
+        let (a, b) = (p.media[0].id, p.media[1].id);
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var ev = vegas.Project.Tracks[0].Events[0];
+        ev.FadeIn.Length = Timecode.FromSeconds(1);
+        ev.FadeOut.Length = Timecode.FromSeconds(1);
+        ev.PlaybackRate = 2.0;
+        var right = ev.Split(Timecode.FromSeconds(1));
+        if (right.Start != Timecode.FromSeconds(1) || right.Length != Timecode.FromSeconds(3)) throw new System.Exception("partes");
+        if (vegas.Project.Tracks[0].Events.Count != 2 || right.Index != 1) throw new System.Exception("posição");
+        if (right.PlaybackRate != 2.0) throw new System.Exception("taxa");"#;
+        let Some((ctx, r)) = roda_script("split", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let pr = &ctx.session.project;
+        assert_eq!(pr.tracks[0].events.len(), 2);
+        let left = pr.event(id).expect("esquerda");
+        assert_eq!(left.length, Ticks::from_secs_i64(1));
+        assert_eq!(left.fade_in.len, Ticks::from_secs_i64(1));
+        assert_eq!(left.fade_out.len, Ticks::ZERO);
+        assert_eq!((left.rate.num, left.rate.den), (2, 1));
+        let right = pr.tracks[0]
+            .events
+            .iter()
+            .find(|e| e.id != id)
+            .expect("direita");
+        assert_eq!(right.start, Ticks::from_secs_i64(1));
+        assert_eq!(right.length, Ticks::from_secs_i64(3));
+        assert_eq!(right.fade_in.len, Ticks::ZERO);
+        assert_eq!(right.fade_out.len, Ticks::from_secs_i64(1));
+        assert_eq!((right.rate.num, right.rate.den), (2, 1));
+        // 1 s de evento a 2x = 2 s de mídia a mais em cada take
+        let list = neoveg_engine::takes::takes(right);
+        assert_eq!(
+            list.iter()
+                .map(|t| (t.media_id, t.offset))
+                .collect::<Vec<_>>(),
+            vec![(a, Ticks::from_secs_i64(2)), (b, Ticks::from_secs_i64(3))]
+        );
+        assert!(
+            right
+                .pan_crop
+                .keys
+                .iter()
+                .any(|k| k.t == Ticks::from_secs_i64(1)),
+            "o quadro-chave de 2 s fica em 1 s na parte da direita"
+        );
+        assert_eq!(ctx.session.undo.len(), 1, "um passo de Desfazer");
+    }
+
+    /// TrackEvent.Copy para outra posição, a cópia de uma cópia (Split depois de
+    /// Copy) e AdjustPlaybackRate mudando a duração.
+    #[test]
+    fn script_copia_evento_e_ajusta_velocidade() {
+        use neoveg_engine::time::Ticks;
+        let p = projeto_com_takes();
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var v = vegas.Project.Tracks[0];
+        var ev = v.Events[0];
+        var c = ev.Copy(v, Timecode.FromSeconds(10));
+        var c2 = c.Split(Timecode.FromSeconds(3));
+        ev.AdjustPlaybackRate(0.5, true);"#;
+        let Some((ctx, r)) = roda_script("copy", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let pr = &ctx.session.project;
+        let evs = &pr.tracks[0].events;
+        assert_eq!(evs.len(), 3);
+        let orig = pr.event(id).expect("original");
+        // 4 s a 1x passam a 8 s a 0,5x
+        assert_eq!(orig.length, Ticks::from_secs_i64(8));
+        assert_eq!((orig.rate.num, orig.rate.den), (1, 2));
+        let at = |s: i64| {
+            evs.iter()
+                .find(|e| e.start == Ticks::from_secs_i64(s))
+                .expect("evento")
+        };
+        assert_eq!(at(10).length, Ticks::from_secs_i64(3));
+        assert_eq!(at(13).length, Ticks::from_secs_i64(1));
+        assert_eq!(
+            at(13).offset,
+            Ticks::from_secs_i64(3),
+            "cópia da cópia com offset somado"
+        );
+        assert!(evs.iter().filter(|e| e.id == id).count() == 1);
+    }
+
+    /// Velocidade fora de (0, 4] é recusada no script, sem mudar o projeto.
+    #[test]
+    fn script_recusa_velocidade_invalida() {
+        let p = projeto_com_takes();
+        let before = p.tracks[0].events[0].rate;
+        let corpo = r#"
+        vegas.Project.Tracks[0].Events[0].PlaybackRate = 5.0;"#;
+        let Some((ctx, r)) = roda_script("rate_bad", corpo, p) else {
+            return;
+        };
+        assert!(r.is_err());
+        assert_eq!(ctx.session.project.tracks[0].events[0].rate, before);
+        assert!(ctx.session.undo.is_empty());
+    }
+
     /// AddVideoEvent/AddAudioEvent + AddTake criam eventos com mídia do
     /// projeto, com tempo exato e um passo de Desfazer.
     #[test]
