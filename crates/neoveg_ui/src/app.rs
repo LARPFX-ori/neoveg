@@ -281,6 +281,25 @@ pub(crate) struct ExtSyncState {
     active: bool,
     last: Option<std::time::Instant>,
     job: Option<ExtSyncJob>,
+    /// Eventos à espera de entrega às extensões (ProjectOpened, AppActivated...).
+    events: Vec<neoveg_scripting::ExtensionEvent>,
+    /// Último estado visto do projeto, para notar edições e trocas de projeto.
+    seen: Option<ExtSig>,
+    /// Primeira edição ainda não entregue (as mudanças vão juntas, depois de
+    /// um instante sem editar).
+    dirty_since: Option<std::time::Instant>,
+    /// Foco da janela principal no quadro anterior.
+    focused: Option<bool>,
+}
+
+/// O que identifica o estado do projeto para as extensões, sem serializá-lo.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ExtSig {
+    path: Option<PathBuf>,
+    serial: u64,
+    edits: u64,
+    sel_track: Option<usize>,
+    sel: u64,
 }
 
 pub(crate) struct ExtSyncJob {
@@ -289,6 +308,7 @@ pub(crate) struct ExtSyncJob {
     rx: std::sync::mpsc::Receiver<(
         Result<neoveg_scripting::ExtensionSync, String>,
         EditorSession,
+        Vec<String>,
     )>,
 }
 
@@ -296,6 +316,10 @@ pub(crate) struct ExtSyncJob {
 #[derive(Default)]
 pub(crate) struct ExtensionsState {
     pub(crate) loading: bool,
+    /// Há extensão carregada (recebe eventos).
+    pub(crate) loaded: bool,
+    /// Carga terminou e o AppInitialized ainda não foi entregue.
+    pub(crate) init_pending: bool,
     pub(crate) commands: Vec<neoveg_scripting::ExtensionCommand>,
     pub(crate) errors: Vec<String>,
 }
@@ -537,7 +561,23 @@ impl App {
         let worker_state = state.clone();
         let spawned = crate::util::spawn("extensions-load", move || {
             let state = worker_state;
-            let files = neoveg_scripting::find_extension_files(&[Self::extensions_dir()]);
+            let mut files = neoveg_scripting::find_extension_files(&[Self::extensions_dir()]);
+            // extensões em código-fonte instaladas pela loja: compiladas (com cache)
+            let mut build_errors = Vec::new();
+            for p in neoveg_engine::store::list_installed()
+                .into_iter()
+                .filter(|p| p.package.tipo == neoveg_engine::store::PackageKind::Extension)
+            {
+                let built = crate::util::catch_isolated(|| {
+                    neoveg_scripting::build_source_extension(&p.package.id, &p.entry_path())
+                });
+                match built {
+                    Ok(Ok(dll)) => files.push(dll),
+                    Ok(Err(e)) => build_errors.push(format!("{}: {e}", p.package.nome)),
+                    Err(_) => build_errors.push(format!("{}: falha interna", p.package.nome)),
+                }
+            }
+            let any = !files.is_empty();
             let res = if files.is_empty() {
                 Ok(neoveg_scripting::ExtensionLoad::default())
             } else {
@@ -556,8 +596,14 @@ impl App {
                 Ok(l) => {
                     st.commands = l.commands;
                     st.errors = l.errors;
+                    st.errors.extend(build_errors);
+                    st.init_pending |= any && !st.loaded;
+                    st.loaded |= any;
                 }
-                Err(e) => st.errors = vec![e.to_string()],
+                Err(e) => {
+                    st.errors = vec![e.to_string()];
+                    st.errors.extend(build_errors);
+                }
             }
             drop(st);
             ctx.request_repaint();
@@ -696,20 +742,93 @@ impl App {
         }
     }
 
-    /// Com janela de extensão aberta, uma vez por segundo traz para o projeto o
-    /// que ela mudou (em segundo plano). Se o usuário mexeu no projeto enquanto
-    /// isso, a mudança da extensão não entra (a do usuário nunca se perde).
+    /// Evento para as extensões (render iniciado ou terminado...). Sem extensão
+    /// carregada não guarda nada.
+    pub(crate) fn extension_event(&mut self, ev: neoveg_scripting::ExtensionEvent) {
+        let loaded = self
+            .extensions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .loaded;
+        if loaded && self.ext_sync.events.len() < neoveg_scripting::MAX_EXTENSION_EVENTS {
+            self.ext_sync.events.push(ev);
+        }
+    }
+
+    /// Nota o que as extensões devem saber: carga terminada, foco da janela,
+    /// projeto trocado (novo, aberto, outra aba) e edições.
+    fn collect_extension_events(&mut self, ctx: &egui::Context) {
+        use neoveg_scripting::ExtensionEvent as E;
+        let init = {
+            let mut st = self
+                .extensions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !st.loaded {
+                return;
+            }
+            std::mem::take(&mut st.init_pending)
+        };
+        if init {
+            self.extension_event(E::AppInitialized);
+        }
+        let focused = ctx.input(|i| i.focused);
+        if self.ext_sync.focused.is_some_and(|f| f != focused) {
+            self.extension_event(if focused {
+                E::AppActivated
+            } else {
+                E::AppDeactivate
+            });
+        }
+        self.ext_sync.focused = Some(focused);
+        let s = &self.session;
+        let sig = ExtSig {
+            path: s.path.clone(),
+            serial: s.project_serial,
+            edits: s.edit_count,
+            sel_track: s.sel_track,
+            sel: s.sel_events.iter().fold(0u64, |a, id| {
+                a.wrapping_add(id.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            }),
+        };
+        let switched = self
+            .ext_sync
+            .seen
+            .as_ref()
+            .is_some_and(|old| old.path != sig.path || old.serial != sig.serial);
+        let edited = self.ext_sync.seen.as_ref().is_some_and(|old| *old != sig);
+        if switched {
+            let path = sig.path.clone();
+            self.extension_event(E::ProjectClosed);
+            self.extension_event(E::ProjectOpening(path));
+            self.extension_event(E::ProjectOpened);
+        } else if edited && self.ext_sync.dirty_since.is_none() {
+            self.ext_sync.dirty_since = Some(std::time::Instant::now());
+        }
+        self.ext_sync.seen = Some(sig);
+    }
+
+    /// Entrega às extensões os eventos do Neoveg e, com janela de extensão
+    /// aberta, traz uma vez por segundo o que ela mudou. Tudo em segundo plano;
+    /// se o usuário mexeu no projeto enquanto isso, a mudança da extensão não
+    /// entra (a do usuário nunca se perde).
     fn poll_extension_sync(&mut self, ctx: &egui::Context) {
         const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+        // edições seguidas vão juntas, depois deste tempo sem editar
+        const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
         let lang = self.lang();
+        self.collect_extension_events(ctx);
         if let Some(job) = &self.ext_sync.job {
-            let Ok((res, work)) = job.rx.try_recv() else {
+            let Ok((res, work, msgs)) = job.rx.try_recv() else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
                 return;
             };
             let unchanged = same_project(&self.session.project, &job.start);
             self.ext_sync.job = None;
             self.ext_sync.last = Some(std::time::Instant::now());
+            if let Some(m) = msgs.last() {
+                self.set_status(m.clone());
+            }
             match res {
                 Ok(neoveg_scripting::ExtensionSync::Idle) => self.ext_sync.active = false,
                 Ok(neoveg_scripting::ExtensionSync::Applied) if unchanged => {
@@ -729,7 +848,8 @@ impl App {
                         "Mudança da extensão descartada: o projeto mudou ao mesmo tempo",
                     ));
                 }
-                Ok(neoveg_scripting::ExtensionSync::NoChange) => {}
+                // há janela de extensão aberta
+                Ok(neoveg_scripting::ExtensionSync::NoChange) => self.ext_sync.active = true,
                 Err(e) => {
                     self.ext_sync.active = false;
                     self.set_status(tr_args(lang, "Erro nas extensões: {err}", &[("err", &e)]));
@@ -737,13 +857,28 @@ impl App {
             }
             return;
         }
-        if !self.ext_sync.active || self.script_job.is_some() {
+        if self.script_job.is_some() {
             return;
         }
-        if self.ext_sync.last.is_some_and(|t| t.elapsed() < EVERY) {
-            ctx.request_repaint_after(EVERY);
-            return;
+        let notify = !self.ext_sync.events.is_empty()
+            || self
+                .ext_sync
+                .dirty_since
+                .is_some_and(|t| t.elapsed() >= SETTLE);
+        if !notify {
+            if self.ext_sync.dirty_since.is_some() {
+                ctx.request_repaint_after(SETTLE);
+            }
+            if !self.ext_sync.active {
+                return;
+            }
+            if self.ext_sync.last.is_some_and(|t| t.elapsed() < EVERY) {
+                ctx.request_repaint_after(EVERY);
+                return;
+            }
         }
+        let events = std::mem::take(&mut self.ext_sync.events);
+        self.ext_sync.dirty_since = None;
         let start = self.session.project.clone();
         let mut work = self.session.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -751,11 +886,15 @@ impl App {
             let mut host = neoveg_engine::commands::HeadlessHost;
             let mut msgs = Vec::new();
             let res = crate::util::catch_isolated(|| {
-                neoveg_scripting::sync_extensions(&mut work, &mut host, &mut msgs)
+                if notify {
+                    neoveg_scripting::notify_extensions(&mut work, &mut host, &events, &mut msgs)
+                } else {
+                    neoveg_scripting::sync_extensions(&mut work, &mut host, &mut msgs)
+                }
             })
             .map_err(|_| "falha interna ao sincronizar extensões".to_string())
             .and_then(|r| r.map_err(|e| e.to_string()));
-            let _ = tx.send((res, work));
+            let _ = tx.send((res, work, msgs));
         });
         if spawned.is_ok() {
             self.ext_sync.job = Some(ExtSyncJob { start, rx });
@@ -5939,6 +6078,15 @@ impl App {
                 let p_s = job.settings.path.display().to_string();
                 let ok_path = job.settings.path.clone();
                 let failed = err.is_some();
+                let canceled = job
+                    .progress
+                    .cancel
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                self.extension_event(neoveg_scripting::ExtensionEvent::RenderFinished {
+                    path: ok_path.clone(),
+                    canceled,
+                    error: err.clone(),
+                });
                 let secs_s = format!("{secs:.1}");
                 match err {
                     Some(e) => {
@@ -7283,5 +7431,69 @@ mod input_take_tests {
         let g = take_groups_by_input(&p, &targets);
         assert_eq!(g.first().map(|x| x.0), Some(Some(aid)));
         assert!(g.iter().any(|x| x.0.is_none()));
+    }
+}
+
+#[cfg(test)]
+mod extension_event_tests {
+    use super::App;
+    use eframe::egui;
+    use neoveg_scripting::ExtensionEvent as E;
+
+    fn app() -> (egui::Context, App) {
+        let _lock = crate::kittest_tests::lock_test_prefs();
+        let ctx = egui::Context::default();
+        let app = {
+            let _r = crate::tests::PREFS_LOCK
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            App::with_context(&ctx, None)
+        };
+        (ctx, app)
+    }
+
+    /// Com extensão carregada: a carga vira AppInitialized, trocar de projeto
+    /// vira ProjectClosed/ProjectOpening/ProjectOpened e uma edição fica marcada
+    /// para os eventos de mudança. Sem extensão, nada é guardado.
+    #[test]
+    fn eventos_do_projeto_para_as_extensoes() {
+        let (ctx, mut app) = app();
+        app.collect_extension_events(&ctx);
+        app.new_project();
+        app.collect_extension_events(&ctx);
+        assert!(app.ext_sync.events.is_empty(), "sem extensão carregada");
+        assert!(app.ext_sync.dirty_since.is_none());
+
+        {
+            let mut st = app
+                .extensions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.loaded = true;
+            st.init_pending = true;
+        }
+        app.collect_extension_events(&ctx);
+        assert_eq!(app.ext_sync.events, vec![E::AppInitialized]);
+        app.ext_sync.events.clear();
+
+        app.new_project();
+        app.collect_extension_events(&ctx);
+        assert_eq!(
+            app.ext_sync.events,
+            vec![E::ProjectClosed, E::ProjectOpening(None), E::ProjectOpened]
+        );
+        assert!(
+            app.ext_sync.dirty_since.is_none(),
+            "projeto novo não é edição"
+        );
+        app.ext_sync.events.clear();
+
+        app.session.edit_count += 1;
+        app.collect_extension_events(&ctx);
+        assert!(app.ext_sync.events.is_empty());
+        assert!(
+            app.ext_sync.dirty_since.is_some(),
+            "a edição vai para as extensões"
+        );
     }
 }

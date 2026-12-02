@@ -27,8 +27,9 @@ pub use script_ui::{
 };
 pub use vegas_cs::ScriptRunOptions;
 pub use vegas_cs::{
-    find_extension_files, load_extensions, run_extension_command, set_host_window, sync_extensions,
-    ExtensionCommand, ExtensionLoad, ExtensionSync,
+    build_source_extension, find_extension_files, load_extensions, notify_extensions,
+    run_extension_command, set_host_window, sync_extensions, ExtensionCommand, ExtensionEvent,
+    ExtensionLoad, ExtensionSync, MAX_EXTENSION_EVENTS,
 };
 
 use neoveg_common::error::NeovegError;
@@ -879,6 +880,315 @@ public class MarkerExtension : ICustomCommandModule {
         .unwrap_err()
         .to_string();
         assert!(err.contains("desconhecido"), "{err}");
+    }
+
+    /// Manifesto de extensão em código-fonte vem da internet (pacote da loja):
+    /// caminhos para fora da pasta, formato desconhecido e arquivos que não são
+    /// `.cs` são recusados antes de compilar qualquer coisa.
+    #[test]
+    fn manifesto_de_extensao_hostil_e_recusado() {
+        let dir = std::env::temp_dir().join(format!("neoveg_extman_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("A.cs"), "class A {}").unwrap();
+        std::fs::write(dir.join("sub").join("B.cs"), "class B {}").unwrap();
+        let m = dir.join("extensao.json");
+        let check = |json: &str| {
+            std::fs::write(&m, json).unwrap();
+            vegas_cs::source_extension_files(&m)
+        };
+        let ok = check(r#"{"formato":1,"fontes":["A.cs","sub/B.cs"]}"#).unwrap();
+        assert_eq!(ok, vec![dir.join("A.cs"), dir.join("sub").join("B.cs")]);
+        for bad in [
+            r#"{"formato":1,"fontes":["../fora.cs"]}"#,
+            r#"{"formato":1,"fontes":["sub\B.cs"]}"#,
+            r#"{"formato":1,"fontes":["C:/x.cs"]}"#,
+            r#"{"formato":1,"fontes":["A.txt"]}"#,
+            r#"{"formato":1,"fontes":[]}"#,
+            r#"{"formato":2,"fontes":["A.cs"]}"#,
+            r#"{"formato":1,"fontes":["Falta.cs"]}"#,
+            r#"não é json"#,
+        ] {
+            assert!(check(bad).is_err(), "aceitou {bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Extensão em código-fonte (pacote `extensao` da loja): compila contra a
+    /// ponte, carrega, recebe eventos e roda comandos; a segunda vez usa o cache.
+    #[test]
+    fn extensao_em_codigo_fonte_compila_e_carrega() {
+        let Ok(env) = find_dotnet_env() else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_extsrc_t_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Fonte.cs"),
+            format!(
+                r#"using ScriptPortal.Vegas;
+public class FonteExt : ICustomCommandModule {{
+  private Vegas vegas;
+  private int opened;
+  public void InitializeModule(Vegas v) {{ vegas = v; v.ProjectOpened += (s, e) => opened++; }}
+  public System.Collections.ICollection GetCustomCommands() {{
+    var cmd = new CustomCommand(CommandCategory.Tools, "Fonte");
+    cmd.Invoked += (s, e) => vegas.Project.AddMarker(2, "Fonte" + opened);
+    return new CustomCommand[] {{ cmd }};
+  }}
+  // muda a cada execução do teste: força compilar de novo
+  private const long Run = {};
+}}
+"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        let m = dir.join("extensao.json");
+        std::fs::write(&m, r#"{"formato":1,"fontes":["Fonte.cs"]}"#).unwrap();
+        let dll = build_source_extension("fonte-teste", &m).unwrap();
+        assert!(dll.is_file());
+        assert_eq!(
+            build_source_extension("fonte-teste", &m).unwrap(),
+            dll,
+            "mesmo conteúdo: cache"
+        );
+        let mut ctx = ScriptContext::new(Project::new_default());
+        let loaded = load_extensions(&[dll], &ctx.session).unwrap();
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let id = loaded
+            .commands
+            .iter()
+            .find(|c| c.name == "Fonte")
+            .map(|c| c.id.clone())
+            .unwrap();
+        let mut msgs = Vec::new();
+        notify_extensions(
+            &mut ctx.session,
+            &mut ctx.host,
+            &[ExtensionEvent::ProjectOpened],
+            &mut msgs,
+        )
+        .unwrap();
+        run_extension_command(
+            &id,
+            &mut ctx.session,
+            &mut ctx.host,
+            &mut ctx.messages,
+            &ScriptRunOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            ctx.session
+                .project
+                .markers
+                .iter()
+                .any(|m| m.label == "Fonte1"),
+            "{:?}",
+            ctx.session.project.markers
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Eventos do VEGAS (`Vegas.ProjectOpened`, `MarkersChanged`...) numa extensão
+    /// compilada para o .NET Framework 4: chegam na ordem certa, com os
+    /// argumentos; o que o inscrito muda entra no projeto (um passo de desfazer);
+    /// um inscrito que falha vira mensagem, sem derrubar os outros.
+    #[cfg(windows)]
+    #[test]
+    fn extensao_recebe_os_eventos_do_vegas() {
+        use neoveg_engine::model::{Marker, Track, TrackKind};
+        let (Ok(env), Some(csc)) = (find_dotnet_env(), net_framework_csc()) else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_extev_t_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("stub.cs");
+        std::fs::write(
+            &stub,
+            r#"namespace ScriptPortal.Vegas {
+  using System;
+  public enum CommandCategory { File, Edit, View, Insert, Tools, Options, Help }
+  public enum RenderStatus { Complete, Canceled, Failed, Unknown }
+  public sealed class Marker {}
+  public sealed class Project { public Marker AddMarker(double seconds, string label) { return null; } }
+  public class ProjectOpeningEventArgs : EventArgs { public String ProjectFile; }
+  public delegate void ProjectOpeningEventHandler(Object sender, ProjectOpeningEventArgs args);
+  public class RenderStatusEventArgs : EventArgs { public RenderStatus Status; public Int32 PercentComplete; public String FilePath; }
+  public delegate void RenderStatusEventHandler(Object sender, RenderStatusEventArgs args);
+  public sealed class Vegas {
+    public Project Project { get { return null; } }
+    public void ShowMessage(string message) {}
+    public event ProjectOpeningEventHandler ProjectOpening;
+    public event EventHandler ProjectOpened;
+    public event EventHandler ProjectClosed;
+    public event EventHandler AppActivated;
+    public event EventHandler TrackCountChanged;
+    public event EventHandler MarkersChanged;
+    public event RenderStatusEventHandler RenderFinished;
+  }
+  public interface ICustomCommandModule {
+    void InitializeModule(Vegas vegas);
+    System.Collections.ICollection GetCustomCommands();
+  }
+  public class CustomCommand {
+    public CustomCommand(CommandCategory category, string name) {}
+    public event System.EventHandler Invoked;
+  }
+}
+"#,
+        )
+        .unwrap();
+        let api = dir.join("ScriptPortal.Vegas.dll");
+        csc_library(&csc, &api, &stub, &[]);
+        let src = dir.join("ev.cs");
+        std::fs::write(
+            &src,
+            r#"using ScriptPortal.Vegas;
+public class EventLog : ICustomCommandModule {
+  private Vegas vegas;
+  private readonly System.Collections.Generic.List<string> log = new System.Collections.Generic.List<string>();
+  private bool reacted;
+  public void InitializeModule(Vegas v) {
+    vegas = v;
+    v.ProjectOpening += (s, e) => log.Add("ProjectOpening:" + System.IO.Path.GetFileName(e.ProjectFile));
+    v.ProjectClosed += (s, e) => log.Add("ProjectClosed");
+    v.ProjectOpened += (s, e) => log.Add("ProjectOpened");
+    v.TrackCountChanged += (s, e) => log.Add("TrackCountChanged");
+    v.MarkersChanged += (s, e) => {
+      log.Add("MarkersChanged");
+      // reage uma vez mudando o projeto
+      if (!reacted) { reacted = true; vegas.Project.AddMarker(30, "Reagiu"); }
+    };
+    v.AppActivated += (s, e) => { throw new System.InvalidOperationException("falhou de propósito"); };
+    v.AppActivated += (s, e) => log.Add("AppActivated");
+    v.RenderFinished += (s, e) => log.Add("RenderFinished:" + e.Status + ":" + e.PercentComplete + ":" + System.IO.Path.GetFileName(e.FilePath));
+  }
+  public System.Collections.ICollection GetCustomCommands() {
+    var cmd = new CustomCommand(CommandCategory.Tools, "ShowLog");
+    cmd.Invoked += (s, e) => vegas.ShowMessage(string.Join("|", log.ToArray()));
+    return new CustomCommand[] { cmd };
+  }
+}
+"#,
+        )
+        .unwrap();
+        let ext_dir = dir.join("extensions");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let dll = ext_dir.join("EventLog.dll");
+        csc_library(&csc, &dll, &src, &[&api]);
+
+        let mut ctx = ScriptContext::new(Project::new_default());
+        let loaded = load_extensions(&[dll], &ctx.session).unwrap();
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let id = loaded
+            .commands
+            .iter()
+            .find(|c| c.extension == "EventLog")
+            .map(|c| c.id.clone())
+            .unwrap();
+        let mut msgs = Vec::new();
+
+        // abrir um projeto: fechado, abrindo (com o arquivo) e aberto; sem eventos de mudança
+        let r = notify_extensions(
+            &mut ctx.session,
+            &mut ctx.host,
+            &[
+                ExtensionEvent::ProjectOpening(Some(PathBuf::from("C:/x/abrindo.neoveg"))),
+                ExtensionEvent::ProjectClosed,
+                ExtensionEvent::ProjectOpened,
+            ],
+            &mut msgs,
+        )
+        .unwrap();
+        assert_eq!(r, ExtensionSync::Idle, "sem janela e sem mudança");
+
+        // o usuário mexe: uma trilha e um marcador novos
+        ctx.session
+            .project
+            .tracks
+            .push(Track::new(TrackKind::Audio, "Nova"));
+        ctx.session.project.markers.push(Marker {
+            id: neoveg_engine::model::new_id(),
+            t: neoveg_engine::time::Ticks::from_secs_i64(1),
+            label: "DoUsuario".into(),
+            ..Default::default()
+        });
+        let undo_before = ctx.session.undo.len();
+        let r = notify_extensions(&mut ctx.session, &mut ctx.host, &[], &mut msgs).unwrap();
+        assert_eq!(r, ExtensionSync::Applied, "a reação da extensão entra");
+        let labels: Vec<_> = ctx
+            .session
+            .project
+            .markers
+            .iter()
+            .map(|m| m.label.clone())
+            .collect();
+        assert!(
+            labels.contains(&"DoUsuario".to_string()) && labels.contains(&"Reagiu".to_string()),
+            "{labels:?}"
+        );
+        assert_eq!(ctx.session.undo.len(), undo_before + 1);
+
+        // um inscrito falha: vira mensagem e o seguinte ainda recebe
+        let r = notify_extensions(
+            &mut ctx.session,
+            &mut ctx.host,
+            &[ExtensionEvent::AppActivated],
+            &mut msgs,
+        )
+        .unwrap();
+        assert_eq!(r, ExtensionSync::Idle);
+        assert!(
+            msgs.iter()
+                .any(|m| m.contains("AppActivated") && m.contains("falhou de propósito")),
+            "{msgs:?}"
+        );
+
+        let r = notify_extensions(
+            &mut ctx.session,
+            &mut ctx.host,
+            &[ExtensionEvent::RenderFinished {
+                path: PathBuf::from("C:/x/saida.mp4"),
+                canceled: false,
+                error: None,
+            }],
+            &mut msgs,
+        )
+        .unwrap();
+        assert_eq!(r, ExtensionSync::Idle);
+
+        ctx.messages.clear();
+        run_extension_command(
+            &id,
+            &mut ctx.session,
+            &mut ctx.host,
+            &mut ctx.messages,
+            &ScriptRunOptions::default(),
+        )
+        .unwrap();
+        // a reação da extensão não dispara MarkersChanged de novo (já é a base)
+        assert_eq!(
+            ctx.messages,
+            vec![[
+                "ProjectOpening:abrindo.neoveg",
+                "ProjectClosed",
+                "ProjectOpened",
+                "TrackCountChanged",
+                "MarkersChanged",
+                "AppActivated",
+                "RenderFinished:Complete:100:saida.mp4",
+            ]
+            .join("|")]
+        );
     }
 
     /// Janela de extensão (`DockableControl` + `LoadDockView`): o que ela muda entra

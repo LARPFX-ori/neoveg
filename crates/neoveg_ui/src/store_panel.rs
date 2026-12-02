@@ -186,15 +186,38 @@ impl App {
         }
         if let Some(r) = done {
             self.store.busy = None;
+            let was_extension = |id: &str, list: &[store::InstalledPackage]| {
+                list.iter()
+                    .any(|p| p.package.id == id && p.package.tipo == PackageKind::Extension)
+            };
+            let removed_ext =
+                matches!(&r, Ok(StoreOp::Removed(id)) if was_extension(id, &self.store.installed));
             self.store.installed = store::list_installed();
             match r {
                 Ok(StoreOp::Installed(p)) => {
                     let name = p.package.nome.clone();
                     let ver = p.package.versao.clone();
+                    if p.package.tipo == PackageKind::Extension {
+                        // a extensão nova entra sem reiniciar
+                        self.start_extensions_load(ctx);
+                        self.set_status(tr_args(
+                            lang,
+                            "Instalado: {name} {ver}. Os comandos ficam em Ferramentas > Extensões.",
+                            &[("name", &name), ("ver", &ver)],
+                        ));
+                    } else {
+                        self.set_status(tr_args(
+                            lang,
+                            "Instalado: {name} {ver}",
+                            &[("name", &name), ("ver", &ver)],
+                        ));
+                    }
+                }
+                Ok(StoreOp::Removed(id)) if removed_ext => {
                     self.set_status(tr_args(
                         lang,
-                        "Instalado: {name} {ver}",
-                        &[("name", &name), ("ver", &ver)],
+                        "Removido: {name}. A extensão sai ao reiniciar o Neoveg.",
+                        &[("name", &id)],
                     ));
                 }
                 Ok(StoreOp::Removed(id)) => {
@@ -391,7 +414,11 @@ impl App {
                                         )
                                         .on_disabled_hover_text(tr(
                                             lang,
-                                            "Este tipo de pacote ainda não pode ser executado pela Loja.",
+                                            if i.package.tipo == PackageKind::Extension {
+                                                "Os comandos da extensão ficam em Ferramentas > Extensões."
+                                            } else {
+                                                "Este tipo de pacote ainda não pode ser executado pela Loja."
+                                            },
                                         ));
                                     if run.clicked() {
                                         action = Some(StoreAction::Run(i.entry_path()));

@@ -528,6 +528,9 @@ pub struct EditorSession {
     /// trocas de aba nem mídia recarregada: decide se um projeto aninhado
     /// editado em aba precisa ser reconstruído no projeto principal.
     pub edit_count: u64,
+    /// Conta as trocas de projeto ([`Self::reset_project`]: novo, aberto,
+    /// importado): as extensões recebem ProjectClosed/ProjectOpened.
+    pub project_serial: u64,
     /// Esta sessão alimenta o arquivo de recuperação em caso de travamento.
     /// Falso nas sessões de projetos aninhados abertos em aba: a recuperação
     /// guarda sempre o projeto principal.
@@ -601,6 +604,7 @@ impl EditorSession {
             removed_media_ids: Vec::new(),
             prerendered_ranges: Vec::new(),
             edit_count: 0,
+            project_serial: 0,
             tracks_recovery,
             time_sel_history: Vec::new(),
             time_sel_seen: None,
@@ -740,6 +744,7 @@ impl EditorSession {
         };
         self.generation += 1;
         self.sent_generation = 0;
+        self.project_serial = self.project_serial.wrapping_add(1);
         self.refresh_snapshot();
     }
 

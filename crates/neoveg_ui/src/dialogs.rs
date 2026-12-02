@@ -5400,6 +5400,7 @@ impl App {
                     settings.clone(),
                 );
                 self.render_job = Some(RenderJob { progress, settings });
+                self.extension_event(neoveg_scripting::ExtensionEvent::RenderStarted);
                 open = false;
             }
         }
