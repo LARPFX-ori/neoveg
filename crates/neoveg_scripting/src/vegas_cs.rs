@@ -7344,6 +7344,26 @@ pub fn build_source_extension(id: &str, manifest: &Path) -> Result<PathBuf, Neov
     Ok(dll)
 }
 
+/// Extensões em código-fonte numa pasta de extensões: cada subpasta com um
+/// `extensao.json` (id = nome da subpasta), em ordem.
+pub fn find_source_extensions(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter_map(|p| {
+            let m = p.join("extensao.json");
+            let id = p.file_name()?.to_str()?.to_string();
+            m.is_file().then_some((id, m))
+        })
+        .take(MAX_EXTENSION_FILES)
+        .collect();
+    out.sort();
+    out
+}
+
 /// Carrega as extensões (`ICustomCommandModule`) das `.dll` indicadas no host
 /// .NET, que fica com elas vivas; as já carregadas não recarregam. Devolve os
 /// comandos de todas.
