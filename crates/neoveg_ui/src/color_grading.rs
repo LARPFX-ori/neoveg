@@ -633,11 +633,7 @@ impl App {
                     } else {
                         spec.default
                     };
-                    if p.keys.is_empty() {
-                        p.value = clamped;
-                    } else {
-                        p.set_key(local_t, clamped, tol);
-                    }
+                    p.edit_at(local_t, clamped, tol);
                 }
             }
             if let Some(chain) = self.fx_chain_mut(target) {

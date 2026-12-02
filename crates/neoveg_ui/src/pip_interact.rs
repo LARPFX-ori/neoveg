@@ -263,11 +263,7 @@ impl App {
                 if let Some(fx) = self.fx_chain_mut(target).and_then(|c| c.get_mut(slot)) {
                     for (i, v) in updates {
                         if let Some(p) = fx.params.get_mut(i) {
-                            if p.keys.is_empty() {
-                                p.value = v;
-                            } else {
-                                p.set_key(local_t, v, tol);
-                            }
+                            p.edit_at(local_t, v, tol);
                         }
                     }
                 }

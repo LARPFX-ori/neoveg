@@ -4181,11 +4181,7 @@ impl App {
                                             ui.add(sl)
                                         };
                                         if r.changed() {
-                                            if p.keys.is_empty() {
-                                                p.value = v;
-                                            } else {
-                                                p.set_key(local_t, v, tol);
-                                            }
+                                            p.edit_at(local_t, v, tol);
                                             changed = true;
                                         }
                                         ui.horizontal(|ui| {
@@ -8969,7 +8965,7 @@ fn apply_fx_strip(
     // The row's bypass button keeps the keyframes and switches their automation off
     if let Some(pi) = out.toggle_bypass.and_then(|ri| idx.get(ri).copied()) {
         if let Some(p) = fx.params.get_mut(pi) {
-            p.bypassed = !p.bypassed;
+            p.set_bypassed(!p.bypassed);
             changed = true;
         }
     }
@@ -9160,7 +9156,7 @@ mod animated_rows_tests {
             bypassed: false,
         };
         assert!((p.eval(Ticks::from_raw(100)) - 0.9).abs() < 1e-6);
-        p.bypassed = true;
+        p.set_bypassed(true);
         assert!((p.eval(Ticks::from_raw(100)) - 0.25).abs() < 1e-6);
         assert_eq!(p.keys.len(), 2, "the keyframes are kept");
     }

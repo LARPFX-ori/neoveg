@@ -603,11 +603,7 @@ impl App {
         };
         for &(i, v) in updates {
             if let Some(p) = fx.params.get_mut(i) {
-                if p.keys.is_empty() {
-                    p.value = v;
-                } else {
-                    p.set_key(local_t, v, tol);
-                }
+                p.edit_at(local_t, v, tol);
             }
         }
         self.dialog_change();
