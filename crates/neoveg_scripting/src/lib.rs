@@ -527,6 +527,173 @@ public class EntryPoint
     }
 
     #[test]
+    fn script_cs_do_vegas_13_com_sony_vegas_executa() {
+        let Ok(env) = find_dotnet_env() else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let p = temp_cs_path("sony_vegas");
+        std::fs::write(
+            &p,
+            r#"using System;
+using Sony.Vegas;
+
+public class EntryPoint
+{
+    public void FromVegas(Vegas vegas)
+    {
+        Sony.Vegas.Marker m = vegas.Project.AddMarker(1.5, "Sony.Vegas");
+        vegas.ShowMessage(m == null ? "sem marcador" : "SONY-OK");
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut ctx = ScriptContext::new(Project::new_default());
+        run_cs_script(&p, &mut ctx).unwrap();
+        assert!(ctx
+            .session
+            .project
+            .markers
+            .iter()
+            .any(|m| m.label == "Sony.Vegas"));
+        assert_eq!(ctx.messages, vec!["SONY-OK".to_string()]);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// `csc` do .NET Framework 4 que vem no Windows.
+    #[cfg(windows)]
+    fn net_framework_csc() -> Option<PathBuf> {
+        let windir = std::env::var_os("WINDIR")?;
+        let csc = PathBuf::from(windir).join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+        csc.is_file().then_some(csc)
+    }
+
+    #[cfg(windows)]
+    fn csc_library(csc: &Path, out: &Path, src: &Path, refs: &[&Path]) {
+        let mut cmd = std::process::Command::new(csc);
+        cmd.arg("/nologo")
+            .arg("/target:library")
+            .arg(format!("/out:{}", out.display()));
+        for r in refs {
+            cmd.arg(format!("/r:{}", r.display()));
+        }
+        let o = cmd.arg(src).output().unwrap();
+        assert!(
+            o.status.success(),
+            "csc: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+    }
+
+    /// `.dll` compilada para o .NET Framework 4 contra um `ScriptPortal.Vegas.dll`
+    /// mínimo, como uma `.dll` feita para o VEGAS: roda no .NET moderno do Neoveg,
+    /// com a referência levada para a API de sala limpa.
+    #[cfg(windows)]
+    #[test]
+    fn dll_do_net_framework_48_executa_no_host() {
+        let (Ok(env), Some(csc)) = (find_dotnet_env(), net_framework_csc()) else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_net48_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // só as assinaturas que o script usa; o host liga a referência à API de verdade
+        let stub = dir.join("stub.cs");
+        std::fs::write(
+            &stub,
+            r#"namespace ScriptPortal.Vegas {
+  public sealed class Marker {}
+  public class VideoTrack {}
+  public sealed class Project {
+    public VideoTrack AddVideoTrack(string name) { return null; }
+    public Marker AddMarker(double seconds, string label) { return null; }
+  }
+  public sealed class Vegas {
+    public Project Project { get { return null; } }
+    public void ShowMessage(string message) {}
+  }
+}
+"#,
+        )
+        .unwrap();
+        let api = dir.join("ScriptPortal.Vegas.dll");
+        csc_library(&csc, &api, &stub, &[]);
+        let script = dir.join("script.cs");
+        std::fs::write(
+            &script,
+            r#"using ScriptPortal.Vegas;
+public class EntryPoint {
+  public void FromVegas(Vegas vegas) {
+    vegas.Project.AddVideoTrack("ViaNet48");
+    vegas.Project.AddMarker(1.5, "MarcoNet48");
+    vegas.ShowMessage("NET48-" + System.Environment.Version.Major);
+  }
+}
+"#,
+        )
+        .unwrap();
+        let dll = dir.join("Net48Script.dll");
+        csc_library(&csc, &dll, &script, &[&api]);
+
+        let mut ctx = ScriptContext::new(Project::new_default());
+        let base_tracks = ctx.session.project.tracks.len();
+        run_cs_script(&dll, &mut ctx).unwrap();
+        assert_eq!(ctx.session.project.tracks.len(), base_tracks + 1);
+        assert_eq!(ctx.session.project.tracks.last().unwrap().name, "ViaNet48");
+        assert!(ctx
+            .session
+            .project
+            .markers
+            .iter()
+            .any(|m| m.label == "MarcoNet48"));
+        assert_eq!(ctx.messages.len(), 1);
+        assert!(ctx.messages[0].starts_with("NET48-"), "{:?}", ctx.messages);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dll_do_vegas_13_com_sony_vegas_da_erro_claro() {
+        let (Ok(env), Some(csc)) = (find_dotnet_env(), net_framework_csc()) else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_sony_dll_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("stub.cs");
+        std::fs::write(
+            &stub,
+            "namespace Sony.Vegas { public sealed class Vegas { public void ShowMessage(string m) {} } }\n",
+        )
+        .unwrap();
+        let api = dir.join("Sony.Vegas.dll");
+        csc_library(&csc, &api, &stub, &[]);
+        let script = dir.join("script.cs");
+        std::fs::write(
+            &script,
+            "using Sony.Vegas;\npublic class EntryPoint { public void FromVegas(Vegas vegas) { vegas.ShowMessage(\"x\"); } }\n",
+        )
+        .unwrap();
+        let dll = dir.join("OldScript.dll");
+        csc_library(&csc, &dll, &script, &[&api]);
+        // o Sony.Vegas.dll ao lado não pode ser carregado como se fosse a API
+        let mut ctx = ScriptContext::new(Project::new_default());
+        let err = run_cs_script(&dll, &mut ctx).unwrap_err().to_string();
+        assert!(err.contains("VEGAS Pro 13"), "{err}");
+        assert!(ctx.messages.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn script_dll_externa_compilada_executa_sem_neoveg_bridge() {
         let Ok(env) = find_dotnet_env() else {
             return;
