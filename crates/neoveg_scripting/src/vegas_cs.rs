@@ -168,6 +168,9 @@ struct ScriptInputPayload {
     ui_fn: u64,
     /// Arquivo do projeto (`Project.FilePath`); vazio se ainda não foi salvo.
     project_path: String,
+    /// Tamanho do quadro do projeto (`Project.Video`).
+    width: u32,
+    height: u32,
 }
 
 /// Versão do formato de saída da ponte. Uma saída de outra versão veio de
@@ -181,6 +184,11 @@ struct ScriptTakeOut {
     media_id: u64,
     offset: i64,
     name: String,
+    /// Take de um `Subclip`: trecho da mídia (`media_id` é a mídia-mãe) que
+    /// começa em `sub_start`, dura `sub_length` e pode tocar invertido.
+    sub_start: Option<i64>,
+    sub_length: Option<i64>,
+    reverse: bool,
 }
 
 /// Evento na lista final de uma trilha: `id` do evento original e só o que
@@ -702,6 +710,26 @@ namespace ScriptPortal.Vegas
 
         public string FilePath { get; private set; } = "";
         public string KeyString => _generated ? _name : FilePath;
+
+        // Media.Title (Scripting API Summary): o nome da mídia, ou o do arquivo.
+        public string Title
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(_name))
+                {
+                    return _name;
+                }
+                try
+                {
+                    return Path.GetFileName(FilePath ?? "");
+                }
+                catch
+                {
+                    return FilePath ?? "";
+                }
+            }
+        }
         public Timecode Length { get; private set; } = new Timecode();
         public MediaStreams Streams { get; private set; } = new MediaStreams();
         public bool HasVideo() => GetVideoStreamByIndex(0) != null;
@@ -848,7 +876,59 @@ namespace ScriptPortal.Vegas
     // que os testam (media is Subclip) compilarem e rodarem.
     public sealed class Subclip : Media
     {
-        internal Subclip(MediaSnap s) : base(s) { }
+        // ids que não colidem com os do Neoveg (o subclipe só existe no script)
+        private static ulong s_next = 0x8000_0000_0000_0000UL;
+
+        internal long _start;
+
+        // Subclip(path, start, length, reverse, name) e a versão com Project
+        // (Scripting API Summary): trecho de uma mídia do projeto, que pode
+        // tocar invertido. Usado como take, o Neoveg toca a mídia-mãe nesse
+        // trecho (e inverte o evento se o take ativo for invertido). O subclipe
+        // não fica no projeto depois do script.
+        public Subclip(string mediaPath, Timecode start, Timecode length, bool reverse, string name)
+            : this(Project.s_current, mediaPath, start, length, reverse, name) { }
+
+        public Subclip(Project project, string mediaPath, Timecode start, Timecode length, bool reverse, string name)
+            : base(SnapFor(project, mediaPath, length, name))
+        {
+            var parent = project?.MediaPool.Find(mediaPath) ?? project?.MediaPool.AddMedia(mediaPath);
+            if (parent == null || parent is Subclip)
+            {
+                throw new ArgumentException("Subclip: a mídia '" + (mediaPath ?? "") + "' não está no projeto");
+            }
+            long st = start?._ticks ?? 0;
+            long ln = length?._ticks ?? 0;
+            if (st < 0 || ln <= 0 || st + ln > parent.Length._ticks)
+            {
+                throw new ArgumentOutOfRangeException(nameof(length), "Subclip: o trecho precisa ficar dentro da mídia");
+            }
+            ParentMedia = parent;
+            IsReversed = reverse;
+            _start = st;
+            _width = parent._width;
+            _height = parent._height;
+            _fps = parent._fps;
+            project.MediaPool.AddInternal(this);
+        }
+
+        private static MediaSnap SnapFor(Project project, string mediaPath, Timecode length, string name)
+        {
+            var parent = project?.MediaPool.Find(mediaPath);
+            return new MediaSnap
+            {
+                id = s_next++,
+                path = mediaPath,
+                name = name ?? "",
+                has_video = parent?.HasVideo() ?? true,
+                has_audio = parent?.HasAudio() ?? true,
+                length = length?._ticks ?? 0,
+            };
+        }
+
+        public Media ParentMedia { get; }
+        public bool IsReversed { get; }
+        public Timecode Start => Timecode.FromTicks(_start);
     }
 
     public sealed class MediaPool : IEnumerable<Media>
@@ -1838,6 +1918,16 @@ namespace ScriptPortal.Vegas
         public Timecode SelectionLength { get; set; } = new Timecode();
     }
 
+    // ProjectVideoProperties (Scripting API Summary): só leitura no Neoveg; o
+    // formato do projeto muda em Propriedades do projeto.
+    public sealed class ProjectVideoProperties
+    {
+        public int Width { get; internal set; }
+        public int Height { get; internal set; }
+        public double FrameRate => Timecode.FpsDen <= 0 ? 0.0 : (double)Timecode.FpsNum / Timecode.FpsDen;
+        public double PixelAspectRatio => 1.0;
+    }
+
     // UndoBlock (Scripting API Summary): agrupa as mudanças num passo de
     // desfazer. No Neoveg o script inteiro já é um passo só; o bloco guarda o
     // nome e não muda nada ao ser descartado.
@@ -1853,6 +1943,8 @@ namespace ScriptPortal.Vegas
     public sealed class Project
     {
         public List<Track> Tracks { get; } = new List<Track>();
+        // Project.Video (Scripting API Summary): propriedades de vídeo do projeto.
+        public ProjectVideoProperties Video { get; } = new ProjectVideoProperties();
         // Project.FilePath (Scripting API Summary): vazio se ainda não foi salvo.
         public string FilePath { get; internal set; } = "";
         public List<Marker> Markers { get; } = new List<Marker>();
@@ -2113,6 +2205,8 @@ namespace ScriptPortal.Vegas
             NeovegHostCalls.Token = snap.probe_token;
             Project._probeToken = snap.probe_token;
             Project.FilePath = snap.project_path ?? "";
+            Project.Video.Width = snap.width;
+            Project.Video.Height = snap.height;
             foreach (var ms in snap.media ?? new List<MediaSnap>())
             {
                 Project.MediaPool.AddInternal(new Media(ms));
@@ -2275,6 +2369,19 @@ namespace ScriptPortal.Vegas
 
         private static long Ticks(Timecode t) => t == null ? 0 : t._ticks;
 
+        private static TakeOut TakeOutFor(Take t)
+        {
+            var o = new TakeOut { media_id = t.Media?._id ?? 0, offset = Ticks(t.Offset), name = t.Name ?? "" };
+            if (t.Media is Subclip sc)
+            {
+                o.media_id = sc.ParentMedia._id;
+                o.sub_start = sc._start;
+                o.sub_length = Ticks(sc.Length);
+                o.reverse = sc.IsReversed;
+            }
+            return o;
+        }
+
         private static List<TakeOut> TakesOut(TrackEvent ev)
         {
             var list = new List<TakeOut>();
@@ -2284,12 +2391,7 @@ namespace ScriptPortal.Vegas
                 {
                     throw new InvalidOperationException("take nulo na lista de takes");
                 }
-                list.Add(new TakeOut
-                {
-                    media_id = t.Media?._id ?? 0,
-                    offset = Ticks(t.Offset),
-                    name = t.Name ?? ""
-                });
+                list.Add(TakeOutFor(t));
             }
             return list;
         }
@@ -2748,6 +2850,9 @@ namespace ScriptPortal.Vegas
         public ulong media_id { get; set; }
         public long offset { get; set; }
         public string name { get; set; }
+        public long? sub_start { get; set; }
+        public long? sub_length { get; set; }
+        public bool reverse { get; set; }
     }
 
     internal sealed class FxParamSnap
@@ -2841,6 +2946,8 @@ namespace ScriptPortal.Vegas
         public ulong ui_fn { get; set; }
         public ulong probe_token { get; set; }
         public string project_path { get; set; }
+        public int width { get; set; }
+        public int height { get; set; }
     }
 
     internal sealed class FxParamOut
@@ -3533,6 +3640,8 @@ fn build_snapshot(
         probe_fn: dotnet_host::media_probe_fn_addr(),
         probe_token,
         ui_fn: dotnet_host::ui_request_fn_addr(),
+        width: session.project.settings.width,
+        height: session.project.settings.height,
         project_path: session
             .path
             .as_ref()
@@ -4265,6 +4374,7 @@ fn script_takes(
     list: &[ScriptTakeOut],
     kind: TrackKind,
     media: &[MediaItem],
+    total: Ticks,
 ) -> Result<Vec<Take>, NeovegError> {
     if list.is_empty() {
         return Err(bad(
@@ -4291,11 +4401,38 @@ fn script_takes(
             }
             Ok(Take {
                 media_id: m.id,
-                offset: script_ticks(t.offset, "offset do take")?,
+                offset: take_media_offset(t, total)?,
                 name: truncate_str(t.name.trim(), 256),
             })
         })
         .collect()
+}
+
+/// Offset na mídia-mãe de um take. Num `Subclip` o offset do script conta a
+/// partir do início do trecho; invertido, o trecho é lido de trás para frente e
+/// o evento toca `total` (duração × velocidade) de mídia, como em
+/// `Event::media_time` com `reverse`. Antes do começo da mídia, fica em zero.
+fn take_media_offset(t: &ScriptTakeOut, total: Ticks) -> Result<Ticks, NeovegError> {
+    let x = script_ticks(t.offset, "offset do take")?;
+    let Some(start) = t.sub_start else {
+        return Ok(x);
+    };
+    let start = script_ticks(start, "início do subclipe")?;
+    let len = script_ticks(t.sub_length.unwrap_or(0), "duração do subclipe")?;
+    if t.reverse {
+        Ok((start + len - x - total).max(Ticks::ZERO))
+    } else {
+        Ok(start + x)
+    }
+}
+
+/// Com algum take de `Subclip` na lista, o evento toca invertido quando o take
+/// ativo é de um subclipe invertido. Sem subclipes, a inversão não muda.
+fn subclip_reverse(list: &[ScriptTakeOut], active: usize) -> Option<bool> {
+    list.iter().any(|t| t.sub_start.is_some()).then(|| {
+        list.get(active)
+            .is_some_and(|t| t.sub_start.is_some() && t.reverse)
+    })
 }
 
 /// Índice do take ativo informado pelo script, dentro da lista.
@@ -4313,12 +4450,17 @@ fn new_script_event(
     kind: TrackKind,
     media: &[MediaItem],
 ) -> Result<neoveg_engine::model::Event, NeovegError> {
-    let list = script_takes(eo.takes.as_deref().unwrap_or(&[]), kind, media)?;
-    let active = script_active(eo.active_take, list.len())?;
-    let m = list
+    let raw = eo.takes.as_deref().unwrap_or(&[]);
+    if raw.is_empty() {
+        return Err(bad(
+            "evento sem take: use AddTake com uma mídia que está no projeto",
+        ));
+    }
+    let active = script_active(eo.active_take, raw.len())?;
+    let m = raw
         .get(active)
         .and_then(|t| media.iter().find(|m| m.id == t.media_id))
-        .ok_or_else(|| NeovegError::Internal("take ativo sem mídia".into()))?;
+        .ok_or_else(|| bad("take com uma mídia que não está no projeto"))?;
     let start = script_ticks(eo.start.unwrap_or(0), "início do evento")?;
     let mut ev = neoveg_engine::model::Event::new(m, start, Ticks::from_raw(1));
     let o = ScriptEventOut {
@@ -4328,11 +4470,18 @@ fn new_script_event(
         locked: eo.locked,
         fade_in: eo.fade_in,
         fade_out: eo.fade_out,
+        rate_num: eo.rate_num,
+        rate_den: eo.rate_den,
         ..Default::default()
     };
     apply_event_changes(&mut ev, &o)?;
+    let total = ev.rate.scale_ticks(ev.length);
+    let list = script_takes(raw, kind, media, total)?;
     if !takes::replace_takes(&mut ev, list, active) {
         return Err(NeovegError::Internal("lista de takes recusada".into()));
+    }
+    if let Some(r) = subclip_reverse(raw, active) {
+        ev.reverse = r;
     }
     Ok(ev)
 }
@@ -4425,11 +4574,15 @@ fn rebuild_tracks(
                 if let Some(list) = &eo.envelopes {
                     ev.envelopes = script_envelopes(list, &ev.envelopes, tr.kind)?;
                 }
-                if let Some(list) = &eo.takes {
-                    let list = script_takes(list, tr.kind, media)?;
+                if let Some(raw) = &eo.takes {
+                    let total = ev.rate.scale_ticks(ev.length);
+                    let list = script_takes(raw, tr.kind, media, total)?;
                     let a = script_active(eo.active_take, list.len())?;
                     if !takes::replace_takes(&mut ev, list, a) {
                         return Err(NeovegError::Internal("lista de takes recusada".into()));
+                    }
+                    if let Some(r) = subclip_reverse(raw, a) {
+                        ev.reverse = r;
                     }
                 }
                 if eo.selected {
@@ -4469,11 +4622,15 @@ fn rebuild_tracks(
             if let Some(list) = &eo.envelopes {
                 ev.envelopes = script_envelopes(list, &ev.envelopes, tr.kind)?;
             }
-            if let Some(list) = &eo.takes {
-                let list = script_takes(list, tr.kind, media)?;
+            if let Some(raw) = &eo.takes {
+                let total = ev.rate.scale_ticks(ev.length);
+                let list = script_takes(raw, tr.kind, media, total)?;
                 let a = script_active(eo.active_take, list.len())?;
                 if !takes::replace_takes(&mut ev, list, a) {
                     return Err(NeovegError::Internal("lista de takes recusada".into()));
+                }
+                if let Some(r) = subclip_reverse(raw, a) {
+                    ev.reverse = r;
                 }
             } else if eo.active_take.is_some() {
                 let a = script_active(eo.active_take, takes::take_count(&ev))?;

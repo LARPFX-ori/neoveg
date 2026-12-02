@@ -1528,6 +1528,60 @@ public class EntryPoint
         assert!(ctx.session.undo.is_empty());
     }
 
+    /// Subclip invertido como take ativo (o Stutter faz isso): o evento passa a
+    /// tocar invertido a mídia-mãe, no trecho certo. Também Media.Title e
+    /// Project.Video.
+    #[test]
+    fn script_usa_subclip_invertido_como_take() {
+        use neoveg_engine::time::Ticks;
+        let p = projeto_com_takes();
+        let a = p.media[0].id;
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var ev = vegas.Project.Tracks[0].Events[0];
+        Media a = ev.ActiveTake.Media;
+        if (a.Title != "a.avi") throw new System.Exception("Title: " + a.Title);
+        if (vegas.Project.Video.Width <= 0 || vegas.Project.Video.Height <= 0 || vegas.Project.Video.FrameRate <= 0)
+            throw new System.Exception("Project.Video");
+        var rev = new Subclip(a.FilePath, Timecode.FromSeconds(10), Timecode.FromSeconds(20), true, a.Title + " (reversed)");
+        if (!rev.IsReversed || rev.ParentMedia != a || rev.Length != Timecode.FromSeconds(20))
+            throw new System.Exception("subclipe");
+        bool inPool = false;
+        foreach (Media m in vegas.Project.MediaPool) { if (m is Subclip) inPool = true; }
+        if (!inPool) throw new System.Exception("subclipe fora do MediaPool");
+        var take = ev.AddTake(rev.Streams[ev.ActiveTake.MediaStream.Index], true);
+        take.Offset = Timecode.FromSeconds(5);"#;
+        let Some((ctx, r)) = roda_script("subclip", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let ev = ctx.session.project.event(id).expect("evento");
+        assert!(ev.reverse, "take ativo invertido inverte o evento");
+        assert_eq!(ev.media_id, a, "toca a mídia-mãe");
+        // trecho 10..30 s lido de trás para frente, 5 s adiante, evento de 4 s
+        assert_eq!(ev.offset, Ticks::from_secs_i64(21));
+        assert_eq!(neoveg_engine::takes::takes(ev).len(), 3);
+        assert_eq!(
+            ctx.session.project.media.len(),
+            3,
+            "o subclipe não vira mídia do projeto"
+        );
+    }
+
+    /// Subclip fora da mídia é recusado no script, sem mudar o projeto.
+    #[test]
+    fn script_recusa_subclip_fora_da_midia() {
+        let p = projeto_com_takes();
+        let corpo = r#"
+        Media a = vegas.Project.MediaPool.Find("a.avi");
+        new Subclip(a.FilePath, Timecode.FromSeconds(50), Timecode.FromSeconds(20), false, "fora");"#;
+        let Some((ctx, r)) = roda_script("subclip_bad", corpo, p) else {
+            return;
+        };
+        assert!(r.is_err());
+        assert!(ctx.session.undo.is_empty());
+    }
+
     /// AddVideoEvent/AddAudioEvent + AddTake criam eventos com mídia do
     /// projeto, com tempo exato e um passo de Desfazer.
     #[test]
