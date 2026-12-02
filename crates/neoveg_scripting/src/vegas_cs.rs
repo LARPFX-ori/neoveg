@@ -41,6 +41,9 @@ struct ScriptEventSnap {
     active_take: usize,
     effects: Vec<ScriptFxSnap>,
     envelopes: Vec<ScriptEnvSnap>,
+    /// Velocidade de reprodução (`TrackEvent.PlaybackRate`), como razão exata.
+    rate_num: u64,
+    rate_den: u64,
 }
 
 /// Parâmetro de efeito como o script o vê (`EffectParameter`).
@@ -71,6 +74,224 @@ struct ScriptFxSnap {
     preset: String,
     parameters: Vec<ScriptFxParamSnap>,
     keyframes: Vec<ScriptFxKeySnap>,
+    /// Parâmetros tipados (`Effect.OFXEffect.Parameters`); vazio para VST3.
+    ofx_params: Vec<ScriptOfxParamSnap>,
+}
+
+/// Parâmetro tipado de efeito (`OFXParameter`): `kind` é o tipo OFX sem o
+/// prefixo (`Double`, `Integer`, `Boolean`, `Choice`, `Double2D`, `Double3D`,
+/// `Integer2D`, `Integer3D`, `RGB`, `RGBA`).
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct ScriptOfxParamSnap {
+    name: String,
+    label: String,
+    kind: String,
+    values: Vec<f64>,
+    display_min: f64,
+    display_max: f64,
+    choices: Vec<String>,
+    keys: Vec<ScriptOfxKey>,
+}
+
+/// Quadro-chave de um parâmetro tipado: tempo local em ticks e valores.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct ScriptOfxKey {
+    time: i64,
+    values: Vec<f64>,
+}
+
+/// Valores de um parâmetro tipado devolvidos pelo script.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ScriptOfxParamOut {
+    name: String,
+    kind: String,
+    values: Vec<f64>,
+    keys: Vec<ScriptOfxKey>,
+}
+
+/// Componentes por tipo de parâmetro tipado; 0 = tipo não suportado.
+fn ofx_kind_dims(kind: &str) -> usize {
+    match kind {
+        "Double" | "Integer" | "Boolean" | "Choice" => 1,
+        "Double2D" | "Integer2D" => 2,
+        "Double3D" | "Integer3D" | "RGB" => 3,
+        "RGBA" => 4,
+        _ => 0,
+    }
+}
+
+/// Máximo de quadros-chave por parâmetro tipado vindo do script (§0.4).
+const MAX_SCRIPT_PARAM_KEYS: usize = 4096;
+
+/// Parâmetros tipados de um efeito. Nativo: um `Double` (ou `Boolean`) por
+/// parâmetro, com os quadros-chave dele. OFX de terceiros: o tipo, a faixa e as
+/// opções vêm do descritor do plug-in (host isolado); sem ele, só os parâmetros
+/// já guardados, com o tipo deduzido dos valores.
+fn ofx_param_snaps(f: &FxInstance, lang: neoveg_common::Language) -> Vec<ScriptOfxParamSnap> {
+    match f.kind {
+        FxKind::Vst3 => Vec::new(),
+        FxKind::Ofx => {
+            let Some(r) = f.ofx.as_ref() else {
+                return Vec::new();
+            };
+            let infos = neoveg_engine::plugin_host::default_host_exe()
+                .and_then(|exe| neoveg_engine::plugin_host::ofx_params(&exe, r).ok())
+                .unwrap_or_default();
+            let keys_of = |v: &neoveg_engine::model::OfxParamValue| -> Vec<ScriptOfxKey> {
+                v.keys
+                    .iter()
+                    .map(|(t, vals)| ScriptOfxKey {
+                        time: t.0,
+                        values: vals.clone(),
+                    })
+                    .collect()
+            };
+            if infos.is_empty() {
+                return r
+                    .params
+                    .iter()
+                    .filter_map(|v| {
+                        let kind = match (v.values.len(), v.integer || v.hold) {
+                            (1, false) => "Double",
+                            (1, true) => "Integer",
+                            (2, false) => "Double2D",
+                            (2, true) => "Integer2D",
+                            (3, false) => "Double3D",
+                            (3, true) => "Integer3D",
+                            (4, _) => "RGBA",
+                            _ => return None,
+                        };
+                        Some(ScriptOfxParamSnap {
+                            name: v.name.clone(),
+                            label: v.name.clone(),
+                            kind: kind.into(),
+                            values: v.values.clone(),
+                            display_min: 0.0,
+                            display_max: 1.0,
+                            choices: Vec::new(),
+                            keys: keys_of(v),
+                        })
+                    })
+                    .collect();
+            }
+            infos
+                .iter()
+                .filter(|i| ofx_kind_dims(&i.kind) > 0)
+                .map(|i| {
+                    let stored = r.params.iter().find(|v| v.name == i.name);
+                    ScriptOfxParamSnap {
+                        name: i.name.clone(),
+                        label: if i.label.is_empty() {
+                            i.name.clone()
+                        } else {
+                            i.label.clone()
+                        },
+                        kind: i.kind.clone(),
+                        values: stored.map_or_else(|| i.default.clone(), |v| v.values.clone()),
+                        display_min: i.min.unwrap_or(0.0),
+                        display_max: i.max.unwrap_or(1.0),
+                        choices: i.choices.clone(),
+                        keys: stored.map(keys_of).unwrap_or_default(),
+                    }
+                })
+                .collect()
+        }
+        _ => f
+            .params
+            .iter()
+            .zip(f.kind.params().iter())
+            .map(|(p, spec)| ScriptOfxParamSnap {
+                name: spec.name.to_string(),
+                label: spec.name_in(lang).to_string(),
+                kind: if spec.toggle { "Boolean" } else { "Double" }.into(),
+                values: vec![f64::from(p.value)],
+                display_min: f64::from(spec.min),
+                display_max: f64::from(spec.max),
+                choices: Vec::new(),
+                keys: p
+                    .keys
+                    .iter()
+                    .map(|(t, v)| ScriptOfxKey {
+                        time: t.0,
+                        values: vec![f64::from(*v)],
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// Aplica os parâmetros tipados devolvidos pelo script (§0.4: números finitos,
+/// tempos não negativos, quantidades limitadas; nada é cortado em silêncio).
+fn apply_ofx_params(fx: &mut FxInstance, list: &[ScriptOfxParamOut]) -> Result<(), NeovegError> {
+    let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+    for po in list {
+        let dims = ofx_kind_dims(&po.kind);
+        if dims == 0 || po.values.len() != dims || !finite(&po.values) {
+            return Err(bad(format!("valor inválido no parâmetro '{}'", po.name)));
+        }
+        if po.keys.len() > MAX_SCRIPT_PARAM_KEYS {
+            return Err(bad(format!(
+                "mais de {MAX_SCRIPT_PARAM_KEYS} quadros-chave no parâmetro '{}'",
+                po.name
+            )));
+        }
+        let mut keys: Vec<(Ticks, Vec<f64>)> = Vec::with_capacity(po.keys.len());
+        for k in &po.keys {
+            if k.time < 0 || k.values.len() != dims || !finite(&k.values) {
+                return Err(bad(format!(
+                    "quadro-chave inválido no parâmetro '{}'",
+                    po.name
+                )));
+            }
+            keys.push((Ticks::from_raw(k.time), k.values.clone()));
+        }
+        keys.sort_by_key(|k| k.0);
+        keys.dedup_by_key(|k| k.0);
+        match fx.kind {
+            FxKind::Vst3 => return Err(bad("efeito VST3 não tem parâmetros OFX")),
+            FxKind::Ofx => {
+                let Some(r) = fx.ofx.as_mut() else {
+                    return Err(bad("efeito OFX sem plug-in"));
+                };
+                let hold = matches!(po.kind.as_str(), "Boolean" | "Choice");
+                let integer = po.kind.starts_with("Integer") || hold;
+                let v = match r.params.iter_mut().position(|v| v.name == po.name) {
+                    Some(i) => &mut r.params[i],
+                    None => {
+                        r.params.push(neoveg_engine::model::OfxParamValue {
+                            name: truncate_str(&po.name, 256),
+                            ..Default::default()
+                        });
+                        let last = r.params.len() - 1;
+                        &mut r.params[last]
+                    }
+                };
+                v.values = po.values.clone();
+                v.keys = keys;
+                v.hold = hold;
+                v.integer = integer;
+            }
+            _ => {
+                let specs = fx.kind.params();
+                let Some(i) = specs.iter().position(|sp| sp.name == po.name) else {
+                    return Err(bad(format!("o efeito não tem o parâmetro '{}'", po.name)));
+                };
+                let (Some(p), Some(sp)) = (fx.params.get_mut(i), specs.get(i)) else {
+                    return Err(bad(format!("o efeito não tem o parâmetro '{}'", po.name)));
+                };
+                let clamp = |x: f64| (x as f32).clamp(sp.min, sp.max);
+                p.value = clamp(po.values[0]);
+                p.keys = keys.iter().map(|(t, v)| (*t, clamp(v[0]))).collect();
+                p.curves.clear();
+                p.eases.clear();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ponto de envelope (`EnvelopePoint`): tempo em ticks, valor e curva
@@ -165,6 +386,21 @@ struct ScriptInputPayload {
     ui_fn: u64,
     /// Arquivo do projeto (`Project.FilePath`); vazio se ainda não foi salvo.
     project_path: String,
+    /// Tamanho do quadro do projeto (`Project.Video`).
+    width: u32,
+    height: u32,
+    /// Função que renderiza durante o script (`dotnet_host::render_fn_addr`).
+    render_fn: u64,
+    /// Formatos de render do Neoveg (`Vegas.Renderers`), na ordem de `RenderFormat::ALL`.
+    render_formats: Vec<ScriptRenderFormatSnap>,
+}
+
+/// Formato de render como o script o vê (um template de `Vegas.Renderers`).
+#[derive(Serialize)]
+struct ScriptRenderFormatSnap {
+    index: usize,
+    name: String,
+    ext: String,
 }
 
 /// Versão do formato de saída da ponte. Uma saída de outra versão veio de
@@ -178,6 +414,11 @@ struct ScriptTakeOut {
     media_id: u64,
     offset: i64,
     name: String,
+    /// Take de um `Subclip`: trecho da mídia (`media_id` é a mídia-mãe) que
+    /// começa em `sub_start`, dura `sub_length` e pode tocar invertido.
+    sub_start: Option<i64>,
+    sub_length: Option<i64>,
+    reverse: bool,
 }
 
 /// Evento na lista final de uma trilha: `id` do evento original e só o que
@@ -200,6 +441,12 @@ struct ScriptEventOut {
     fade_out: Option<i64>,
     effects: Option<Vec<ScriptFxOut>>,
     envelopes: Option<Vec<ScriptEnvOut>>,
+    /// Evento novo que é cópia de um evento do projeto (`TrackEvent.Split`/`Copy`):
+    /// o id de origem e quanto o conteúdo andou (a parte da direita de um Split).
+    copy_of: Option<u64>,
+    shift: i64,
+    rate_num: Option<u64>,
+    rate_den: Option<u64>,
 }
 
 /// Parâmetro de efeito devolvido pelo script.
@@ -230,6 +477,7 @@ struct ScriptFxOut {
     preset: Option<String>,
     parameters: Option<Vec<ScriptFxParamOut>>,
     keyframes: Option<Vec<ScriptFxKeyOut>>,
+    ofx_params: Option<Vec<ScriptOfxParamOut>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -693,6 +941,26 @@ namespace ScriptPortal.Vegas
 
         public string FilePath { get; private set; } = "";
         public string KeyString => _generated ? _name : FilePath;
+
+        // Media.Title (Scripting API Summary): o nome da mídia, ou o do arquivo.
+        public string Title
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(_name))
+                {
+                    return _name;
+                }
+                try
+                {
+                    return Path.GetFileName(FilePath ?? "");
+                }
+                catch
+                {
+                    return FilePath ?? "";
+                }
+            }
+        }
         public Timecode Length { get; private set; } = new Timecode();
         public MediaStreams Streams { get; private set; } = new MediaStreams();
         public bool HasVideo() => GetVideoStreamByIndex(0) != null;
@@ -839,7 +1107,59 @@ namespace ScriptPortal.Vegas
     // que os testam (media is Subclip) compilarem e rodarem.
     public sealed class Subclip : Media
     {
-        internal Subclip(MediaSnap s) : base(s) { }
+        // ids que não colidem com os do Neoveg (o subclipe só existe no script)
+        private static ulong s_next = 0x8000_0000_0000_0000UL;
+
+        internal long _start;
+
+        // Subclip(path, start, length, reverse, name) e a versão com Project
+        // (Scripting API Summary): trecho de uma mídia do projeto, que pode
+        // tocar invertido. Usado como take, o Neoveg toca a mídia-mãe nesse
+        // trecho (e inverte o evento se o take ativo for invertido). O subclipe
+        // não fica no projeto depois do script.
+        public Subclip(string mediaPath, Timecode start, Timecode length, bool reverse, string name)
+            : this(Project.s_current, mediaPath, start, length, reverse, name) { }
+
+        public Subclip(Project project, string mediaPath, Timecode start, Timecode length, bool reverse, string name)
+            : base(SnapFor(project, mediaPath, length, name))
+        {
+            var parent = project?.MediaPool.Find(mediaPath) ?? project?.MediaPool.AddMedia(mediaPath);
+            if (parent == null || parent is Subclip)
+            {
+                throw new ArgumentException("Subclip: a mídia '" + (mediaPath ?? "") + "' não está no projeto");
+            }
+            long st = start?._ticks ?? 0;
+            long ln = length?._ticks ?? 0;
+            if (st < 0 || ln <= 0 || st + ln > parent.Length._ticks)
+            {
+                throw new ArgumentOutOfRangeException(nameof(length), "Subclip: o trecho precisa ficar dentro da mídia");
+            }
+            ParentMedia = parent;
+            IsReversed = reverse;
+            _start = st;
+            _width = parent._width;
+            _height = parent._height;
+            _fps = parent._fps;
+            project.MediaPool.AddInternal(this);
+        }
+
+        private static MediaSnap SnapFor(Project project, string mediaPath, Timecode length, string name)
+        {
+            var parent = project?.MediaPool.Find(mediaPath);
+            return new MediaSnap
+            {
+                id = s_next++,
+                path = mediaPath,
+                name = name ?? "",
+                has_video = parent?.HasVideo() ?? true,
+                has_audio = parent?.HasAudio() ?? true,
+                length = length?._ticks ?? 0,
+            };
+        }
+
+        public Media ParentMedia { get; }
+        public bool IsReversed { get; }
+        public Timecode Start => Timecode.FromTicks(_start);
     }
 
     public sealed class MediaPool : IEnumerable<Media>
@@ -979,6 +1299,198 @@ namespace ScriptPortal.Vegas
         internal bool _isNew;
         internal Take _active;
         public Takes Takes { get; }
+
+        // cópia de um evento do projeto (Split/Copy): id de origem, deslocamento do
+        // conteúdo e o snapshot original da origem
+        internal ulong _copyOf;
+        internal long _shift;
+        internal EventSnap _snap;
+        internal ulong _rateNum = 1;
+        internal ulong _rateDen = 1;
+
+        // TrackEvent.PlaybackRate (Scripting API Summary): velocidade de reprodução,
+        // de 0 (exclusive) a 4. Guardada como razão exata (1/10000).
+        public double PlaybackRate
+        {
+            get => _rateDen == 0 ? 1.0 : (double)_rateNum / _rateDen;
+            set
+            {
+                if (double.IsNaN(value) || value <= 0.0 || value > 4.0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), "PlaybackRate: entre 0 (exclusive) e 4");
+                }
+                ulong num = (ulong)Math.Round(value * 10000.0);
+                ulong den = 10000;
+                ulong g = Gcd(num, den);
+                _rateNum = num / g;
+                _rateDen = den / g;
+            }
+        }
+
+        // TrackEvent.AdjustPlaybackRate (Scripting API Summary): com adjustLength a
+        // duração muda para tocar o mesmo trecho da mídia.
+        public void AdjustPlaybackRate(double rate, bool adjustLength)
+        {
+            ulong oldNum = _rateNum, oldDen = _rateDen;
+            PlaybackRate = rate;
+            if (adjustLength)
+            {
+                // len * old / new, em inteiros
+                var len = new BigInteger(Length._ticks) * oldNum * _rateDen;
+                var div = new BigInteger(oldDen) * _rateNum;
+                Length = Timecode.FromTicks((long)(div.IsZero ? new BigInteger(Length._ticks) : len / div));
+            }
+        }
+
+        private static ulong Gcd(ulong a, ulong b)
+        {
+            while (b != 0)
+            {
+                (a, b) = (b, a % b);
+            }
+            return a == 0 ? 1 : a;
+        }
+
+        // TrackEvent.Split (Scripting API Summary): divide o evento em `offset` (a
+        // partir do início dele) e devolve a parte da direita, que fica logo depois
+        // na trilha. Como no programa: o fade de saída fica na direita e o de
+        // entrada na esquerda, e o take da direita começa mais adiante na mídia.
+        public TrackEvent Split(Timecode offset)
+        {
+            long d = offset?._ticks ?? 0;
+            long len = Length._ticks;
+            if (d <= 0 || d >= len)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset), "Split: o ponto precisa ficar dentro do evento");
+            }
+            if (_track == null)
+            {
+                throw new InvalidOperationException("Split: o evento não está numa trilha");
+            }
+            if (Locked)
+            {
+                throw new InvalidOperationException("Split: o evento está travado");
+            }
+            var right = CloneEvent(d);
+            right.Start = Timecode.FromTicks(Start._ticks + d);
+            right.Length = Timecode.FromTicks(len - d);
+            right.FadeOut.Length = FadeOut.Length;
+            right.FadeIn.Length = new Timecode();
+            long media = (long)(new BigInteger(d) * _rateNum / _rateDen);
+            foreach (var t in right.Takes)
+            {
+                t.Offset = Timecode.FromTicks(t.Offset._ticks + media);
+            }
+            Length = Timecode.FromTicks(d);
+            FadeOut.Length = new Timecode();
+            if (FadeIn.Length._ticks > d)
+            {
+                FadeIn.Length = Timecode.FromTicks(d);
+            }
+            if (right.FadeOut.Length._ticks > len - d)
+            {
+                right.FadeOut.Length = Timecode.FromTicks(len - d);
+            }
+            right._track = _track;
+            _track.Events.Insert(_track.Events.IndexOf(this) + 1, right);
+            return right;
+        }
+
+        // TrackEvent.Copy (Scripting API Summary): cópia do evento em outra trilha
+        // do mesmo tipo (ou na mesma), começando em `start`.
+        public TrackEvent Copy(Track destination, Timecode start)
+        {
+            if (destination is null)
+            {
+                throw new ArgumentNullException(nameof(destination));
+            }
+            if (destination.IsVideo() != IsVideo())
+            {
+                throw new ArgumentException("Copy: a trilha precisa ser do mesmo tipo do evento");
+            }
+            var c = CloneEvent(0);
+            c.Start = start ?? new Timecode();
+            c.Length = Length;
+            c.FadeIn.Length = FadeIn.Length;
+            c.FadeOut.Length = FadeOut.Length;
+            c._track = destination;
+            destination.Events.Add(c);
+            return c;
+        }
+
+        // Cópia com o conteúdo deslocado `shift` ticks (0 = cópia inteira).
+        private TrackEvent CloneEvent(long shift)
+        {
+            TrackEvent c = IsVideo() ? new VideoEvent() : new AudioEvent();
+            c._isNew = true;
+            if (_copyOf != 0)
+            {
+                c._copyOf = _copyOf;
+                c._shift = _shift + shift;
+                c._snap = _snap;
+            }
+            else if (!_isNew && _id != 0)
+            {
+                c._copyOf = _id;
+                c._shift = shift;
+                c._snap = _snap;
+            }
+            c.Name = Name;
+            c.Mute = Mute;
+            c.Locked = Locked;
+            c._rateNum = _rateNum;
+            c._rateDen = _rateDen;
+            foreach (var t in Takes)
+            {
+                var nt = new Take(t.MediaStream, t.Name) { Offset = t.Offset };
+                c.Takes.Add(nt);
+                if (ReferenceEquals(t, ActiveTake))
+                {
+                    c._active = nt;
+                }
+            }
+            foreach (var fx in Effects)
+            {
+                var nf = new Effect(fx.PlugIn) { _id = fx._id, Bypass = fx.Bypass, Preset = fx.Preset };
+                var typed = JsonSerializer.Deserialize<List<OfxParamSnap>>(JsonSerializer.Serialize(fx.CurrentOfx()));
+                foreach (var tp in typed)
+                {
+                    foreach (var k in tp.keys ?? new List<OfxKeySnap>())
+                    {
+                        k.time -= shift;
+                    }
+                }
+                nf._ofxSnap = typed;
+                if (fx.OfxChanged)
+                {
+                    // mudanças do script na origem vão junto na cópia
+                    _ = nf.OFXEffect;
+                    nf.MarkOfxChanged();
+                }
+                foreach (var prm in fx.Parameters)
+                {
+                    nf.Parameters.Add(new EffectParameter
+                    {
+                        Name = prm.Name, Value = prm.Value, Min = prm.Min, Max = prm.Max, DefaultValue = prm.DefaultValue,
+                    });
+                }
+                foreach (var k in fx.Keyframes)
+                {
+                    nf.Keyframes.Add(new EffectKeyframe(Timecode.FromTicks(k.Time._ticks - shift), k.Preset, k.Curve));
+                }
+                c.Effects.Add(nf);
+            }
+            foreach (var env in Envelopes)
+            {
+                var ne = new Envelope(env.Type, false);
+                foreach (var pt in env.Points)
+                {
+                    ne.Points.Add(new EnvelopePoint(Timecode.FromTicks(pt.X._ticks - shift), pt.Y, pt.Curve));
+                }
+                c.Envelopes.Add(ne);
+            }
+            return c;
+        }
 
         // TrackEvent.MediaType (Scripting API Summary): vídeo ou áudio.
         public MediaType MediaType => IsVideo() ? MediaType.Video : MediaType.Audio;
@@ -1364,7 +1876,30 @@ namespace ScriptPortal.Vegas
         public PlugInNode PlugIn { get; }
         public string Description => PlugIn.Name;
         public bool Bypass { get; set; }
-        public bool IsOFX => PlugIn.IsOFX;
+        // no VEGAS todo efeito de vídeo é OFX: aqui também os nativos de vídeo
+        public bool IsOFX => PlugIn.IsOFX || (PlugIn.IsVideo && !(PlugIn.UniqueID ?? "").StartsWith("vst3:"));
+
+        internal List<OfxParamSnap> _ofxSnap;
+        private OFXEffect _ofx;
+
+        // Effect.OFXEffect (Scripting API Summary): parâmetros tipados.
+        public OFXEffect OFXEffect
+        {
+            get
+            {
+                if (!IsOFX)
+                {
+                    throw new InvalidOperationException("OFXEffect: o efeito não é OFX");
+                }
+                return _ofx ??= new OFXEffect(this, _ofxSnap);
+            }
+        }
+
+        internal bool OfxChanged => _ofx != null && _ofx._dirty;
+        internal void MarkOfxChanged() { if (_ofx != null) { _ofx._dirty = true; } }
+
+        // parâmetros tipados atuais (os do snapshot se o script não os tocou)
+        internal List<OfxParamSnap> CurrentOfx() => _ofx != null ? _ofx.ToSnap() : (_ofxSnap ?? new List<OfxParamSnap>());
         public int Index => _owner == null ? -1 : _owner.IndexOf(this);
         public bool IsValid() => _owner != null;
 
@@ -1383,6 +1918,354 @@ namespace ScriptPortal.Vegas
 
         public EffectKeyframes Keyframes { get; } = new EffectKeyframes();
         public EffectParameters Parameters { get; } = new EffectParameters();
+    }
+
+    // OFXEffect e parâmetros tipados (Scripting API Summary: OFXEffect,
+    // OFXParameter e derivados). Valores e quadros-chave por parâmetro; tempos
+    // locais ao evento.
+    public sealed class OFXEffect
+    {
+        internal bool _dirty;
+        internal OFXEffect(Effect owner, List<OfxParamSnap> snaps)
+        {
+            Label = owner.PlugIn.Name;
+            foreach (var sp in snaps ?? new List<OfxParamSnap>())
+            {
+                var prm = OFXParameter.Create(sp);
+                if (prm != null)
+                {
+                    prm._owner = this;
+                    Parameters.Add(prm);
+                }
+            }
+        }
+        public string Label { get; }
+        public OFXParameters Parameters { get; } = new OFXParameters();
+        public OFXParameter FindParameterByName(string name) => Parameters.FindByName(name);
+
+        internal List<OfxParamSnap> ToSnap()
+        {
+            var list = new List<OfxParamSnap>();
+            foreach (var prm in Parameters)
+            {
+                list.Add(prm.ToSnap());
+            }
+            return list;
+        }
+    }
+
+    public sealed class OFXParameters : List<OFXParameter>
+    {
+        internal OFXParameters() { }
+        public OFXParameter FindByName(string name) =>
+            Find(p => string.Equals(p.Name, name, StringComparison.Ordinal))
+            ?? Find(p => string.Equals(p.Label, name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public abstract class OFXParameter
+    {
+        internal OFXEffect _owner;
+        internal string _kind = "";
+        internal double[] _values = new double[0];
+        internal double _min;
+        internal double _max = 1.0;
+        internal readonly SortedDictionary<long, double[]> _keys = new SortedDictionary<long, double[]>();
+
+        public string Name { get; internal set; } = "";
+        public string Label { get; internal set; } = "";
+        public bool IsAnimated => _keys.Count > 0;
+
+        internal static OFXParameter Create(OfxParamSnap sp)
+        {
+            OFXParameter prm = sp.kind switch
+            {
+                "Double" => new OFXDoubleParameter(),
+                "Integer" => new OFXIntegerParameter(),
+                "Boolean" => new OFXBooleanParameter(),
+                "Choice" => new OFXChoiceParameter(sp.choices),
+                "Double2D" => new OFXDouble2DParameter(),
+                "Double3D" => new OFXDouble3DParameter(),
+                "Integer2D" => new OFXInteger2DParameter(),
+                "Integer3D" => new OFXInteger3DParameter(),
+                "RGB" => new OFXRGBParameter(),
+                "RGBA" => new OFXRGBAParameter(),
+                _ => null
+            };
+            if (prm == null)
+            {
+                return null;
+            }
+            int dims = prm.Dims;
+            prm._kind = sp.kind;
+            prm.Name = sp.name ?? "";
+            prm.Label = string.IsNullOrEmpty(sp.label) ? prm.Name : sp.label;
+            prm._values = Fit(sp.values, dims);
+            prm._min = sp.display_min;
+            prm._max = sp.display_max;
+            foreach (var k in sp.keys ?? new List<OfxKeySnap>())
+            {
+                prm._keys[k.time] = Fit(k.values, dims);
+            }
+            return prm;
+        }
+
+        internal abstract int Dims { get; }
+
+        private static double[] Fit(double[] v, int dims)
+        {
+            var r = new double[dims];
+            for (int i = 0; i < dims && v != null && i < v.Length; i++)
+            {
+                r[i] = v[i];
+            }
+            return r;
+        }
+
+        internal OfxParamSnap ToSnap()
+        {
+            var keys = new List<OfxKeySnap>();
+            foreach (var kv in _keys)
+            {
+                keys.Add(new OfxKeySnap { time = kv.Key, values = kv.Value });
+            }
+            return new OfxParamSnap
+            {
+                name = Name,
+                label = Label,
+                kind = _kind,
+                values = _values,
+                display_min = _min,
+                display_max = _max,
+                keys = keys,
+            };
+        }
+
+        internal void SetStatic(double[] v)
+        {
+            if (Array.Exists(v, x => double.IsNaN(x) || double.IsInfinity(x)))
+            {
+                throw new ArgumentException("OFXParameter: valor não finito");
+            }
+            _values = v;
+            if (_owner != null)
+            {
+                _owner._dirty = true;
+            }
+        }
+
+        internal void SetAt(Timecode time, double[] v)
+        {
+            long t = time?._ticks ?? 0;
+            if (t < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(time), "OFXParameter: tempo negativo");
+            }
+            if (Array.Exists(v, x => double.IsNaN(x) || double.IsInfinity(x)))
+            {
+                throw new ArgumentException("OFXParameter: valor não finito");
+            }
+            _keys[t] = v;
+            if (_owner != null)
+            {
+                _owner._dirty = true;
+            }
+        }
+
+        // valor no tempo: sem quadros-chave o valor fixo; entre dois, interpolação
+        // linear; antes do primeiro e depois do último, o valor da ponta
+        internal double[] At(Timecode time)
+        {
+            if (_keys.Count == 0)
+            {
+                return _values;
+            }
+            long t = time?._ticks ?? 0;
+            long prevT = 0;
+            double[] prev = null;
+            foreach (var kv in _keys)
+            {
+                if (kv.Key == t)
+                {
+                    return kv.Value;
+                }
+                if (kv.Key > t)
+                {
+                    if (prev == null)
+                    {
+                        return kv.Value;
+                    }
+                    double f = (double)(t - prevT) / (kv.Key - prevT);
+                    var r = new double[prev.Length];
+                    for (int i = 0; i < r.Length; i++)
+                    {
+                        r[i] = prev[i] + (kv.Value[i] - prev[i]) * f;
+                    }
+                    return r;
+                }
+                prevT = kv.Key;
+                prev = kv.Value;
+            }
+            return prev;
+        }
+
+        public void RemoveKeyframes()
+        {
+            _keys.Clear();
+            if (_owner != null)
+            {
+                _owner._dirty = true;
+            }
+        }
+    }
+
+    public struct OFXDouble2D { public double X; public double Y; }
+    public struct OFXDouble3D { public double X; public double Y; public double Z; }
+    public struct OFXInteger2D { public int X; public int Y; }
+    public struct OFXInteger3D { public int X; public int Y; public int Z; }
+
+    public sealed class OFXColor
+    {
+        public OFXColor(double r, double g, double b) : this(r, g, b, 1.0) { }
+        public OFXColor(double r, double g, double b, double a) { R = r; G = g; B = b; A = a; }
+        public double R { get; set; }
+        public double G { get; set; }
+        public double B { get; set; }
+        public double A { get; set; }
+    }
+
+    public sealed class OFXChoice
+    {
+        internal OFXChoice(int index, string name) { Index = index; Name = name ?? ""; }
+        public int Index { get; }
+        public string Name { get; }
+        public override string ToString() => Name;
+    }
+
+    public sealed class OFXDoubleParameter : OFXParameter
+    {
+        internal override int Dims => 1;
+        public double Value { get => _values[0]; set => SetStatic(new[] { value }); }
+        public double Default => _values[0];
+        public double DisplayMin => _min;
+        public double DisplayMax => _max;
+        public double Min => _min;
+        public double Max => _max;
+        public void SetValueAtTime(Timecode time, double value) => SetAt(time, new[] { value });
+        public double GetValueAtTime(Timecode time) => At(time)[0];
+    }
+
+    public sealed class OFXIntegerParameter : OFXParameter
+    {
+        internal override int Dims => 1;
+        public int Value { get => (int)Math.Round(_values[0]); set => SetStatic(new double[] { value }); }
+        public int DisplayMin => (int)Math.Round(_min);
+        public int DisplayMax => (int)Math.Round(_max);
+        public int Min => DisplayMin;
+        public int Max => DisplayMax;
+        public void SetValueAtTime(Timecode time, int value) => SetAt(time, new double[] { value });
+        public int GetValueAtTime(Timecode time) => (int)Math.Round(At(time)[0]);
+    }
+
+    public sealed class OFXBooleanParameter : OFXParameter
+    {
+        internal override int Dims => 1;
+        public bool Value { get => _values[0] >= 0.5; set => SetStatic(new[] { value ? 1.0 : 0.0 }); }
+        public void SetValueAtTime(Timecode time, bool value) => SetAt(time, new[] { value ? 1.0 : 0.0 });
+        public bool GetValueAtTime(Timecode time) => At(time)[0] >= 0.5;
+    }
+
+    public sealed class OFXChoiceParameter : OFXParameter
+    {
+        internal OFXChoiceParameter(List<string> names)
+        {
+            var list = new List<OFXChoice>();
+            int i = 0;
+            foreach (var n in names ?? new List<string>())
+            {
+                list.Add(new OFXChoice(i++, n));
+            }
+            Choices = list.ToArray();
+        }
+        internal override int Dims => 1;
+        public OFXChoice[] Choices { get; }
+        public OFXChoice Value
+        {
+            get => ChoiceAt(_values[0]);
+            set => SetStatic(new double[] { Check(value) });
+        }
+        public void SetValueAtTime(Timecode time, OFXChoice value) => SetAt(time, new double[] { Check(value) });
+        public OFXChoice GetValueAtTime(Timecode time) => ChoiceAt(At(time)[0]);
+        private OFXChoice ChoiceAt(double v)
+        {
+            int i = (int)Math.Round(v);
+            return i >= 0 && i < Choices.Length ? Choices[i] : null;
+        }
+        private int Check(OFXChoice c)
+        {
+            if (c == null || c.Index < 0 || c.Index >= Choices.Length)
+            {
+                throw new ArgumentException("OFXChoiceParameter: opção fora da lista");
+            }
+            return c.Index;
+        }
+    }
+
+    public sealed class OFXDouble2DParameter : OFXParameter
+    {
+        internal override int Dims => 2;
+        public OFXDouble2D Value { get => new OFXDouble2D { X = _values[0], Y = _values[1] }; set => SetStatic(new[] { value.X, value.Y }); }
+        public OFXDouble2D DisplayMin => new OFXDouble2D { X = _min, Y = _min };
+        public OFXDouble2D DisplayMax => new OFXDouble2D { X = _max, Y = _max };
+        public void SetValueAtTime(Timecode time, OFXDouble2D v) => SetAt(time, new[] { v.X, v.Y });
+        public OFXDouble2D GetValueAtTime(Timecode time) { var a = At(time); return new OFXDouble2D { X = a[0], Y = a[1] }; }
+    }
+
+    public sealed class OFXDouble3DParameter : OFXParameter
+    {
+        internal override int Dims => 3;
+        public OFXDouble3D Value { get => new OFXDouble3D { X = _values[0], Y = _values[1], Z = _values[2] }; set => SetStatic(new[] { value.X, value.Y, value.Z }); }
+        public OFXDouble3D DisplayMin => new OFXDouble3D { X = _min, Y = _min, Z = _min };
+        public OFXDouble3D DisplayMax => new OFXDouble3D { X = _max, Y = _max, Z = _max };
+        public void SetValueAtTime(Timecode time, OFXDouble3D v) => SetAt(time, new[] { v.X, v.Y, v.Z });
+        public OFXDouble3D GetValueAtTime(Timecode time) { var a = At(time); return new OFXDouble3D { X = a[0], Y = a[1], Z = a[2] }; }
+    }
+
+    public sealed class OFXInteger2DParameter : OFXParameter
+    {
+        internal override int Dims => 2;
+        private int I(double v) => (int)Math.Round(v);
+        public OFXInteger2D Value { get => new OFXInteger2D { X = I(_values[0]), Y = I(_values[1]) }; set => SetStatic(new double[] { value.X, value.Y }); }
+        public OFXInteger2D DisplayMin => new OFXInteger2D { X = I(_min), Y = I(_min) };
+        public OFXInteger2D DisplayMax => new OFXInteger2D { X = I(_max), Y = I(_max) };
+        public void SetValueAtTime(Timecode time, OFXInteger2D v) => SetAt(time, new double[] { v.X, v.Y });
+        public OFXInteger2D GetValueAtTime(Timecode time) { var a = At(time); return new OFXInteger2D { X = I(a[0]), Y = I(a[1]) }; }
+    }
+
+    public sealed class OFXInteger3DParameter : OFXParameter
+    {
+        internal override int Dims => 3;
+        private int I(double v) => (int)Math.Round(v);
+        public OFXInteger3D Value { get => new OFXInteger3D { X = I(_values[0]), Y = I(_values[1]), Z = I(_values[2]) }; set => SetStatic(new double[] { value.X, value.Y, value.Z }); }
+        public OFXInteger3D DisplayMin => new OFXInteger3D { X = I(_min), Y = I(_min), Z = I(_min) };
+        public OFXInteger3D DisplayMax => new OFXInteger3D { X = I(_max), Y = I(_max), Z = I(_max) };
+        public void SetValueAtTime(Timecode time, OFXInteger3D v) => SetAt(time, new double[] { v.X, v.Y, v.Z });
+        public OFXInteger3D GetValueAtTime(Timecode time) { var a = At(time); return new OFXInteger3D { X = I(a[0]), Y = I(a[1]), Z = I(a[2]) }; }
+    }
+
+    public sealed class OFXRGBParameter : OFXParameter
+    {
+        internal override int Dims => 3;
+        public OFXColor Value { get => new OFXColor(_values[0], _values[1], _values[2]); set => SetStatic(new[] { value.R, value.G, value.B }); }
+        public void SetValueAtTime(Timecode time, OFXColor c) => SetAt(time, new[] { c.R, c.G, c.B });
+        public OFXColor GetValueAtTime(Timecode time) { var a = At(time); return new OFXColor(a[0], a[1], a[2]); }
+    }
+
+    public sealed class OFXRGBAParameter : OFXParameter
+    {
+        internal override int Dims => 4;
+        public OFXColor Value { get => new OFXColor(_values[0], _values[1], _values[2], _values[3]); set => SetStatic(new[] { value.R, value.G, value.B, value.A }); }
+        public void SetValueAtTime(Timecode time, OFXColor c) => SetAt(time, new[] { c.R, c.G, c.B, c.A });
+        public OFXColor GetValueAtTime(Timecode time) { var a = At(time); return new OFXColor(a[0], a[1], a[2], a[3]); }
     }
 
     public sealed class Effects : Collection<Effect>
@@ -1652,6 +2535,79 @@ namespace ScriptPortal.Vegas
         public Timecode SelectionLength { get; set; } = new Timecode();
     }
 
+    // RenderStatus, RenderArgs, RenderTemplate, Renderer, Renderers e Templates
+    // (Scripting API Summary). Os renderizadores são os formatos do Neoveg,
+    // agrupados pela extensão do arquivo; cada formato é um template.
+    public enum RenderStatus
+    {
+        Complete,
+        Canceled,
+        Failed,
+        Unknown
+    }
+
+    public sealed class RenderTemplate
+    {
+        internal int _format;
+        public string Name { get; internal set; } = "";
+        public int TemplateID => _format;
+        public Renderer Renderer { get; internal set; }
+        public string[] FileExtensions => Renderer == null ? new string[0] : new[] { "*." + Renderer.FileExtension };
+        public bool IsValid() => true;
+    }
+
+    public sealed class Templates : List<RenderTemplate>
+    {
+        internal Templates() { }
+        public RenderTemplate FindByName(string name) =>
+            Find(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
+        public RenderTemplate FindByTemplateID(int id) => Find(t => t.TemplateID == id);
+    }
+
+    public sealed class Renderer
+    {
+        internal int _index;
+        public string Name { get; internal set; } = "";
+        public string FileExtension { get; internal set; } = "";
+        public int RendererID => _index;
+        public Templates Templates { get; } = new Templates();
+    }
+
+    public sealed class Renderers : List<Renderer>
+    {
+        internal Renderers() { }
+        public Renderer FindByName(string name) =>
+            Find(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
+        public Renderer FindByFileExtension(string ext)
+        {
+            string e = (ext ?? "").Trim().TrimStart('*').TrimStart('.');
+            return Find(r => string.Equals(r.FileExtension, e, StringComparison.OrdinalIgnoreCase));
+        }
+        public Renderer FindByRendererID(int id) => Find(r => r.RendererID == id);
+    }
+
+    public sealed class RenderArgs
+    {
+        public RenderArgs() { }
+        public RenderArgs(Project project) { }
+        public string OutputFile { get; set; } = "";
+        public Timecode Start { get; set; } = new Timecode();
+        public Timecode Length { get; set; } = new Timecode();
+        public RenderTemplate RenderTemplate { get; set; }
+        // usa a seleção de tempo (Transport) em vez de Start/Length
+        public bool UseSelection { get; set; }
+    }
+
+    // ProjectVideoProperties (Scripting API Summary): só leitura no Neoveg; o
+    // formato do projeto muda em Propriedades do projeto.
+    public sealed class ProjectVideoProperties
+    {
+        public int Width { get; internal set; }
+        public int Height { get; internal set; }
+        public double FrameRate => Timecode.FpsDen <= 0 ? 0.0 : (double)Timecode.FpsNum / Timecode.FpsDen;
+        public double PixelAspectRatio => 1.0;
+    }
+
     // UndoBlock (Scripting API Summary): agrupa as mudanças num passo de
     // desfazer. No Neoveg o script inteiro já é um passo só; o bloco guarda o
     // nome e não muda nada ao ser descartado.
@@ -1667,6 +2623,8 @@ namespace ScriptPortal.Vegas
     public sealed class Project
     {
         public List<Track> Tracks { get; } = new List<Track>();
+        // Project.Video (Scripting API Summary): propriedades de vídeo do projeto.
+        public ProjectVideoProperties Video { get; } = new ProjectVideoProperties();
         // Project.FilePath (Scripting API Summary): vazio se ainda não foi salvo.
         public string FilePath { get; internal set; } = "";
         public List<Marker> Markers { get; } = new List<Marker>();
@@ -1880,6 +2838,7 @@ namespace ScriptPortal.Vegas
                     _id = f.id,
                     Bypass = f.bypass,
                     Preset = f.preset ?? "",
+                    _ofxSnap = f.ofx_params,
                 };
                 foreach (var p in f.parameters ?? new List<FxParamSnap>())
                 {
@@ -1927,6 +2886,20 @@ namespace ScriptPortal.Vegas
             NeovegHostCalls.Token = snap.probe_token;
             Project._probeToken = snap.probe_token;
             Project.FilePath = snap.project_path ?? "";
+            Project.Video.Width = snap.width;
+            _renderFn = snap.render_fn;
+            _renderToken = snap.probe_token;
+            foreach (var rf in snap.render_formats ?? new List<RenderFormatSnap>())
+            {
+                var r = Renderers.FindByFileExtension(rf.ext);
+                if (r == null)
+                {
+                    r = new Renderer { _index = Renderers.Count, Name = (rf.ext ?? "").ToUpperInvariant(), FileExtension = rf.ext ?? "" };
+                    Renderers.Add(r);
+                }
+                r.Templates.Add(new RenderTemplate { _format = rf.index, Name = rf.name ?? "", Renderer = r });
+            }
+            Project.Video.Height = snap.height;
             foreach (var ms in snap.media ?? new List<MediaSnap>())
             {
                 Project.MediaPool.AddInternal(new Media(ms));
@@ -1977,6 +2950,9 @@ namespace ScriptPortal.Vegas
                     {
                         TrackEvent ev = t.is_video ? new VideoEvent() : new AudioEvent();
                         ev._id = e.id;
+                        ev._snap = e;
+                        ev._rateNum = e.rate_num == 0 ? 1 : e.rate_num;
+                        ev._rateDen = e.rate_den == 0 ? 1 : e.rate_den;
                         ev._track = tr;
                         ev.Name = e.name ?? "";
                         ev.Start = Timecode.FromTicks(e.start);
@@ -2046,6 +3022,73 @@ namespace ScriptPortal.Vegas
 
         public Marker AddMarker(double seconds, string label = "Marcador") => Project.AddMarker(seconds, label);
 
+        // Vegas.Renderers (Scripting API Summary): os formatos de render do Neoveg.
+        public Renderers Renderers { get; } = new Renderers();
+        internal ulong _renderFn;
+        internal ulong _renderToken;
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int RenderFn(ulong token, IntPtr req, int reqLen, IntPtr outBuf, int outCap);
+
+        // Vegas.Render (Scripting API Summary): renderiza o trecho para o arquivo e
+        // espera terminar. O Neoveg renderiza o projeto como estava quando o
+        // script começou (sem as mudanças feitas antes desta chamada).
+        public RenderStatus Render(RenderArgs args)
+        {
+            if (args is null)
+            {
+                throw new ArgumentNullException(nameof(args));
+            }
+            if (args.RenderTemplate == null)
+            {
+                throw new ArgumentException("Render: RenderArgs.RenderTemplate é obrigatório");
+            }
+            if (_renderFn == 0)
+            {
+                return RenderStatus.Failed;
+            }
+            long start = args.UseSelection ? Ticks(Transport.SelectionStart) : Ticks(args.Start);
+            long length = args.UseSelection ? Ticks(Transport.SelectionLength) : Ticks(args.Length);
+            string json = JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["output_file"] = args.OutputFile ?? "",
+                ["start"] = start,
+                ["length"] = length,
+                ["format"] = args.RenderTemplate._format,
+            });
+            byte[] req = Encoding.UTF8.GetBytes(json);
+            IntPtr reqPtr = Marshal.AllocHGlobal(req.Length);
+            const int cap = 4096;
+            IntPtr outPtr = Marshal.AllocHGlobal(cap);
+            try
+            {
+                Marshal.Copy(req, 0, reqPtr, req.Length);
+                var fn = Marshal.GetDelegateForFunctionPointer<RenderFn>(new IntPtr(unchecked((long)_renderFn)));
+                int n = fn(_renderToken, reqPtr, req.Length, outPtr, cap);
+                if (n <= 0)
+                {
+                    return RenderStatus.Failed;
+                }
+                byte[] reply = new byte[n];
+                Marshal.Copy(outPtr, reply, 0, n);
+                using var doc = JsonDocument.Parse(reply);
+                if (doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean())
+                {
+                    return RenderStatus.Complete;
+                }
+                LastRenderError = doc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : "";
+                return RenderStatus.Failed;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(reqPtr);
+                Marshal.FreeHGlobal(outPtr);
+            }
+        }
+
+        // motivo do último Render que falhou (extensão do Neoveg)
+        public string LastRenderError { get; private set; } = "";
+
         // Vegas.SaveProject (Scripting API Summary): salva no arquivo atual. O
         // Neoveg salva quando o script termina, com as mudanças dele; sem
         // arquivo definido devolve false, como o VEGAS.
@@ -2086,6 +3129,19 @@ namespace ScriptPortal.Vegas
 
         private static long Ticks(Timecode t) => t == null ? 0 : t._ticks;
 
+        private static TakeOut TakeOutFor(Take t)
+        {
+            var o = new TakeOut { media_id = t.Media?._id ?? 0, offset = Ticks(t.Offset), name = t.Name ?? "" };
+            if (t.Media is Subclip sc)
+            {
+                o.media_id = sc.ParentMedia._id;
+                o.sub_start = sc._start;
+                o.sub_length = Ticks(sc.Length);
+                o.reverse = sc.IsReversed;
+            }
+            return o;
+        }
+
         private static List<TakeOut> TakesOut(TrackEvent ev)
         {
             var list = new List<TakeOut>();
@@ -2095,12 +3151,7 @@ namespace ScriptPortal.Vegas
                 {
                     throw new InvalidOperationException("take nulo na lista de takes");
                 }
-                list.Add(new TakeOut
-                {
-                    media_id = t.Media?._id ?? 0,
-                    offset = Ticks(t.Offset),
-                    name = t.Name ?? ""
-                });
+                list.Add(TakeOutFor(t));
             }
             return list;
         }
@@ -2116,6 +3167,7 @@ namespace ScriptPortal.Vegas
                     unique_id = e.PlugIn.UniqueID ?? "",
                     bypass = e.Bypass,
                     preset = string.IsNullOrEmpty(e.Preset) ? null : e.Preset,
+                    ofx_params = e.OfxChanged ? e.CurrentOfx() : null,
                 };
                 if (e.Keyframes.Count > 0)
                 {
@@ -2147,6 +3199,33 @@ namespace ScriptPortal.Vegas
             return list;
         }
 
+        // snapshot da origem com os tempos andados `shift` (para comparar a cópia)
+        private static List<FxSnap> ShiftFx(List<FxSnap> list, long shift)
+        {
+            var copy = JsonSerializer.Deserialize<List<FxSnap>>(JsonSerializer.Serialize(list ?? new List<FxSnap>()));
+            foreach (var f in copy)
+            {
+                foreach (var k in f.keyframes ?? new List<FxKeySnap>())
+                {
+                    k.time -= shift;
+                }
+            }
+            return copy;
+        }
+
+        private static List<EnvSnap> ShiftEnv(List<EnvSnap> list, long shift)
+        {
+            var copy = JsonSerializer.Deserialize<List<EnvSnap>>(JsonSerializer.Serialize(list ?? new List<EnvSnap>()));
+            foreach (var e in copy)
+            {
+                foreach (var p in e.points ?? new List<EnvPointSnap>())
+                {
+                    p.x -= shift;
+                }
+            }
+            return copy;
+        }
+
         private static bool SameFx(List<FxOut> now, List<FxSnap> old)
         {
             old ??= new List<FxSnap>();
@@ -2158,7 +3237,7 @@ namespace ScriptPortal.Vegas
             {
                 var n = now[i];
                 var o = old[i];
-                if (n.id == 0 || n.id != o.id || n.bypass != o.bypass)
+                if (n.id == 0 || n.id != o.id || n.bypass != o.bypass || n.ofx_params != null)
                 {
                     return false;
                 }
@@ -2303,6 +3382,34 @@ namespace ScriptPortal.Vegas
                     long fi = Ticks(ev.FadeIn.Length), fo = Ticks(ev.FadeOut.Length);
                     var takesNow = TakesOut(ev);
                     int activeNow = ev.Takes.IndexOf(ev.ActiveTake);
+                    if (ev._isNew && ev._copyOf != 0)
+                    {
+                        // cópia (Split/Copy) de um evento do projeto: o Neoveg clona a
+                        // origem; efeitos e envelopes só vão se o script os mudou
+                        var fxCopy = FxOutList(ev.Effects);
+                        var envCopy = EnvOutList(ev.Envelopes);
+                        evOut.Add(new EventOut
+                        {
+                            is_new = true,
+                            copy_of = ev._copyOf,
+                            shift = ev._shift,
+                            selected = ev.Selected,
+                            name = ev.Name ?? "",
+                            start = st,
+                            length = ln,
+                            mute = ev.Mute,
+                            locked = ev.Locked,
+                            fade_in = fi,
+                            fade_out = fo,
+                            takes = takesNow,
+                            active_take = activeNow,
+                            rate_num = ev._rateNum,
+                            rate_den = ev._rateDen,
+                            effects = SameFx(fxCopy, ShiftFx(ev._snap?.effects, ev._shift)) ? null : fxCopy,
+                            envelopes = SameEnv(envCopy, ShiftEnv(ev._snap?.envelopes, ev._shift)) ? null : envCopy
+                        });
+                        continue;
+                    }
                     if (ev._isNew)
                     {
                         // evento criado pelo script: vai inteiro, sem id
@@ -2353,7 +3460,9 @@ namespace ScriptPortal.Vegas
                         takes = takesChanged ? takesNow : null,
                         active_take = takesChanged ? activeNow : (int?)null,
                         effects = SameFx(fxNow, oe.effects) ? null : fxNow,
-                        envelopes = SameEnv(envNow, oe.envelopes) ? null : envNow
+                        envelopes = SameEnv(envNow, oe.envelopes) ? null : envNow,
+                        rate_num = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateNum : (ulong?)null,
+                        rate_den = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateDen : (ulong?)null
                     });
                 }
                 if (cur._origIndex >= 0)
@@ -2502,6 +3611,9 @@ namespace ScriptPortal.Vegas
         public ulong media_id { get; set; }
         public long offset { get; set; }
         public string name { get; set; }
+        public long? sub_start { get; set; }
+        public long? sub_length { get; set; }
+        public bool reverse { get; set; }
     }
 
     internal sealed class FxParamSnap
@@ -2529,6 +3641,25 @@ namespace ScriptPortal.Vegas
         public string preset { get; set; }
         public List<FxParamSnap> parameters { get; set; }
         public List<FxKeySnap> keyframes { get; set; }
+        public List<OfxParamSnap> ofx_params { get; set; }
+    }
+
+    internal sealed class OfxKeySnap
+    {
+        public long time { get; set; }
+        public double[] values { get; set; }
+    }
+
+    internal sealed class OfxParamSnap
+    {
+        public string name { get; set; }
+        public string label { get; set; }
+        public string kind { get; set; }
+        public double[] values { get; set; }
+        public double display_min { get; set; }
+        public double display_max { get; set; }
+        public List<string> choices { get; set; }
+        public List<OfxKeySnap> keys { get; set; }
     }
 
     internal sealed class PluginSnap
@@ -2553,6 +3684,8 @@ namespace ScriptPortal.Vegas
         public int active_take { get; set; }
         public List<FxSnap> effects { get; set; }
         public List<EnvSnap> envelopes { get; set; }
+        public ulong rate_num { get; set; } = 1;
+        public ulong rate_den { get; set; } = 1;
     }
 
     internal sealed class TrackSnap
@@ -2593,6 +3726,17 @@ namespace ScriptPortal.Vegas
         public ulong ui_fn { get; set; }
         public ulong probe_token { get; set; }
         public string project_path { get; set; }
+        public int width { get; set; }
+        public int height { get; set; }
+        public ulong render_fn { get; set; }
+        public List<RenderFormatSnap> render_formats { get; set; }
+    }
+
+    internal sealed class RenderFormatSnap
+    {
+        public int index { get; set; }
+        public string name { get; set; }
+        public string ext { get; set; }
     }
 
     internal sealed class FxParamOut
@@ -2616,6 +3760,7 @@ namespace ScriptPortal.Vegas
         public string preset { get; set; }
         public List<FxParamOut> parameters { get; set; }
         public List<FxKeyOut> keyframes { get; set; }
+        public List<OfxParamSnap> ofx_params { get; set; }
     }
 
     internal sealed class EventOut
@@ -2634,6 +3779,10 @@ namespace ScriptPortal.Vegas
         public int? active_take { get; set; }
         public List<FxOut> effects { get; set; }
         public List<EnvOut> envelopes { get; set; }
+        public ulong? copy_of { get; set; }
+        public long shift { get; set; }
+        public ulong? rate_num { get; set; }
+        public ulong? rate_den { get; set; }
     }
 
     internal sealed class TrackOut
@@ -2997,6 +4146,99 @@ const MAX_SCRIPT_IMPORTS: usize = 64;
 /// Limite do caminho recebido do script, em bytes.
 pub(crate) const MAX_PROBE_PATH_BYTES: usize = 32 * 1024;
 
+/// Maior pedido de render vindo do script.
+pub(crate) const MAX_RENDER_REQUEST_BYTES: usize = 64 * 1024;
+
+/// Projeto de cada execução, como estava quando o script começou (`Vegas.Render`).
+static RENDER_RUNS: Mutex<BTreeMap<u64, Arc<neoveg_engine::model::Project>>> =
+    Mutex::new(BTreeMap::new());
+
+fn render_runs() -> MutexGuard<'static, BTreeMap<u64, Arc<neoveg_engine::model::Project>>> {
+    RENDER_RUNS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Pedido de `Vegas.Render`: arquivo, trecho (ticks) e formato (`RenderFormat::ALL`).
+#[derive(Deserialize)]
+struct ScriptRenderRequest {
+    output_file: String,
+    start: i64,
+    length: i64,
+    format: usize,
+}
+
+#[derive(Serialize)]
+struct ScriptRenderReply {
+    ok: bool,
+    error: String,
+}
+
+/// `Vegas.Render`: renderiza o trecho do projeto (como estava no começo do
+/// script) para o arquivo pedido, com o mesmo motor do `--render`. Responde
+/// `{ok, error}` em JSON; nunca entra em pânico (§0).
+pub(crate) fn render_for_script(token: u64, raw: &[u8]) -> Vec<u8> {
+    let reply = match render_inner(token, raw) {
+        Ok(()) => ScriptRenderReply {
+            ok: true,
+            error: String::new(),
+        },
+        Err(e) => ScriptRenderReply {
+            ok: false,
+            error: truncate_str(&e, 1024),
+        },
+    };
+    serde_json::to_vec(&reply).unwrap_or_default()
+}
+
+fn render_inner(token: u64, raw: &[u8]) -> Result<(), String> {
+    use neoveg_engine::render::{self, RenderFormat, RenderProgress, RenderSettings};
+    let req: ScriptRenderRequest =
+        serde_json::from_slice(raw).map_err(|e| format!("pedido de render inválido: {e}"))?;
+    let project = render_runs()
+        .get(&token)
+        .cloned()
+        .ok_or("render fora de uma execução de script")?;
+    let format = *RenderFormat::ALL
+        .get(req.format)
+        .ok_or("RenderTemplate desconhecido")?;
+    let out = PathBuf::from(req.output_file.trim());
+    if out.as_os_str().is_empty() {
+        return Err("RenderArgs.OutputFile vazio".into());
+    }
+    if !out
+        .parent()
+        .is_some_and(|d| d.as_os_str().is_empty() || d.is_dir())
+    {
+        return Err(format!("a pasta de '{}' não existe", out.display()));
+    }
+    if req.start < 0 || req.length <= 0 {
+        return Err("trecho de render vazio ou negativo".into());
+    }
+    let start = Ticks::from_raw(req.start);
+    let end = Ticks::from_raw(
+        req.start
+            .checked_add(req.length)
+            .ok_or("fim do render fora do limite")?,
+    );
+    let cache = media::MediaCache::default();
+    for m in &project.media {
+        let mut m = m.clone();
+        if let Ok(imp) = media::load_entry(&mut m) {
+            cache.insert(m.id, imp.entry);
+        }
+    }
+    let settings = RenderSettings {
+        format,
+        path: out,
+        width: project.settings.width,
+        height: project.settings.height,
+        start,
+        end,
+        ..RenderSettings::default()
+    };
+    render::run(&project, &cache, &settings, &RenderProgress::default())
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// Mídia importada por execução de script. Só entra no projeto se o script
 /// terminar sem erro (§0: nada muda num script que falha).
 static PROBE_RUNS: Mutex<BTreeMap<u64, Vec<MediaItem>>> = Mutex::new(BTreeMap::new());
@@ -3029,6 +4271,7 @@ impl ProbeRun {
 impl Drop for ProbeRun {
     fn drop(&mut self) {
         probe_runs().remove(&self.0);
+        render_runs().remove(&self.0);
         ui_runs().remove(&self.0);
     }
 }
@@ -3159,6 +4402,8 @@ fn build_snapshot(
                 .events
                 .iter()
                 .map(|e| ScriptEventSnap {
+                    rate_num: e.rate.num,
+                    rate_den: e.rate.den,
                     id: e.id,
                     name: e.name.clone(),
                     start: e.start.0,
@@ -3279,6 +4524,18 @@ fn build_snapshot(
         probe_fn: dotnet_host::media_probe_fn_addr(),
         probe_token,
         ui_fn: dotnet_host::ui_request_fn_addr(),
+        render_fn: dotnet_host::render_fn_addr(),
+        render_formats: neoveg_engine::render::RenderFormat::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, f)| ScriptRenderFormatSnap {
+                index,
+                name: f.name_in(lang).to_string(),
+                ext: f.ext().to_string(),
+            })
+            .collect(),
+        width: session.project.settings.width,
+        height: session.project.settings.height,
         project_path: session
             .path
             .as_ref()
@@ -3366,6 +4623,7 @@ fn fx_snaps(list: &[FxInstance], lang: neoveg_common::Language) -> Vec<ScriptFxS
                 .collect();
 
             ScriptFxSnap {
+                ofx_params: ofx_param_snaps(f, lang),
                 id: f.id,
                 unique_id,
                 name,
@@ -3552,6 +4810,10 @@ fn script_effects(
                     p.set_curve(t, curve, Ticks::from_millis_i64(5));
                 }
             }
+        }
+
+        if let Some(list) = &f.ofx_params {
+            apply_ofx_params(&mut fx, list)?;
         }
 
         out.push(fx);
@@ -3950,7 +5212,59 @@ fn apply_event_changes(
     if ev.fade_in.len > ev.length || ev.fade_out.len > ev.length {
         return Err(bad("fade maior que o evento"));
     }
+    match (o.rate_num, o.rate_den) {
+        (Some(n), Some(d)) => {
+            // TrackEvent.PlaybackRate: maior que zero e até 4x, como no VEGAS
+            if n == 0 || d == 0 || n > d.saturating_mul(4) {
+                return Err(bad("velocidade de reprodução fora de (0, 4]"));
+            }
+            ev.rate = neoveg_common::time::Rate::from_ratio(n, d)
+                .ok_or_else(|| bad("velocidade de reprodução inválida"))?;
+        }
+        (None, None) => {}
+        _ => return Err(bad("velocidade de reprodução incompleta")),
+    }
     Ok(())
+}
+
+/// Conteúdo de uma cópia (`TrackEvent.Split`/`Copy`): id novo, efeitos com ids
+/// novos, fora de grupo e sem transição; com `shift` > 0 (a parte da direita de
+/// um Split) o Pan/Crop, os quadros-chave dos efeitos e os envelopes andam junto,
+/// como na divisão do programa (`split_event_in_track`).
+fn script_copy_content(
+    src: &neoveg_engine::model::Event,
+    shift: i64,
+) -> Result<neoveg_engine::model::Event, NeovegError> {
+    if shift < 0 || shift >= src.length.0 {
+        return Err(bad("deslocamento da cópia fora do evento"));
+    }
+    let d = Ticks::from_raw(shift);
+    let mut ev = src.clone();
+    ev.id = neoveg_engine::model::new_id();
+    ev.group = None;
+    ev.transition = None;
+    for k in &mut ev.pan_crop.keys {
+        k.t -= d;
+    }
+    ev.fx = ev
+        .fx
+        .iter()
+        .map(|f| {
+            let mut f = f.duplicate();
+            for p in &mut f.params {
+                for k in &mut p.keys {
+                    k.0 -= d;
+                }
+            }
+            f
+        })
+        .collect();
+    for env in &mut ev.envelopes {
+        for p in &mut env.points {
+            p.t -= d;
+        }
+    }
+    Ok(ev)
 }
 
 /// Takes informados pelo script, validados (§0.4): a mídia existe e é do
@@ -3959,6 +5273,7 @@ fn script_takes(
     list: &[ScriptTakeOut],
     kind: TrackKind,
     media: &[MediaItem],
+    total: Ticks,
 ) -> Result<Vec<Take>, NeovegError> {
     if list.is_empty() {
         return Err(bad(
@@ -3985,11 +5300,38 @@ fn script_takes(
             }
             Ok(Take {
                 media_id: m.id,
-                offset: script_ticks(t.offset, "offset do take")?,
+                offset: take_media_offset(t, total)?,
                 name: truncate_str(t.name.trim(), 256),
             })
         })
         .collect()
+}
+
+/// Offset na mídia-mãe de um take. Num `Subclip` o offset do script conta a
+/// partir do início do trecho; invertido, o trecho é lido de trás para frente e
+/// o evento toca `total` (duração × velocidade) de mídia, como em
+/// `Event::media_time` com `reverse`. Antes do começo da mídia, fica em zero.
+fn take_media_offset(t: &ScriptTakeOut, total: Ticks) -> Result<Ticks, NeovegError> {
+    let x = script_ticks(t.offset, "offset do take")?;
+    let Some(start) = t.sub_start else {
+        return Ok(x);
+    };
+    let start = script_ticks(start, "início do subclipe")?;
+    let len = script_ticks(t.sub_length.unwrap_or(0), "duração do subclipe")?;
+    if t.reverse {
+        Ok((start + len - x - total).max(Ticks::ZERO))
+    } else {
+        Ok(start + x)
+    }
+}
+
+/// Com algum take de `Subclip` na lista, o evento toca invertido quando o take
+/// ativo é de um subclipe invertido. Sem subclipes, a inversão não muda.
+fn subclip_reverse(list: &[ScriptTakeOut], active: usize) -> Option<bool> {
+    list.iter().any(|t| t.sub_start.is_some()).then(|| {
+        list.get(active)
+            .is_some_and(|t| t.sub_start.is_some() && t.reverse)
+    })
 }
 
 /// Índice do take ativo informado pelo script, dentro da lista.
@@ -4007,12 +5349,17 @@ fn new_script_event(
     kind: TrackKind,
     media: &[MediaItem],
 ) -> Result<neoveg_engine::model::Event, NeovegError> {
-    let list = script_takes(eo.takes.as_deref().unwrap_or(&[]), kind, media)?;
-    let active = script_active(eo.active_take, list.len())?;
-    let m = list
+    let raw = eo.takes.as_deref().unwrap_or(&[]);
+    if raw.is_empty() {
+        return Err(bad(
+            "evento sem take: use AddTake com uma mídia que está no projeto",
+        ));
+    }
+    let active = script_active(eo.active_take, raw.len())?;
+    let m = raw
         .get(active)
         .and_then(|t| media.iter().find(|m| m.id == t.media_id))
-        .ok_or_else(|| NeovegError::Internal("take ativo sem mídia".into()))?;
+        .ok_or_else(|| bad("take com uma mídia que não está no projeto"))?;
     let start = script_ticks(eo.start.unwrap_or(0), "início do evento")?;
     let mut ev = neoveg_engine::model::Event::new(m, start, Ticks::from_raw(1));
     let o = ScriptEventOut {
@@ -4022,11 +5369,18 @@ fn new_script_event(
         locked: eo.locked,
         fade_in: eo.fade_in,
         fade_out: eo.fade_out,
+        rate_num: eo.rate_num,
+        rate_den: eo.rate_den,
         ..Default::default()
     };
     apply_event_changes(&mut ev, &o)?;
+    let total = ev.rate.scale_ticks(ev.length);
+    let list = script_takes(raw, kind, media, total)?;
     if !takes::replace_takes(&mut ev, list, active) {
         return Err(NeovegError::Internal("lista de takes recusada".into()));
+    }
+    if let Some(r) = subclip_reverse(raw, active) {
+        ev.reverse = r;
     }
     Ok(ev)
 }
@@ -4102,6 +5456,40 @@ fn rebuild_tracks(
         }
         let mut events = Vec::with_capacity(t.events.len());
         for eo in &t.events {
+            if let (true, Some(src_id)) = (eo.is_new, eo.copy_of) {
+                let Some((kind, src)) = pool.get(&src_id) else {
+                    return Err(bad(format!("evento de origem desconhecido: {src_id}")));
+                };
+                if *kind != tr.kind {
+                    return Err(bad(
+                        "cópia de evento de vídeo em trilha de áudio, ou o contrário",
+                    ));
+                }
+                let mut ev = script_copy_content(src, eo.shift)?;
+                apply_event_changes(&mut ev, eo)?;
+                if let Some(list) = &eo.effects {
+                    ev.fx = script_effects(list, &ev.fx, video, "evento")?;
+                }
+                if let Some(list) = &eo.envelopes {
+                    ev.envelopes = script_envelopes(list, &ev.envelopes, tr.kind)?;
+                }
+                if let Some(raw) = &eo.takes {
+                    let total = ev.rate.scale_ticks(ev.length);
+                    let list = script_takes(raw, tr.kind, media, total)?;
+                    let a = script_active(eo.active_take, list.len())?;
+                    if !takes::replace_takes(&mut ev, list, a) {
+                        return Err(NeovegError::Internal("lista de takes recusada".into()));
+                    }
+                    if let Some(r) = subclip_reverse(raw, a) {
+                        ev.reverse = r;
+                    }
+                }
+                if eo.selected {
+                    new_selected.push(ev.id);
+                }
+                events.push(ev);
+                continue;
+            }
             if eo.is_new {
                 let mut ev = new_script_event(eo, tr.kind, media)?;
                 if let Some(list) = &eo.effects {
@@ -4133,11 +5521,15 @@ fn rebuild_tracks(
             if let Some(list) = &eo.envelopes {
                 ev.envelopes = script_envelopes(list, &ev.envelopes, tr.kind)?;
             }
-            if let Some(list) = &eo.takes {
-                let list = script_takes(list, tr.kind, media)?;
+            if let Some(raw) = &eo.takes {
+                let total = ev.rate.scale_ticks(ev.length);
+                let list = script_takes(raw, tr.kind, media, total)?;
                 let a = script_active(eo.active_take, list.len())?;
                 if !takes::replace_takes(&mut ev, list, a) {
                     return Err(NeovegError::Internal("lista de takes recusada".into()));
+                }
+                if let Some(r) = subclip_reverse(raw, a) {
+                    ev.reverse = r;
                 }
             } else if eo.active_take.is_some() {
                 let a = script_active(eo.active_take, takes::take_count(&ev))?;
@@ -4402,6 +5794,7 @@ pub fn run_cs_script_impl(
     let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
     // mídia importada pelo script (AddMedia) fica aqui até o fim da execução
     let probe = ProbeRun::start(seq);
+    render_runs().insert(seq, Arc::new(session.project.clone()));
     if let Some(ui) = &options.ui {
         ui_runs().insert(seq, Arc::clone(ui));
     }
@@ -4576,6 +5969,7 @@ mod efeitos_envelopes_tests {
             preset: None,
             parameters: None,
             keyframes: None,
+            ofx_params: None,
         }
     }
 
@@ -4714,6 +6108,7 @@ mod efeitos_envelopes_tests {
 
         // Modificar parâmetro pelo nome e adicionar keyframes com curvas
         let mod_out = ScriptFxOut {
+            ofx_params: None,
             id: blur.id,
             unique_id: "".into(),
             bypass: false,
@@ -4795,6 +6190,8 @@ mod efeitos_envelopes_tests {
             active_take: 0,
             effects: vec![],
             envelopes: ev.envelopes.iter().map(env_snap).collect(),
+            rate_num: 1,
+            rate_den: 1,
         };
         assert_eq!(snap.envelopes.len(), 1);
         assert_eq!(snap.envelopes[0].kind, "Volume");

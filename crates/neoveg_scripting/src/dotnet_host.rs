@@ -432,6 +432,31 @@ pub fn ui_request_fn_addr() -> u64 {
     f as usize as u64
 }
 
+/// Ponto de entrada que a ponte C# chama para renderizar durante o script
+/// (`Vegas.Render`). Bloqueia até o arquivo ficar pronto.
+extern "C" fn render_entry(
+    token: u64,
+    req_ptr: *const u8,
+    req_len: i32,
+    out_ptr: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    ffi_round_trip(
+        req_ptr,
+        req_len,
+        out_ptr,
+        out_cap,
+        crate::vegas_cs::MAX_RENDER_REQUEST_BYTES,
+        |req| crate::vegas_cs::render_for_script(token, req),
+    )
+}
+
+/// Endereço de [`render_entry`], passado à ponte C# no snapshot.
+pub fn render_fn_addr() -> u64 {
+    let f: MediaProbeFn = render_entry;
+    f as usize as u64
+}
+
 /// Endereço de [`media_probe_entry`], passado à ponte C# no snapshot.
 pub fn media_probe_fn_addr() -> u64 {
     let f: MediaProbeFn = media_probe_entry;

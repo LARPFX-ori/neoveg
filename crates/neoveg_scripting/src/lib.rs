@@ -1413,6 +1413,286 @@ public class EntryPoint
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// TrackEvent.Split com PlaybackRate 2: as duas partes, fades nas pontas, o
+    /// take da direita mais adiante na mídia (2x) e o Pan/Crop deslocado.
+    #[test]
+    fn script_divide_evento_com_split() {
+        use neoveg_engine::time::Ticks;
+        let mut p = projeto_com_takes();
+        // quadro-chave de Pan/Crop em 2 s, para conferir o deslocamento
+        let mut k = p.tracks[0].events[0].pan_crop.keys[0].clone();
+        k.t = Ticks::from_secs_i64(2);
+        p.tracks[0].events[0].pan_crop.keys.push(k);
+        let (a, b) = (p.media[0].id, p.media[1].id);
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var ev = vegas.Project.Tracks[0].Events[0];
+        ev.FadeIn.Length = Timecode.FromSeconds(1);
+        ev.FadeOut.Length = Timecode.FromSeconds(1);
+        ev.PlaybackRate = 2.0;
+        var right = ev.Split(Timecode.FromSeconds(1));
+        if (right.Start != Timecode.FromSeconds(1) || right.Length != Timecode.FromSeconds(3)) throw new System.Exception("partes");
+        if (vegas.Project.Tracks[0].Events.Count != 2 || right.Index != 1) throw new System.Exception("posição");
+        if (right.PlaybackRate != 2.0) throw new System.Exception("taxa");"#;
+        let Some((ctx, r)) = roda_script("split", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let pr = &ctx.session.project;
+        assert_eq!(pr.tracks[0].events.len(), 2);
+        let left = pr.event(id).expect("esquerda");
+        assert_eq!(left.length, Ticks::from_secs_i64(1));
+        assert_eq!(left.fade_in.len, Ticks::from_secs_i64(1));
+        assert_eq!(left.fade_out.len, Ticks::ZERO);
+        assert_eq!((left.rate.num, left.rate.den), (2, 1));
+        let right = pr.tracks[0]
+            .events
+            .iter()
+            .find(|e| e.id != id)
+            .expect("direita");
+        assert_eq!(right.start, Ticks::from_secs_i64(1));
+        assert_eq!(right.length, Ticks::from_secs_i64(3));
+        assert_eq!(right.fade_in.len, Ticks::ZERO);
+        assert_eq!(right.fade_out.len, Ticks::from_secs_i64(1));
+        assert_eq!((right.rate.num, right.rate.den), (2, 1));
+        // 1 s de evento a 2x = 2 s de mídia a mais em cada take
+        let list = neoveg_engine::takes::takes(right);
+        assert_eq!(
+            list.iter()
+                .map(|t| (t.media_id, t.offset))
+                .collect::<Vec<_>>(),
+            vec![(a, Ticks::from_secs_i64(2)), (b, Ticks::from_secs_i64(3))]
+        );
+        assert!(
+            right
+                .pan_crop
+                .keys
+                .iter()
+                .any(|k| k.t == Ticks::from_secs_i64(1)),
+            "o quadro-chave de 2 s fica em 1 s na parte da direita"
+        );
+        assert_eq!(ctx.session.undo.len(), 1, "um passo de Desfazer");
+    }
+
+    /// TrackEvent.Copy para outra posição, a cópia de uma cópia (Split depois de
+    /// Copy) e AdjustPlaybackRate mudando a duração.
+    #[test]
+    fn script_copia_evento_e_ajusta_velocidade() {
+        use neoveg_engine::time::Ticks;
+        let p = projeto_com_takes();
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var v = vegas.Project.Tracks[0];
+        var ev = v.Events[0];
+        var c = ev.Copy(v, Timecode.FromSeconds(10));
+        var c2 = c.Split(Timecode.FromSeconds(3));
+        ev.AdjustPlaybackRate(0.5, true);"#;
+        let Some((ctx, r)) = roda_script("copy", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let pr = &ctx.session.project;
+        let evs = &pr.tracks[0].events;
+        assert_eq!(evs.len(), 3);
+        let orig = pr.event(id).expect("original");
+        // 4 s a 1x passam a 8 s a 0,5x
+        assert_eq!(orig.length, Ticks::from_secs_i64(8));
+        assert_eq!((orig.rate.num, orig.rate.den), (1, 2));
+        let at = |s: i64| {
+            evs.iter()
+                .find(|e| e.start == Ticks::from_secs_i64(s))
+                .expect("evento")
+        };
+        assert_eq!(at(10).length, Ticks::from_secs_i64(3));
+        assert_eq!(at(13).length, Ticks::from_secs_i64(1));
+        assert_eq!(
+            at(13).offset,
+            Ticks::from_secs_i64(3),
+            "cópia da cópia com offset somado"
+        );
+        assert!(evs.iter().filter(|e| e.id == id).count() == 1);
+    }
+
+    /// Velocidade fora de (0, 4] é recusada no script, sem mudar o projeto.
+    #[test]
+    fn script_recusa_velocidade_invalida() {
+        let p = projeto_com_takes();
+        let before = p.tracks[0].events[0].rate;
+        let corpo = r#"
+        vegas.Project.Tracks[0].Events[0].PlaybackRate = 5.0;"#;
+        let Some((ctx, r)) = roda_script("rate_bad", corpo, p) else {
+            return;
+        };
+        assert!(r.is_err());
+        assert_eq!(ctx.session.project.tracks[0].events[0].rate, before);
+        assert!(ctx.session.undo.is_empty());
+    }
+
+    /// Subclip invertido como take ativo (o Stutter faz isso): o evento passa a
+    /// tocar invertido a mídia-mãe, no trecho certo. Também Media.Title e
+    /// Project.Video.
+    #[test]
+    fn script_usa_subclip_invertido_como_take() {
+        use neoveg_engine::time::Ticks;
+        let p = projeto_com_takes();
+        let a = p.media[0].id;
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var ev = vegas.Project.Tracks[0].Events[0];
+        Media a = ev.ActiveTake.Media;
+        if (a.Title != "a.avi") throw new System.Exception("Title: " + a.Title);
+        if (vegas.Project.Video.Width <= 0 || vegas.Project.Video.Height <= 0 || vegas.Project.Video.FrameRate <= 0)
+            throw new System.Exception("Project.Video");
+        var rev = new Subclip(a.FilePath, Timecode.FromSeconds(10), Timecode.FromSeconds(20), true, a.Title + " (reversed)");
+        if (!rev.IsReversed || rev.ParentMedia != a || rev.Length != Timecode.FromSeconds(20))
+            throw new System.Exception("subclipe");
+        bool inPool = false;
+        foreach (Media m in vegas.Project.MediaPool) { if (m is Subclip) inPool = true; }
+        if (!inPool) throw new System.Exception("subclipe fora do MediaPool");
+        var take = ev.AddTake(rev.Streams[ev.ActiveTake.MediaStream.Index], true);
+        take.Offset = Timecode.FromSeconds(5);"#;
+        let Some((ctx, r)) = roda_script("subclip", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let ev = ctx.session.project.event(id).expect("evento");
+        assert!(ev.reverse, "take ativo invertido inverte o evento");
+        assert_eq!(ev.media_id, a, "toca a mídia-mãe");
+        // trecho 10..30 s lido de trás para frente, 5 s adiante, evento de 4 s
+        assert_eq!(ev.offset, Ticks::from_secs_i64(21));
+        assert_eq!(neoveg_engine::takes::takes(ev).len(), 3);
+        assert_eq!(
+            ctx.session.project.media.len(),
+            3,
+            "o subclipe não vira mídia do projeto"
+        );
+    }
+
+    /// Subclip fora da mídia é recusado no script, sem mudar o projeto.
+    #[test]
+    fn script_recusa_subclip_fora_da_midia() {
+        let p = projeto_com_takes();
+        let corpo = r#"
+        Media a = vegas.Project.MediaPool.Find("a.avi");
+        new Subclip(a.FilePath, Timecode.FromSeconds(50), Timecode.FromSeconds(20), false, "fora");"#;
+        let Some((ctx, r)) = roda_script("subclip_bad", corpo, p) else {
+            return;
+        };
+        assert!(r.is_err());
+        assert!(ctx.session.undo.is_empty());
+    }
+
+    /// Vegas.Renderers e Vegas.Render: renderiza um trecho para o arquivo e
+    /// espera terminar; pasta inexistente volta Failed com o motivo.
+    #[test]
+    fn script_renderiza_trecho_com_render_args() {
+        if !find_dotnet_env().is_ok_and(|e| e.has_sdk) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_render_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("trecho.y4m");
+        let missing = dir.join("nao_existe").join("x.y4m");
+        let esc = |p: &std::path::Path| p.to_string_lossy().replace('\\', "\\\\");
+        let corpo = format!(
+            r#"
+        Renderer r = vegas.Renderers.FindByFileExtension("y4m");
+        if (r == null || r.Templates.Count == 0) throw new System.Exception("sem renderizador y4m");
+        RenderTemplate t = r.Templates[0];
+        if (vegas.Renderers.FindByRendererID(r.RendererID) != r || r.Templates.FindByName(t.Name) != t)
+            throw new System.Exception("busca");
+        var ok = vegas.Render(new RenderArgs {{ OutputFile = "{ok}", Start = new Timecode(), Length = Timecode.FromFrames(3), RenderTemplate = t }});
+        if (ok != RenderStatus.Complete) throw new System.Exception("render: " + vegas.LastRenderError);
+        var bad = vegas.Render(new RenderArgs {{ OutputFile = "{bad}", Length = Timecode.FromFrames(3), RenderTemplate = t }});
+        if (bad != RenderStatus.Failed || vegas.LastRenderError == "") throw new System.Exception("devia falhar");
+        vegas.ShowMessage(vegas.LastRenderError);"#,
+            ok = esc(&out),
+            bad = esc(&missing)
+        );
+        let Some((ctx, r)) = roda_script("render", &corpo, Project::new_default()) else {
+            return;
+        };
+        r.unwrap();
+        assert!(
+            std::fs::metadata(&out).is_ok_and(|m| m.len() > 0),
+            "arquivo renderizado"
+        );
+        assert_eq!(ctx.messages.len(), 1);
+        assert!(ctx.messages[0].contains("não existe"), "{:?}", ctx.messages);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Projeto com um efeito nativo de vídeo no evento, cujo primeiro parâmetro é
+    /// numérico (não liga/desliga).
+    fn projeto_com_efeito() -> Option<(Project, neoveg_engine::model::FxKind)> {
+        use neoveg_engine::model::{FxInstance, FxKind};
+        let kind = FxKind::VIDEO.into_iter().find(|k| {
+            !matches!(k, FxKind::Ofx | FxKind::Vst3)
+                && k.params()
+                    .first()
+                    .is_some_and(|s| !s.toggle && s.max > s.min)
+        })?;
+        let mut p = projeto_com_takes();
+        p.tracks[0].events[0].fx.push(FxInstance::new(kind));
+        Some((p, kind))
+    }
+
+    /// Effect.OFXEffect com parâmetros tipados: SetValueAtTime cria quadros-chave
+    /// no parâmetro do efeito nativo, como o Automator faz.
+    #[test]
+    fn script_anima_parametro_tipado_de_efeito() {
+        use neoveg_engine::time::Ticks;
+        let Some((p, kind)) = projeto_com_efeito() else {
+            return;
+        };
+        let spec = kind.params()[0];
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var fx = vegas.Project.Tracks[0].Events[0].Effects[0];
+        if (!fx.IsOFX) throw new System.Exception("efeito de vídeo é OFX");
+        var prm = fx.OFXEffect.Parameters[0] as OFXDoubleParameter;
+        if (prm == null) throw new System.Exception("primeiro parâmetro devia ser Double");
+        if (fx.OFXEffect.FindParameterByName(prm.Name) != prm) throw new System.Exception("busca");
+        prm.SetValueAtTime(Timecode.FromFrames(0), prm.DisplayMin);
+        prm.SetValueAtTime(Timecode.FromSeconds(1), prm.DisplayMax);
+        if (!prm.IsAnimated) throw new System.Exception("animado");
+        double mid = prm.GetValueAtTime(Timecode.FromMilliseconds(500));
+        if (mid <= prm.DisplayMin || mid >= prm.DisplayMax) throw new System.Exception("interpolação");"#;
+        let Some((ctx, r)) = roda_script("ofx_typed", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let ev = ctx.session.project.event(id).expect("evento");
+        let keys = &ev.fx[0].params[0].keys;
+        assert_eq!(
+            keys,
+            &vec![(Ticks::ZERO, spec.min), (Ticks::from_secs_i64(1), spec.max)]
+        );
+        assert_eq!(ctx.session.undo.len(), 1);
+    }
+
+    /// Valor não finito num parâmetro tipado recusa o script inteiro.
+    #[test]
+    fn script_recusa_valor_nao_finito_em_parametro_tipado() {
+        let Some((p, _)) = projeto_com_efeito() else {
+            return;
+        };
+        let before = p.tracks[0].events[0].fx[0].params[0].clone();
+        let corpo = r#"
+        var prm = (OFXDoubleParameter)vegas.Project.Tracks[0].Events[0].Effects[0].OFXEffect.Parameters[0];
+        prm.SetValueAtTime(Timecode.FromFrames(0), double.NaN);"#;
+        let Some((ctx, r)) = roda_script("ofx_nan", corpo, p) else {
+            return;
+        };
+        assert!(r.is_err());
+        assert_eq!(
+            ctx.session.project.tracks[0].events[0].fx[0].params[0],
+            before
+        );
+        assert!(ctx.session.undo.is_empty());
+    }
+
     /// AddVideoEvent/AddAudioEvent + AddTake criam eventos com mídia do
     /// projeto, com tempo exato e um passo de Desfazer.
     #[test]
