@@ -780,7 +780,7 @@ public class EntryPoint {
   public class CustomCommand {
     public CustomCommand(CommandCategory category, string name) {}
     public string DisplayName { get { return null; } set {} }
-    public void AddChild(CustomCommand child) {}
+    public bool AddChild(CustomCommand child) { return true; }
     public event System.EventHandler Invoked;
   }
 }
@@ -880,6 +880,90 @@ public class MarkerExtension : ICustomCommandModule {
         .unwrap_err()
         .to_string();
         assert!(err.contains("desconhecido"), "{err}");
+    }
+
+    /// `CustomCommand` com os membros da Scripting API Summary, numa `.dll` do
+    /// .NET Framework 4 (o VPFlow e o VPConsole usam): `AddChild` devolve
+    /// `Boolean`, `MenuItemName` vira o rótulo do menu e um módulo sem
+    /// construtor público sem parâmetros é ignorado, como no VEGAS.
+    #[cfg(windows)]
+    #[test]
+    fn extensao_usa_os_membros_de_custom_command() {
+        let (Ok(env), Some(csc)) = (find_dotnet_env(), net_framework_csc()) else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_extcc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("stub.cs");
+        std::fs::write(
+            &stub,
+            r#"namespace ScriptPortal.Vegas {
+  public enum CommandCategory { File, Edit, View, Insert, Tools, Options, Help }
+  public sealed class Vegas {}
+  public interface ICustomCommandModule {
+    void InitializeModule(Vegas vegas);
+    System.Collections.ICollection GetCustomCommands();
+  }
+  public class CustomCommand {
+    public CustomCommand(CommandCategory category, string name) {}
+    public string MenuItemName { get { return null; } set {} }
+    public bool CanAddToToolbar { get { return false; } set {} }
+    public bool CanAddToMenu { get { return false; } set {} }
+    public string MenuSelectMessage { get { return null; } set {} }
+    public uint ID { get { return 0; } }
+    public CustomCommand Parent { get { return null; } }
+    public bool AddChild(CustomCommand child) { return true; }
+    public bool HasChildren() { return false; }
+  }
+}
+"#,
+        )
+        .unwrap();
+        let api = dir.join("ScriptPortal.Vegas.dll");
+        csc_library(&csc, &api, &stub, &[]);
+        let src = dir.join("cc.cs");
+        std::fs::write(
+            &src,
+            r#"using ScriptPortal.Vegas;
+public class CcModule : ICustomCommandModule {
+  public void InitializeModule(Vegas v) {}
+  public System.Collections.ICollection GetCustomCommands() {
+    var root = new CustomCommand(CommandCategory.View, "CcRoot");
+    root.MenuItemName = "Rotulo do menu";
+    root.CanAddToToolbar = false;
+    root.MenuSelectMessage = "dica";
+    var child = new CustomCommand(CommandCategory.View, "CcChild");
+    if (!root.AddChild(child) || root.AddChild(child) || !root.HasChildren() || child.Parent != root)
+      throw new System.Exception("AddChild");
+    return new CustomCommand[] { root };
+  }
+}
+// sem construtor público sem parâmetros: o VEGAS não cria; o Neoveg também não
+public class SemConstrutor : ICustomCommandModule {
+  public SemConstrutor(int x) { throw new System.Exception("não devia ser criado"); }
+  public void InitializeModule(Vegas v) {}
+  public System.Collections.ICollection GetCustomCommands() { return null; }
+}
+"#,
+        )
+        .unwrap();
+        let dll = dir.join("CcExtension.dll");
+        csc_library(&csc, &dll, &src, &[&api]);
+        let ctx = ScriptContext::new(Project::new_default());
+        let loaded = load_extensions(&[dll], &ctx.session).unwrap();
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let ours: Vec<_> = loaded
+            .commands
+            .iter()
+            .filter(|c| c.extension == "CcExtension")
+            .collect();
+        assert_eq!(ours.len(), 2);
+        assert_eq!(ours[0].display_name, "Rotulo do menu");
+        assert_eq!(ours[1].parent.as_deref(), Some(ours[0].id.as_str()));
     }
 
     /// Manifesto de extensão em código-fonte vem da internet (pacote da loja):

@@ -1764,6 +1764,29 @@ namespace ScriptPortal.Vegas
     // Nó da árvore de plug-ins (Vegas.VideoFX / Vegas.AudioFX). Os efeitos
     // nativos do Neoveg têm UniqueID igual ao identificador interno (ex.:
     // "GaussianBlur"); FindChildByName aceita o nome mostrado ou o UniqueID.
+    // OFXBase e OFXPlugIn (Scripting API Summary). EffectType ficou de fora: a
+    // documentação não descreve o enum OFXEffectType.
+    public abstract class OFXBase
+    {
+        public string Label { get; internal set; } = "";
+        public string Grouping { get; internal set; } = "";
+        public string PlugInPath { get; internal set; } = "";
+        public Version Version { get; internal set; } = new Version(1, 0);
+        public bool Equals(OFXBase that) => ReferenceEquals(this, that);
+        public override bool Equals(object that) => ReferenceEquals(this, that);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+    }
+
+    public sealed class OFXPlugIn : OFXBase
+    {
+        internal OFXPlugIn() { }
+        public bool Equals(OFXPlugIn that) => ReferenceEquals(this, that);
+        public override bool Equals(object that) => ReferenceEquals(this, that);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+        public static bool operator ==(OFXPlugIn a, OFXPlugIn b) => ReferenceEquals(a, b);
+        public static bool operator !=(OFXPlugIn a, OFXPlugIn b) => !ReferenceEquals(a, b);
+    }
+
     public sealed class PlugInNode : IEnumerable<PlugInNode>
     {
         public static bool operator ==(PlugInNode a, PlugInNode b) => ReferenceEquals(a, b);
@@ -1785,6 +1808,12 @@ namespace ScriptPortal.Vegas
         public bool IsDisabled => false;
         public bool IsPackage => false;
         public bool IsAutomatable => false;
+        // PlugInNode.OFXPlugIn (Scripting API Summary): o plug-in OFX deste nó
+        private OFXPlugIn _ofx;
+        public OFXPlugIn OFXPlugIn => !IsOFX ? null : _ofx ??= new OFXPlugIn { Label = Name, Grouping = Group };
+        // PlugInNode.Presets (Scripting API Summary). Vazio: o Neoveg ainda não
+        // lista os presets dos plug-ins para os scripts.
+        public EffectPresets Presets { get; } = new EffectPresets();
         public PlugInNode GetChild(int index) => index >= 0 && index < _children.Count ? _children[index] : null;
 
         public PlugInNode FindChildByName(string name)
@@ -1907,6 +1936,22 @@ namespace ScriptPortal.Vegas
         }
     }
 
+    // EffectPreset e EffectPresets (Scripting API Summary).
+    public sealed class EffectPreset
+    {
+        internal EffectPreset(string name, int index) { Name = name ?? ""; Index = index; }
+        public string Name { get; }
+        public int Index { get; }
+        public override string ToString() => Name;
+    }
+
+    public sealed class EffectPresets : BaseList<EffectPreset>
+    {
+        internal EffectPresets() { }
+        public bool IsFixedSize => true;
+        public bool IsReadOnly => true;
+    }
+
     public sealed class Effect
     {
         public static bool operator ==(Effect a, Effect b) => ReferenceEquals(a, b);
@@ -1967,6 +2012,25 @@ namespace ScriptPortal.Vegas
                     Keyframes[0].Preset = _preset;
                 }
             }
+        }
+
+        // Effect.Presets e CurrentPreset (Scripting API Summary): os presets do
+        // plug-in; o atual é o de nome igual a Preset, se houver
+        public EffectPresets Presets => PlugIn?.Presets ?? new EffectPresets();
+        public EffectPreset CurrentPreset
+        {
+            get
+            {
+                foreach (var p in Presets)
+                {
+                    if (p.Name == Preset)
+                    {
+                        return p;
+                    }
+                }
+                return null;
+            }
+            set => Preset = value?.Name ?? "";
         }
 
         public EffectKeyframes Keyframes { get; } = new EffectKeyframes();
@@ -4279,21 +4343,41 @@ namespace ScriptPortal.Vegas
             Name = name ?? "";
             DisplayName = Name;
         }
+        // membros da Scripting API Summary (CustomCommand); uma .dll compilada
+        // para o VEGAS acha cada um pela assinatura exata
         public CommandCategory Category { get; }
         public string Name { get; }
+        public string FullName => Parent == null ? Name : Parent.FullName + "." + Name;
         public string DisplayName { get; set; }
+        public string FullDisplayName => Parent == null ? DisplayName : Parent.FullDisplayName + " > " + DisplayName;
+        public CustomCommand Parent { get; private set; }
+        public UInt32 ID { get; internal set; }
+        public string MenuItemName { get; set; }
         public string IconFile { get; set; } = "";
+        public string MenuSelectMessage { get; set; } = "";
         public string HelpText { get; set; } = "";
+        public bool CanAddToKeybindings { get; set; } = true;
+        public bool CanAddToToolbar { get; set; } = true;
+        public bool CanAddToMenu { get; set; } = true;
         public bool Checked { get; set; }
         public bool Enabled { get; set; } = true;
         public System.Collections.Generic.List<CustomCommand> Children { get; } = new System.Collections.Generic.List<CustomCommand>();
-        public void AddChild(CustomCommand child)
+        public bool HasChildren() => Children.Count > 0;
+        public bool AddChild(CustomCommand child)
         {
-            if (child != null)
+            if (child == null || child == this || Children.Contains(child))
             {
-                Children.Add(child);
+                return false;
             }
+            child.Parent = this;
+            Children.Add(child);
+            return true;
         }
+        public ICollection<CustomCommand> GetChildren() => Children;
+        public void InvokeCommand(string argument) => RaiseInvoked();
+        // rótulo do menu: MenuItemName quando a extensão define
+        internal string MenuLabel => !string.IsNullOrWhiteSpace(MenuItemName) ? MenuItemName
+            : string.IsNullOrWhiteSpace(DisplayName) ? Name : DisplayName;
         public event EventHandler Invoked;
         public event EventHandler MenuPopup;
         public event EventHandler MenuItemChecked;
@@ -4875,11 +4959,13 @@ namespace ScriptPortal.Vegas
             string ext = Path.GetFileNameWithoutExtension(full);
             foreach (var t in types)
             {
-                if (t == null || t.IsAbstract || !typeof(ICustomCommandModule).IsAssignableFrom(t))
+                // como no VEGAS: só módulos com construtor público sem parâmetros
+                if (t == null || t.IsAbstract || !typeof(ICustomCommandModule).IsAssignableFrom(t)
+                    || t.GetConstructor(Type.EmptyTypes) == null)
                 {
                     continue;
                 }
-                var module = (ICustomCommandModule)Activator.CreateInstance(t, nonPublic: true);
+                var module = (ICustomCommandModule)Activator.CreateInstance(t);
                 module.InitializeModule(s_vegas);
                 s_modules.Add(module);
                 var cmds = module.GetCustomCommands();
@@ -4903,13 +4989,14 @@ namespace ScriptPortal.Vegas
             {
                 throw new InvalidOperationException("extensões demais: limite de " + MaxCommands + " comandos");
             }
+            c.ID = (uint)s_list.Count + 1;
             c._id = "ext." + s_list.Count;
             s_commands[c._id] = c;
             s_list.Add(new ExtCommandOut
             {
                 id = c._id,
                 name = c.Name,
-                display_name = string.IsNullOrWhiteSpace(c.DisplayName) ? c.Name : c.DisplayName,
+                display_name = c.MenuLabel,
                 category = c.Category.ToString(),
                 parent = parent,
                 extension = ext,
