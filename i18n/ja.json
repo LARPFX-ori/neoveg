@@ -1118,6 +1118,7 @@
   "Recarregar extensões": "拡張機能を再読み込み",
   "Abrir pasta de extensões": "拡張機能フォルダーを開く",
   "Executando extensão: {name}": "拡張機能を実行中: {name}",
+  "Mudança da extensão descartada: o projeto mudou ao mesmo tempo": "拡張機能の変更を破棄しました: 同時にプロジェクトが変更されました",
   "Executar": "実行",
   "Executar script (.cs/.dll)...": "スクリプトを実行 (.cs/.dll)...",
   "Exibir": "表示",

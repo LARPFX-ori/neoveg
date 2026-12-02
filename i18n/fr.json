@@ -1118,6 +1118,7 @@
   "Recarregar extensões": "Recharger les extensions",
   "Abrir pasta de extensões": "Ouvrir le dossier des extensions",
   "Executando extensão: {name}": "Exécution de l'extension : {name}",
+  "Mudança da extensão descartada: o projeto mudou ao mesmo tempo": "Modification de l'extension ignorée : le projet a changé en même temps",
   "Executar": "Exécuter",
   "Executar script (.cs/.dll)...": "Exécuter un script (.cs/.dll)...",
   "Exibir": "Affichage",

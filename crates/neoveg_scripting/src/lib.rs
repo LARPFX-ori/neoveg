@@ -27,7 +27,8 @@ pub use script_ui::{
 };
 pub use vegas_cs::ScriptRunOptions;
 pub use vegas_cs::{
-    find_extension_files, load_extensions, run_extension_command, ExtensionCommand, ExtensionLoad,
+    find_extension_files, load_extensions, run_extension_command, sync_extensions,
+    ExtensionCommand, ExtensionLoad, ExtensionSync,
 };
 
 use neoveg_common::error::NeovegError;
@@ -878,6 +879,147 @@ public class MarkerExtension : ICustomCommandModule {
         .unwrap_err()
         .to_string();
         assert!(err.contains("desconhecido"), "{err}");
+    }
+
+    /// Janela de extensão (`DockableControl` + `LoadDockView`): o que ela muda entra
+    /// no projeto na sincronização; se o usuário também mexeu desde a última, a
+    /// mudança da janela é descartada e a do usuário fica.
+    #[cfg(windows)]
+    #[test]
+    fn janela_de_extensao_sincroniza_e_nao_atropela_o_usuario() {
+        use neoveg_engine::model::Marker;
+        let (Ok(env), Some(csc)) = (find_dotnet_env(), net_framework_csc()) else {
+            return;
+        };
+        if !env.has_sdk || !env.use_winforms() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_dock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("stub.cs");
+        std::fs::write(
+            &stub,
+            r#"namespace ScriptPortal.Vegas {
+  public enum CommandCategory { File, Edit, View, Insert, Tools, Options, Help }
+  public sealed class Marker {}
+  public sealed class Project { public Marker AddMarker(double seconds, string label) { return null; } }
+  public class DockableControl : System.Windows.Forms.UserControl { public DockableControl(string internalName) {} }
+  public sealed class Vegas {
+    public Project Project { get { return null; } }
+    public void LoadDockView(DockableControl control) {}
+  }
+  public interface ICustomCommandModule {
+    void InitializeModule(Vegas vegas);
+    System.Collections.ICollection GetCustomCommands();
+  }
+  public class CustomCommand {
+    public CustomCommand(CommandCategory category, string name) {}
+    public event System.EventHandler Invoked;
+  }
+}
+"#,
+        )
+        .unwrap();
+        let api = dir.join("ScriptPortal.Vegas.dll");
+        let forms = PathBuf::from("System.Windows.Forms.dll");
+        csc_library(&csc, &api, &stub, &[&forms]);
+        let src = dir.join("dock.cs");
+        std::fs::write(
+            &src,
+            r#"using ScriptPortal.Vegas;
+public class MarkerPanel : DockableControl {
+  private readonly Vegas vegas;
+  private int ticks;
+  public MarkerPanel(Vegas v) : base("MarkerPanel") { vegas = v; }
+  protected override void OnHandleCreated(System.EventArgs e) {
+    base.OnHandleCreated(e);
+    // a cada 300 ms a janela acrescenta um marcador, como se o usuário clicasse nela
+    var t = new System.Windows.Forms.Timer { Interval = 300 };
+    t.Tick += (s, a) => { ticks++; if (ticks <= 2) vegas.Project.AddMarker(10 + ticks, "PelaJanela" + ticks); else t.Stop(); };
+    t.Start();
+  }
+}
+public class DockExtension : ICustomCommandModule {
+  private Vegas vegas;
+  public void InitializeModule(Vegas v) { vegas = v; }
+  public System.Collections.ICollection GetCustomCommands() {
+    var cmd = new CustomCommand(CommandCategory.View, "OpenPanel");
+    cmd.Invoked += (s, e) => vegas.LoadDockView(new MarkerPanel(vegas));
+    return new CustomCommand[] { cmd };
+  }
+}
+"#,
+        )
+        .unwrap();
+        let ext_dir = dir.join("extensions");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let dll = ext_dir.join("DockExtension.dll");
+        csc_library(&csc, &dll, &src, &[&api, &forms]);
+
+        let mut ctx = ScriptContext::new(Project::new_default());
+        let loaded = load_extensions(&[dll], &ctx.session).unwrap();
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let id = loaded
+            .commands
+            .iter()
+            .find(|c| c.extension == "DockExtension")
+            .map(|c| c.id.clone())
+            .unwrap();
+        let opts = ScriptRunOptions::default();
+        run_extension_command(
+            &id,
+            &mut ctx.session,
+            &mut ctx.host,
+            &mut ctx.messages,
+            &opts,
+        )
+        .unwrap();
+
+        let labels = |p: &Project| {
+            p.markers
+                .iter()
+                .map(|m| m.label.clone())
+                .collect::<Vec<_>>()
+        };
+        // primeira mudança da janela entra
+        let mut applied = false;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if sync_extensions(&mut ctx.session, &mut ctx.host, &mut ctx.messages).unwrap()
+                == ExtensionSync::Applied
+            {
+                applied = true;
+                break;
+            }
+        }
+        assert!(applied, "a mudança da janela não entrou");
+        assert_eq!(labels(&ctx.session.project), vec!["PelaJanela1"]);
+        let undo_before = ctx.session.undo.len();
+
+        // o usuário mexe antes da próxima sincronização: a segunda mudança da
+        // janela é descartada e a do usuário fica
+        ctx.session.project.markers.push(Marker {
+            label: "DoUsuario".into(),
+            ..Default::default()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        let out = sync_extensions(&mut ctx.session, &mut ctx.host, &mut ctx.messages).unwrap();
+        assert_eq!(out, ExtensionSync::Conflict);
+        assert_eq!(
+            labels(&ctx.session.project),
+            vec!["PelaJanela1", "DoUsuario"]
+        );
+        assert_eq!(
+            ctx.session.undo.len(),
+            undo_before,
+            "conflito não cria passo de desfazer"
+        );
+        // depois do conflito a base é o estado atual: nada pendente
+        assert_eq!(
+            sync_extensions(&mut ctx.session, &mut ctx.host, &mut ctx.messages).unwrap(),
+            ExtensionSync::NoChange
+        );
     }
 
     #[cfg(windows)]

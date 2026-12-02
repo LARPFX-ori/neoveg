@@ -1118,6 +1118,7 @@
   "Recarregar extensões": "Recarregar extensões",
   "Abrir pasta de extensões": "Abrir pasta de extensões",
   "Executando extensão: {name}": "Executando extensão: {name}",
+  "Mudança da extensão descartada: o projeto mudou ao mesmo tempo": "Mudança da extensão descartada: o projeto mudou ao mesmo tempo",
   "Executar": "Executar",
   "Executar script (.cs/.dll)...": "Executar script (.cs/.dll)...",
   "Exibir": "Exibir",
