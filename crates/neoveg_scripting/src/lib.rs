@@ -1893,6 +1893,21 @@ public class EntryPoint
         assert!(ctx.session.undo.is_empty());
     }
 
+    /// Project.Audio (Scripting API Summary): a taxa de amostragem do projeto
+    /// chega ao script (o conversor de projetos do VEGAS a grava no .otio).
+    #[test]
+    fn script_le_a_taxa_de_amostragem_do_projeto() {
+        let mut p = projeto_com_takes();
+        p.settings.sample_rate = 44_100;
+        let corpo = r#"
+        AudioProperties a = vegas.Project.Audio;
+        if (a.SampleRate != 44100) throw new System.Exception("SampleRate: " + a.SampleRate);"#;
+        let Some((_, r)) = roda_script("audio_props", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+    }
+
     /// Subclip invertido como take ativo (o Stutter faz isso): o evento passa a
     /// tocar invertido a mídia-mãe, no trecho certo. Também Media.Title e
     /// Project.Video.

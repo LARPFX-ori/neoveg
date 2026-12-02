@@ -445,6 +445,40 @@ fn resolve_clip_media_ref(clip: &Value) -> Option<&Value> {
     clip.get("media_reference")
 }
 
+/// Objeto `metadata.neoveg` de um item OTIO, se houver.
+fn neoveg_meta(v: &Value) -> Option<&serde_json::Map<String, Value>> {
+    v.get("metadata")
+        .and_then(|m| m.get("neoveg"))
+        .and_then(Value::as_object)
+}
+
+/// Fades, mudo e travado do evento, do metadado `neoveg` do clipe. Os dois
+/// fades juntos ficam dentro da duração do evento (entrada hostil, §0.4).
+fn apply_clip_neoveg_meta(clip: &Value, ev: &mut Event, ctx: &mut ImportCtx) {
+    let Some(nv) = neoveg_meta(clip) else {
+        return;
+    };
+    let mut fade = |key: &str| {
+        nv.get(key).and_then(parse_rational_time).map(|(t, r)| {
+            ctx.record_rate(r);
+            t.clamp_safe(Ticks::ZERO, ev.length)
+        })
+    };
+    if let Some(t) = fade("fade_in") {
+        ev.fade_in.len = t;
+    }
+    if let Some(t) = fade("fade_out") {
+        // entrada e saída juntas não passam da duração do evento
+        ev.fade_out.len = t.min(ev.length - ev.fade_in.len);
+    }
+    if let Some(m) = nv.get("mute").and_then(Value::as_bool) {
+        ev.mute = m;
+    }
+    if let Some(l) = nv.get("locked").and_then(Value::as_bool) {
+        ev.locked = l;
+    }
+}
+
 fn apply_clip_effects(clip: &Value, ev: &mut Event) {
     let Some(effects) = clip.get("effects").and_then(Value::as_array) else {
         return;
@@ -512,6 +546,15 @@ fn import_track(
     };
     let name = clean_name(track_val.get("name").and_then(Value::as_str), &fallback);
     let mut track = Track::new(kind, &name);
+    // metadado "neoveg" da trilha (ex.: o conversor de projetos do VEGAS Pro)
+    if let Some(nv) = neoveg_meta(track_val) {
+        if let Some(m) = nv.get("mute").and_then(Value::as_bool) {
+            track.mute = m;
+        }
+        if let Some(s) = nv.get("solo").and_then(Value::as_bool) {
+            track.solo = s;
+        }
+    }
 
     for (t, label) in extract_item_markers(track_val, ctx) {
         if t >= Ticks::ZERO {
@@ -624,6 +667,7 @@ fn import_track(
             ev.name = clip_name;
             ev.offset = src_start.clamp_safe(Ticks::ZERO, Ticks::MAX);
             apply_clip_effects(child, &mut ev);
+            apply_clip_neoveg_meta(child, &mut ev, ctx);
 
             if let Some(tr) = pending_tr.take() {
                 if tr.cut_pos == cursor {
@@ -815,6 +859,14 @@ pub fn import_otio_str(text: &str) -> Result<(Project, Vec<String>), NeovegError
             ) {
                 project.settings.fps = fr;
             }
+        } else if let Some(fr) = nv
+            .get("frame_rate")
+            .and_then(Value::as_f64)
+            .and_then(FrameRate::from_f64)
+        {
+            // taxa decimal (como o VEGAS informa: 29,97002997...)
+            project.settings.fps = fr;
+            project.settings.drop_frame = fr.is_ntsc_drop_eligible();
         }
     } else if let Some(fr) = ctx
         .detected_rates
@@ -1245,6 +1297,59 @@ pub fn export_otio_file(project: &Project, path: &Path) -> Result<(), NeovegErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Formato gravado pelo conversor de projetos do VEGAS Pro (script da loja):
+    /// tempos em 100 ns, metadado `neoveg` com taxa decimal, fades, mudo,
+    /// travado e mudo/solo da trilha.
+    #[test]
+    fn metadados_neoveg_do_conversor_do_vegas_entram_no_projeto() {
+        let t =
+            |v: i64| format!(r#"{{"OTIO_SCHEMA":"RationalTime.1","value":{v},"rate":10000000.0}}"#);
+        let r = |s: i64, d: i64| {
+            format!(
+                r#"{{"OTIO_SCHEMA":"TimeRange.1","start_time":{},"duration":{}}}"#,
+                t(s),
+                t(d)
+            )
+        };
+        let doc = format!(
+            r#"{{"OTIO_SCHEMA":"Timeline.1","name":"p",
+            "metadata":{{"neoveg":{{"width":1280,"height":720,"frame_rate":29.97002997002997,"sample_rate":48000}}}},
+            "tracks":{{"OTIO_SCHEMA":"Stack.1","children":[
+              {{"OTIO_SCHEMA":"Track.1","name":"V","kind":"Video",
+                "metadata":{{"neoveg":{{"mute":true,"solo":false}}}},
+                "children":[
+                  {{"OTIO_SCHEMA":"Gap.1","source_range":{gap}}},
+                  {{"OTIO_SCHEMA":"Clip.1","name":"a","source_range":{ra},
+                    "media_reference":{{"OTIO_SCHEMA":"MissingReference.1"}},
+                    "metadata":{{"neoveg":{{"fade_in":{fi},"fade_out":{fo},"mute":true,"locked":true}}}}}}
+                ]}},
+              {{"OTIO_SCHEMA":"Track.1","name":"A","kind":"Audio",
+                "metadata":{{"neoveg":{{"mute":false,"solo":true}}}},"children":[]}}
+            ]}}}}"#,
+            gap = r(0, 10_000_000),
+            ra = r(0, 20_000_000),
+            fi = t(5_000_000),
+            // fade maior que o evento: fica limitado ao que sobra depois da entrada
+            fo = t(90_000_000),
+        );
+        let (p, _) = import_otio_str(&doc).expect("importa");
+        assert_eq!((p.settings.width, p.settings.height), (1280, 720));
+        assert_eq!(
+            p.settings.fps,
+            FrameRate::from_f64(29.97002997002997).expect("fps")
+        );
+        assert!(p.settings.drop_frame);
+        let v = &p.tracks[0];
+        assert!(v.mute && !v.solo);
+        assert!(p.tracks[1].solo && !p.tracks[1].mute);
+        let ev = &v.events[0];
+        assert_eq!(ev.start, Ticks::from_millis_i64(1000));
+        assert_eq!(ev.length, Ticks::from_millis_i64(2000));
+        assert_eq!(ev.fade_in.len, Ticks::from_millis_i64(500));
+        assert_eq!(ev.fade_out.len, Ticks::from_millis_i64(1500));
+        assert!(ev.mute && ev.locked);
+    }
 
     #[test]
     fn otio_roundtrip_preserva_trilhas_gaps_transicoes_velocidade_e_marcadores() {
