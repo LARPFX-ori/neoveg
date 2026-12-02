@@ -820,6 +820,10 @@ namespace ScriptPortal.Vegas
 
     public class Marker
     {
+        public static bool operator ==(Marker a, Marker b) => ReferenceEquals(a, b);
+        public static bool operator !=(Marker a, Marker b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal int _origIndex = -1;
         public Timecode Position { get; set; } = new Timecode();
         public string Label { get; set; } = "";
@@ -878,7 +882,7 @@ namespace ScriptPortal.Vegas
         public override MediaType MediaType => MediaType.Audio;
     }
 
-    public sealed class MediaStreams : List<MediaStream>
+    public sealed class MediaStreams : BaseList<MediaStream>
     {
         internal MediaStreams() { }
     }
@@ -1199,6 +1203,10 @@ namespace ScriptPortal.Vegas
     // trecho usado); AvailableLength é o que resta na mídia depois de Offset.
     public sealed class Take
     {
+        public static bool operator ==(Take a, Take b) => ReferenceEquals(a, b);
+        public static bool operator !=(Take a, Take b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal TrackEvent _event;
 
         internal Take(MediaStream stream, string name)
@@ -1242,7 +1250,7 @@ namespace ScriptPortal.Vegas
 
     // Takes (Scripting API Summary): remover um take muda o Index dos
     // seguintes, como no VEGAS.
-    public sealed class Takes : List<Take>
+    public sealed class Takes : BaseList<Take>
     {
         private readonly TrackEvent _owner;
         internal Takes(TrackEvent owner) { _owner = owner; }
@@ -1265,6 +1273,10 @@ namespace ScriptPortal.Vegas
     // recusa o script. Os construtores são internos.
     public abstract class TrackEvent
     {
+        public static bool operator ==(TrackEvent a, TrackEvent b) => ReferenceEquals(a, b);
+        public static bool operator !=(TrackEvent a, TrackEvent b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal ulong _id;
         internal Track _track;
         public string Name { get; set; } = "";
@@ -1552,6 +1564,10 @@ namespace ScriptPortal.Vegas
 
     public sealed class VideoEvent : TrackEvent
     {
+        public static bool operator ==(VideoEvent a, VideoEvent b) => ReferenceEquals(a, b);
+        public static bool operator !=(VideoEvent a, VideoEvent b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal VideoEvent() { }
         public override bool IsAudio() => false;
         public override bool IsVideo() => true;
@@ -1559,19 +1575,27 @@ namespace ScriptPortal.Vegas
 
     public sealed class AudioEvent : TrackEvent
     {
+        public static bool operator ==(AudioEvent a, AudioEvent b) => ReferenceEquals(a, b);
+        public static bool operator !=(AudioEvent a, AudioEvent b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal AudioEvent() { }
         public override bool IsAudio() => true;
         public override bool IsVideo() => false;
     }
 
     // TrackEvents (Scripting API Summary: coleção de eventos da trilha).
-    public sealed class TrackEvents : List<TrackEvent>
+    public sealed class TrackEvents : BaseList<TrackEvent>
     {
         internal TrackEvents() { }
     }
 
     public class Track
     {
+        public static bool operator ==(Track a, Track b) => ReferenceEquals(a, b);
+        public static bool operator !=(Track a, Track b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal int _origIndex = -1;
         public int Index { get; internal set; }
         public string Name { get; set; } = "";
@@ -1591,6 +1615,10 @@ namespace ScriptPortal.Vegas
 
     public sealed class VideoTrack : Track
     {
+        public static bool operator ==(VideoTrack a, VideoTrack b) => ReferenceEquals(a, b);
+        public static bool operator !=(VideoTrack a, VideoTrack b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         public override bool IsVideo() => true;
 
         // VideoTrack.AddVideoEvent (Scripting API Summary).
@@ -1608,6 +1636,10 @@ namespace ScriptPortal.Vegas
 
     public sealed class AudioTrack : Track
     {
+        public static bool operator ==(AudioTrack a, AudioTrack b) => ReferenceEquals(a, b);
+        public static bool operator !=(AudioTrack a, AudioTrack b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         public override bool IsAudio() => true;
 
         // AudioTrack.AddAudioEvent (Scripting API Summary).
@@ -1721,6 +1753,10 @@ namespace ScriptPortal.Vegas
     // "GaussianBlur"); FindChildByName aceita o nome mostrado ou o UniqueID.
     public sealed class PlugInNode : IEnumerable<PlugInNode>
     {
+        public static bool operator ==(PlugInNode a, PlugInNode b) => ReferenceEquals(a, b);
+        public static bool operator !=(PlugInNode a, PlugInNode b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal readonly List<PlugInNode> _children = new List<PlugInNode>();
         public string Name { get; internal set; } = "";
         public string UniqueID { get; internal set; } = "";
@@ -1860,6 +1896,10 @@ namespace ScriptPortal.Vegas
 
     public sealed class Effect
     {
+        public static bool operator ==(Effect a, Effect b) => ReferenceEquals(a, b);
+        public static bool operator !=(Effect a, Effect b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal ulong _id;
         internal Effects _owner;
         private string _preset = "";
@@ -1954,7 +1994,7 @@ namespace ScriptPortal.Vegas
         }
     }
 
-    public sealed class OFXParameters : List<OFXParameter>
+    public sealed class OFXParameters : BaseList<OFXParameter>
     {
         internal OFXParameters() { }
         public OFXParameter FindByName(string name) =>
@@ -2260,6 +2300,17 @@ namespace ScriptPortal.Vegas
         public OFXColor GetValueAtTime(Timecode time) { var a = At(time); return new OFXColor(a[0], a[1], a[2]); }
     }
 
+    // OFXStringParameter (Scripting API Summary). O Neoveg ainda não expõe
+    // parâmetros de texto: o tipo existe para scripts que o testam carregarem.
+    public sealed class OFXStringParameter : OFXParameter
+    {
+        internal override int Dims => 1;
+        private string _text = "";
+        public string Value { get => _text; set => _text = value ?? ""; }
+        public void SetValueAtTime(Timecode time, string value) => _text = value ?? "";
+        public string GetValueAtTime(Timecode time) => _text;
+    }
+
     public sealed class OFXRGBAParameter : OFXParameter
     {
         internal override int Dims => 4;
@@ -2556,7 +2607,7 @@ namespace ScriptPortal.Vegas
         public bool IsValid() => true;
     }
 
-    public sealed class Templates : List<RenderTemplate>
+    public sealed class Templates : BaseList<RenderTemplate>
     {
         internal Templates() { }
         public RenderTemplate FindByName(string name) =>
@@ -2573,7 +2624,7 @@ namespace ScriptPortal.Vegas
         public Templates Templates { get; } = new Templates();
     }
 
-    public sealed class Renderers : List<Renderer>
+    public sealed class Renderers : BaseList<Renderer>
     {
         internal Renderers() { }
         public Renderer FindByName(string name) =>
@@ -2598,14 +2649,21 @@ namespace ScriptPortal.Vegas
         public bool UseSelection { get; set; }
     }
 
-    // ProjectVideoProperties (Scripting API Summary): só leitura no Neoveg; o
+    // VideoProperties (Scripting API Summary): só leitura no Neoveg; o
     // formato do projeto muda em Propriedades do projeto.
-    public sealed class ProjectVideoProperties
+    public class VideoProperties
     {
+        internal VideoProperties() { }
         public int Width { get; internal set; }
         public int Height { get; internal set; }
         public double FrameRate => Timecode.FpsDen <= 0 ? 0.0 : (double)Timecode.FpsNum / Timecode.FpsDen;
         public double PixelAspectRatio => 1.0;
+    }
+
+    // ProjectVideoProperties (Scripting API Summary): o tipo de Project.Video.
+    public sealed class ProjectVideoProperties : VideoProperties
+    {
+        internal ProjectVideoProperties() { }
     }
 
     // UndoBlock (Scripting API Summary): agrupa as mudanças num passo de
@@ -2620,14 +2678,40 @@ namespace ScriptPortal.Vegas
         public void Dispose() { }
     }
 
+    // BaseList<T> (Scripting API Summary): base das coleções do VEGAS. Uma .dll
+    // compilada para o VEGAS chama Count, o indexador etc. por este tipo; derivar
+    // de List<T> mantém os scripts .cs funcionando.
+    public class BaseList<T> : List<T>, IEnumerable<T>
+    {
+        internal BaseList() { }
+
+        // a .dll compilada pede GetEnumerator() devolvendo IEnumerator<T> (o de
+        // List<T> devolve List<T>.Enumerator, outra assinatura)
+        public new IEnumerator<T> GetEnumerator() => base.GetEnumerator();
+        IEnumerator<T> IEnumerable<T>.GetEnumerator() => base.GetEnumerator();
+    }
+
+    // Tracks e Markers (Scripting API Summary): coleções com nome próprio. Uma
+    // .dll compilada para o VEGAS chama Project.get_Tracks() pelo tipo de retorno
+    // exato; derivar de List<T> mantém os scripts .cs funcionando.
+    public sealed class Tracks : BaseList<Track>
+    {
+        internal Tracks() { }
+    }
+
+    public sealed class Markers : BaseList<Marker>
+    {
+        internal Markers() { }
+    }
+
     public sealed class Project
     {
-        public List<Track> Tracks { get; } = new List<Track>();
+        public Tracks Tracks { get; } = new Tracks();
         // Project.Video (Scripting API Summary): propriedades de vídeo do projeto.
         public ProjectVideoProperties Video { get; } = new ProjectVideoProperties();
         // Project.FilePath (Scripting API Summary): vazio se ainda não foi salvo.
         public string FilePath { get; internal set; } = "";
-        public List<Marker> Markers { get; } = new List<Marker>();
+        public Markers Markers { get; } = new Markers();
         public List<string> AudioBuses { get; } = new List<string>();
         // Project.MediaPool (Scripting API Summary).
         public MediaPool MediaPool { get; } = new MediaPool();
@@ -2811,6 +2895,9 @@ namespace ScriptPortal.Vegas
         // Vegas.VideoFX / Vegas.AudioFX / Vegas.PlugIns (Scripting API Summary).
         public PlugInNode VideoFX { get; } = new PlugInNode { Name = "Video FX", IsVideo = true };
         public PlugInNode AudioFX { get; } = new PlugInNode { Name = "Audio FX", IsAudio = true };
+        // Vegas.Generators (Scripting API Summary). Ainda vazio: os geradores de mídia
+        // do Neoveg não entram no snapshot do script.
+        public PlugInNode Generators { get; } = new PlugInNode { Name = "Media Generators", IsVideo = true };
         public PlugInNode PlugIns { get; } = new PlugInNode { Name = "Plug-Ins" };
 
         // plug-in de um efeito que já está no projeto (inclusive OFX/VST3,
@@ -3856,9 +3943,7 @@ namespace ScriptPortal.Vegas
                 string cand = Path.Combine(_baseDir, assemblyName.Name + ".dll");
                 if (File.Exists(cand))
                 {
-                    byte[] raw = File.ReadAllBytes(cand);
-                    using var ms = new MemoryStream(raw, writable: false);
-                    return LoadFromStream(ms);
+                    return LoadFromAssemblyPath(cand);
                 }
             }
             return null;
@@ -3868,6 +3953,49 @@ namespace ScriptPortal.Vegas
     public static class NeovegBridge
     {
         public static int RunEntry(IntPtr argsPtr, int sizeBytes)
+        {
+            // o script roda noutro método: quando ele volta, nada mais aponta para o
+            // assembly do script e o contexto descartável pode ser coletado (o arquivo
+            // da .dll fica livre)
+            WeakReference ctxRef = null;
+            int rc = RunEntryCore(argsPtr, sizeBytes, ref ctxRef);
+            for (int i = 0; ctxRef != null && ctxRef.IsAlive && i < 10; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            return rc;
+        }
+
+        // a .dll referencia a API do VEGAS (ScriptPortal.Vegas ou Sony.Vegas)?
+        private static bool ReferencesVegasApi(string path)
+        {
+            try
+            {
+                using var fs = File.OpenRead(path);
+                using var pe = new System.Reflection.PortableExecutable.PEReader(fs);
+                if (!pe.HasMetadata)
+                {
+                    return false;
+                }
+                var md = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+                foreach (var h in md.AssemblyReferences)
+                {
+                    string n = md.GetString(md.GetAssemblyReference(h).Name);
+                    if (n == "ScriptPortal.Vegas" || n == "Sony.Vegas")
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static int RunEntryCore(IntPtr argsPtr, int sizeBytes, ref WeakReference ctxRef)
         {
             if (argsPtr == IntPtr.Zero || sizeBytes <= 0)
             {
@@ -3889,9 +4017,21 @@ namespace ScriptPortal.Vegas
                 {
                     string fullTarget = Path.GetFullPath(snap.target_assembly_path);
                     loadCtx = new NeovegScriptLoadContext(Path.GetDirectoryName(fullTarget));
-                    byte[] raw = File.ReadAllBytes(fullTarget);
-                    using var ms = new MemoryStream(raw, writable: false);
-                    targetAsm = loadCtx.LoadFromStream(ms);
+                    // .dll feita para o VEGAS: pelo caminho, para Assembly.Location ser o
+                    // arquivo do script (esses scripts acham a própria pasta por ele); o
+                    // contexto é coletado no fim para soltar o arquivo. As outras vêm dos
+                    // bytes e o arquivo nunca fica preso (com `dynamic`, o .NET guarda os
+                    // tipos em cache e o contexto não é coletado).
+                    if (ReferencesVegasApi(fullTarget))
+                    {
+                        targetAsm = loadCtx.LoadFromAssemblyPath(fullTarget);
+                    }
+                    else
+                    {
+                        byte[] raw = File.ReadAllBytes(fullTarget);
+                        using var ms = new MemoryStream(raw, writable: false);
+                        targetAsm = loadCtx.LoadFromStream(ms);
+                    }
 
                     var foreignBridge = targetAsm.GetType("ScriptPortal.Vegas.NeovegBridge", throwOnError: false);
                     if (foreignBridge != null && foreignBridge != typeof(NeovegBridge))
@@ -3960,7 +4100,9 @@ namespace ScriptPortal.Vegas
             {
                 if (loadCtx != null)
                 {
+                    ctxRef = new WeakReference(loadCtx);
                     try { loadCtx.Unload(); } catch { }
+                    loadCtx = null;
                 }
             }
         }
@@ -3985,6 +4127,14 @@ namespace ScriptPortal.Vegas
                     && fnf.FileName != null
                     && (fnf.FileName.StartsWith("System.", StringComparison.OrdinalIgnoreCase)
                         || fnf.FileName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase)));
+            if (ex is NotSupportedException && (ex.Message ?? "").Contains("BinaryFormatter"))
+            {
+                return basic + " (o BinaryFormatter foi removido do .NET moderno; o script precisa guardar os dados de outro jeito)";
+            }
+            if (missingApi && (ex.Message ?? "").Contains("ScriptPortal.Vegas"))
+            {
+                return basic + " (a API do VEGAS no Neoveg ainda não tem este membro)";
+            }
             return missingApi
                 ? basic + " (o script usa uma API do .NET Framework 4.8 que não existe no .NET usado pelo Neoveg)"
                 : basic;
