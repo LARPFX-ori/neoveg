@@ -2302,6 +2302,113 @@ public class EntryPoint
         r.unwrap();
     }
 
+    /// Project.Regions (Scripting API Summary): o script lê, muda e cria
+    /// regiões; a região que mudou mantém o id.
+    #[test]
+    fn script_le_e_muda_regioes() {
+        use neoveg_engine::model::Region;
+        use neoveg_engine::time::Ticks;
+        let mut p = projeto_com_takes();
+        let rid = neoveg_engine::model::new_id();
+        p.regions.push(Region {
+            id: rid,
+            start: Ticks::from_secs_i64(1),
+            end: Ticks::from_secs_i64(3),
+            label: "Abertura".into(),
+        });
+        let corpo = r#"
+        Region r = vegas.Project.Regions[0];
+        if (r.Label != "Abertura" || r.Length != Timecode.FromSeconds(2) || r.End != Timecode.FromSeconds(3))
+            throw new System.Exception("leitura");
+        r.Length = Timecode.FromSeconds(5);
+        r.Label = "Abertura longa";
+        vegas.Project.Regions.Add(new Region(Timecode.FromSeconds(10), Timecode.FromSeconds(4), "Final"));"#;
+        let Some((ctx, r)) = roda_script("regioes", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let regs = &ctx.session.project.regions;
+        assert_eq!(regs.len(), 2);
+        assert_eq!(regs[0].id, rid);
+        assert_eq!(
+            (regs[0].start, regs[0].end),
+            (Ticks::from_secs_i64(1), Ticks::from_secs_i64(6))
+        );
+        assert_eq!(regs[0].label, "Abertura longa");
+        assert_eq!(
+            (regs[1].start, regs[1].end),
+            (Ticks::from_secs_i64(10), Ticks::from_secs_i64(14))
+        );
+        assert_eq!(regs[1].label, "Final");
+        assert_eq!(ctx.session.undo.len(), 1);
+    }
+
+    /// TrackEventGroup (Scripting API Summary): o script agrupa eventos num grupo
+    /// novo, lê IsGrouped e desagrupa; o grupo novo ganha um id só dele.
+    #[test]
+    fn script_agrupa_e_desagrupa_eventos() {
+        let p = projeto_com_takes();
+        let ids: Vec<u64> = p
+            .tracks
+            .iter()
+            .flat_map(|t| t.events.iter().map(|e| e.id))
+            .collect();
+        assert!(ids.len() >= 2);
+        let corpo = r#"
+        var a = vegas.Project.Tracks[0].Events[0];
+        var b = vegas.Project.Tracks[1].Events[0];
+        if (a.IsGrouped) throw new System.Exception("já agrupado");
+        var g = new TrackEventGroup(vegas.Project);
+        vegas.Project.TrackEventGroups.Add(g);
+        g.Add(a);
+        g.Add(b);
+        if (!a.IsGrouped || a.Group != b.Group) throw new System.Exception("grupo");"#;
+        let Some((ctx, r)) = roda_script("agrupa", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let groups: Vec<_> = ctx
+            .session
+            .project
+            .tracks
+            .iter()
+            .take(2)
+            .map(|t| t.events[0].group)
+            .collect();
+        let g = groups[0].expect("agrupado");
+        assert_eq!(groups[1], Some(g));
+        assert!((g as i64) > 0, "id definitivo, não o número provisório");
+        assert!(!ids.contains(&g));
+
+        let corpo = r#"
+        var a = vegas.Project.Tracks[0].Events[0];
+        if (!a.IsGrouped || a.Group.Count != 2) throw new System.Exception("leitura do grupo");
+        a.Group.Remove(a);"#;
+        let Some((ctx, r)) = roda_script("desagrupa", corpo, ctx.session.project) else {
+            return;
+        };
+        r.unwrap();
+        let pr = &ctx.session.project;
+        assert_eq!(pr.tracks[0].events[0].group, None);
+        assert_eq!(pr.tracks[1].events[0].group, Some(g));
+    }
+
+    /// Só a velocidade mudou: antes o evento não era considerado alterado e a
+    /// mudança se perdia.
+    #[test]
+    fn script_muda_so_a_velocidade() {
+        let p = projeto_com_takes();
+        let corpo = r#"
+        vegas.Project.Tracks[0].Events[0].PlaybackRate = 2.0;"#;
+        let Some((ctx, r)) = roda_script("so_taxa", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let ev = &ctx.session.project.tracks[0].events[0];
+        assert_eq!((ev.rate.num, ev.rate.den), (2, 1));
+        assert_eq!(ctx.session.undo.len(), 1);
+    }
+
     /// Subclip invertido como take ativo (o Stutter faz isso): o evento passa a
     /// tocar invertido a mídia-mãe, no trecho certo. Também Media.Title e
     /// Project.Video.

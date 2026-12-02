@@ -44,6 +44,8 @@ struct ScriptEventSnap {
     /// Velocidade de reprodução (`TrackEvent.PlaybackRate`), como razão exata.
     rate_num: u64,
     rate_den: u64,
+    /// Grupo do evento (`TrackEvent.Group`); 0 = fora de grupo.
+    group: u64,
 }
 
 /// Parâmetro de efeito como o script o vê (`EffectParameter`).
@@ -360,6 +362,14 @@ struct ScriptMarkerSnap {
     label: String,
 }
 
+/// Região como o script a vê (`Project.Regions`).
+#[derive(Serialize)]
+struct ScriptRegionSnap {
+    start_ticks: i64,
+    length_ticks: i64,
+    label: String,
+}
+
 #[derive(Serialize)]
 struct ScriptInputPayload {
     result_path: String,
@@ -373,6 +383,7 @@ struct ScriptInputPayload {
     selected_events: Vec<u64>,
     tracks: Vec<ScriptTrackSnap>,
     markers: Vec<ScriptMarkerSnap>,
+    regions: Vec<ScriptRegionSnap>,
     audio_buses: Vec<String>,
     media: Vec<ScriptMediaSnap>,
     /// Efeitos nativos para `Vegas.VideoFX` e `Vegas.AudioFX`.
@@ -457,6 +468,9 @@ struct ScriptEventOut {
     shift: i64,
     rate_num: Option<u64>,
     rate_den: Option<u64>,
+    /// Grupo novo do evento: 0 = sai do grupo; > 0 = grupo existente;
+    /// < 0 = grupo criado pelo script (mesmo número = mesmo grupo).
+    group: Option<i64>,
 }
 
 /// Parâmetro de efeito devolvido pelo script.
@@ -520,6 +534,8 @@ impl ScriptEventOut {
             && self.fade_out.is_none()
             && self.effects.is_none()
             && self.envelopes.is_none()
+            && self.rate_num.is_none()
+            && self.group.is_none()
     }
 }
 
@@ -549,6 +565,16 @@ struct ScriptMarkerOut {
     label: Option<String>,
 }
 
+/// Região na lista final devolvida pelo script (mesma convenção).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ScriptRegionOut {
+    orig: i64,
+    ticks: Option<i64>,
+    length: Option<i64>,
+    label: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct ScriptOutputPayload {
@@ -562,6 +588,7 @@ struct ScriptOutputPayload {
     tracks: Vec<ScriptTrackOut>,
     added_buses: Vec<Option<String>>,
     markers: Vec<ScriptMarkerOut>,
+    regions: Vec<ScriptRegionOut>,
     selected_events: Vec<u64>,
     cursor_ticks: Option<i64>,
     sel_start_ticks: Option<i64>,
@@ -844,6 +871,22 @@ namespace ScriptPortal.Vegas
         {
             Position = pos ?? new Timecode();
             Label = label ?? "";
+        }
+    }
+
+    // Region (Scripting API Summary): marcador com duração.
+    public class Region : Marker
+    {
+        public Region(Timecode position, Timecode length) : this(position, length, "") { }
+        public Region(Timecode position, Timecode length, string label) : base(position, label)
+        {
+            Length = length ?? new Timecode();
+        }
+        public Timecode Length { get; set; }
+        public Timecode End
+        {
+            get => Timecode.FromTicks(Position._ticks + Length._ticks);
+            set => Length = Timecode.FromTicks(Math.Max(0, (value?._ticks ?? 0) - Position._ticks));
         }
     }
 
@@ -1286,6 +1329,28 @@ namespace ScriptPortal.Vegas
     // recusa o script. Os construtores são internos.
     public abstract class TrackEvent
     {
+        // TrackEvent.Group / IsGrouped (Scripting API Summary): o grupo do
+        // projeto que contém este evento.
+        public TrackEventGroup Group
+        {
+            get
+            {
+                var p = Project.s_current;
+                if (p == null)
+                {
+                    return null;
+                }
+                foreach (var g in p.TrackEventGroups)
+                {
+                    if (g != null && g.Contains(this))
+                    {
+                        return g;
+                    }
+                }
+                return null;
+            }
+        }
+        public bool IsGrouped => Group != null;
         public static bool operator ==(TrackEvent a, TrackEvent b) => ReferenceEquals(a, b);
         public static bool operator !=(TrackEvent a, TrackEvent b) => !ReferenceEquals(a, b);
         public override bool Equals(object obj) => ReferenceEquals(this, obj);
@@ -2789,6 +2854,36 @@ namespace ScriptPortal.Vegas
         internal Tracks() { }
     }
 
+    // BaseMarkerList e RegionList (Scripting API Summary): Project.Regions.
+    public class BaseMarkerList<T> : BaseList<T>
+    {
+        internal BaseMarkerList() { }
+    }
+
+    public sealed class RegionList : BaseMarkerList<Region>
+    {
+        internal RegionList() { }
+    }
+
+    // TrackEventGroup e TrackEventGroups (Scripting API Summary): um grupo é a
+    // lista dos seus eventos.
+    public sealed class TrackEventGroup : BaseList<TrackEvent>
+    {
+        internal ulong _origId;
+        [Obsolete("Use TrackEventGroup(project)")]
+        public TrackEventGroup() { }
+        public TrackEventGroup(Project project) { }
+        public static bool operator ==(TrackEventGroup a, TrackEventGroup b) => ReferenceEquals(a, b);
+        public static bool operator !=(TrackEventGroup a, TrackEventGroup b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+    }
+
+    public sealed class TrackEventGroups : BaseList<TrackEventGroup>
+    {
+        internal TrackEventGroups() { }
+    }
+
     public sealed class Markers : BaseList<Marker>
     {
         internal Markers() { }
@@ -2804,6 +2899,10 @@ namespace ScriptPortal.Vegas
         // Project.FilePath (Scripting API Summary): vazio se ainda não foi salvo.
         public string FilePath { get; internal set; } = "";
         public Markers Markers { get; } = new Markers();
+        // Project.Regions e Project.TrackEventGroups (Groups é o nome antigo)
+        public RegionList Regions { get; } = new RegionList();
+        public TrackEventGroups TrackEventGroups { get; } = new TrackEventGroups();
+        public TrackEventGroups Groups => TrackEventGroups;
         public List<string> AudioBuses { get; } = new List<string>();
         // Project.MediaPool (Scripting API Summary).
         public MediaPool MediaPool { get; } = new MediaPool();
@@ -3145,6 +3244,8 @@ namespace ScriptPortal.Vegas
             _commands.Clear();
             Project.Tracks.Clear();
             Project.Markers.Clear();
+            Project.Regions.Clear();
+            Project.TrackEventGroups.Clear();
             Project.AudioBuses.Clear();
             Project.MediaPool.ClearInternal();
             VideoFX._children.Clear();
@@ -3208,6 +3309,7 @@ namespace ScriptPortal.Vegas
             }
             PlugIns._children.Add(VideoFX);
             PlugIns._children.Add(AudioFX);
+            var groupsById = new Dictionary<ulong, TrackEventGroup>();
             if (snap.tracks != null)
             {
                 foreach (var t in snap.tracks)
@@ -3280,6 +3382,16 @@ namespace ScriptPortal.Vegas
                             ev.Envelopes.Add(env);
                         }
                         tr.Events.Add(ev);
+                        if (e.group != 0)
+                        {
+                            if (!groupsById.TryGetValue(e.group, out var grp))
+                            {
+                                grp = new TrackEventGroup(Project) { _origId = e.group };
+                                groupsById[e.group] = grp;
+                                Project.TrackEventGroups.Add(grp);
+                            }
+                            grp.Add(ev);
+                        }
                     }
                     Project.Tracks.Add(tr);
                 }
@@ -3294,6 +3406,15 @@ namespace ScriptPortal.Vegas
                         _origIndex = i
                     };
                     Project.Markers.Add(mk);
+                }
+            }
+            if (snap.regions != null)
+            {
+                for (int i = 0; i < snap.regions.Count; i++)
+                {
+                    var r = snap.regions[i];
+                    Project.Regions.Add(new Region(Timecode.FromTicks(r.start_ticks),
+                        Timecode.FromTicks(r.length_ticks), r.label) { _origIndex = i });
                 }
             }
             if (snap.audio_buses != null)
@@ -3636,6 +3757,29 @@ namespace ScriptPortal.Vegas
         // Devolve a lista FINAL de trilhas (com os eventos de cada uma, por
         // id), de marcadores, a seleção e o cursor. Cada item diz de onde
         // veio e só o que mudou, para nada se perder em silêncio (§0).
+        // grupo do evento na saída: id original, ou negativo para um grupo novo
+        // (mesmo número = mesmo grupo); 0 = fora de grupo
+        private long GroupKey(TrackEvent ev)
+        {
+            int fresh = 0;
+            foreach (var g in Project.TrackEventGroups)
+            {
+                if (g == null)
+                {
+                    continue;
+                }
+                if (g._origId == 0)
+                {
+                    fresh++;
+                }
+                if (g.Contains(ev))
+                {
+                    return g._origId != 0 ? (long)g._origId : -fresh;
+                }
+            }
+            return 0;
+        }
+
         internal OutputSnap BuildResult(InputSnap orig)
         {
             var tracksOut = new List<TrackOut>();
@@ -3700,6 +3844,7 @@ namespace ScriptPortal.Vegas
                             active_take = activeNow,
                             rate_num = ev._rateNum,
                             rate_den = ev._rateDen,
+                            group = GroupKey(ev) != 0 ? GroupKey(ev) : (long?)null,
                             effects = SameFx(fxCopy, ShiftFx(ev._snap?.effects, ev._shift)) ? null : fxCopy,
                             envelopes = SameEnv(envCopy, ShiftEnv(ev._snap?.envelopes, ev._shift)) ? null : envCopy
                         });
@@ -3722,7 +3867,8 @@ namespace ScriptPortal.Vegas
                             takes = takesNow,
                             active_take = activeNow,
                             effects = ev.Effects.Count > 0 ? FxOutList(ev.Effects) : null,
-                            envelopes = ev.Envelopes.Count > 0 ? EnvOutList(ev.Envelopes) : null
+                            envelopes = ev.Envelopes.Count > 0 ? EnvOutList(ev.Envelopes) : null,
+                            group = GroupKey(ev) != 0 ? GroupKey(ev) : (long?)null
                         });
                         continue;
                     }
@@ -3757,7 +3903,8 @@ namespace ScriptPortal.Vegas
                         effects = SameFx(fxNow, oe.effects) ? null : fxNow,
                         envelopes = SameEnv(envNow, oe.envelopes) ? null : envNow,
                         rate_num = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateNum : (ulong?)null,
-                        rate_den = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateDen : (ulong?)null
+                        rate_den = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateDen : (ulong?)null,
+                        group = GroupKey(ev) != (long)oe.group ? GroupKey(ev) : (long?)null
                     });
                 }
                 if (cur._origIndex >= 0)
@@ -3848,6 +3995,39 @@ namespace ScriptPortal.Vegas
                 }
             }
 
+            var regionsOut = new List<RegionOut>();
+            var origRegions = orig.regions ?? new List<RegionSnap>();
+            var seenRegions = new HashSet<int>();
+            foreach (var rg in Project.Regions)
+            {
+                if (rg == null)
+                {
+                    continue;
+                }
+                long rt = Ticks(rg.Position), rl = Ticks(rg.Length);
+                string rlabel = rg.Label ?? "";
+                if (rg._origIndex >= 0 && rg._origIndex < origRegions.Count)
+                {
+                    if (!seenRegions.Add(rg._origIndex))
+                    {
+                        throw new InvalidOperationException(
+                            "a mesma região aparece mais de uma vez em Project.Regions");
+                    }
+                    var old = origRegions[rg._origIndex];
+                    regionsOut.Add(new RegionOut
+                    {
+                        orig = rg._origIndex,
+                        ticks = rt != old.start_ticks ? rt : (long?)null,
+                        length = rl != old.length_ticks ? rl : (long?)null,
+                        label = rlabel != (old.label ?? "") ? rlabel : null
+                    });
+                }
+                else
+                {
+                    regionsOut.Add(new RegionOut { orig = -1, ticks = rt, length = rl, label = rlabel });
+                }
+            }
+
             for (int i = _origBusCount; i < Project.AudioBuses.Count; i++)
             {
                 var bus = Project.AudioBuses[i];
@@ -3865,6 +4045,7 @@ namespace ScriptPortal.Vegas
                 tracks = tracksOut,
                 added_buses = addedBuses,
                 markers = markersOut,
+                regions = regionsOut,
                 selected_events = selectedEvents,
                 cursor_ticks = cur_t != orig.cursor_ticks ? cur_t : (long?)null,
                 sel_start_ticks = sel_s != orig.sel_start_ticks || sel_l != orig.sel_length_ticks ? sel_s : (long?)null,
@@ -3981,6 +4162,7 @@ namespace ScriptPortal.Vegas
         public List<EnvSnap> envelopes { get; set; }
         public ulong rate_num { get; set; } = 1;
         public ulong rate_den { get; set; } = 1;
+        public ulong group { get; set; }
     }
 
     internal sealed class TrackSnap
@@ -4001,6 +4183,21 @@ namespace ScriptPortal.Vegas
         public string label { get; set; }
     }
 
+    internal sealed class RegionSnap
+    {
+        public long start_ticks { get; set; }
+        public long length_ticks { get; set; }
+        public string label { get; set; }
+    }
+
+    internal sealed class RegionOut
+    {
+        public int orig { get; set; }
+        public long? ticks { get; set; }
+        public long? length { get; set; }
+        public string label { get; set; }
+    }
+
     internal sealed class InputSnap
     {
         public string result_path { get; set; }
@@ -4014,6 +4211,7 @@ namespace ScriptPortal.Vegas
         public List<ulong> selected_events { get; set; }
         public List<TrackSnap> tracks { get; set; }
         public List<MarkerSnap> markers { get; set; }
+        public List<RegionSnap> regions { get; set; }
         public List<string> audio_buses { get; set; }
         public List<MediaSnap> media { get; set; }
         public List<PluginSnap> plugins { get; set; }
@@ -4095,6 +4293,7 @@ namespace ScriptPortal.Vegas
         public long shift { get; set; }
         public ulong? rate_num { get; set; }
         public ulong? rate_den { get; set; }
+        public long? group { get; set; }
     }
 
     internal sealed class TrackOut
@@ -4127,6 +4326,7 @@ namespace ScriptPortal.Vegas
         public List<TrackOut> tracks { get; set; } = new List<TrackOut>();
         public List<string> added_buses { get; set; } = new List<string>();
         public List<MarkerOut> markers { get; set; } = new List<MarkerOut>();
+        public List<RegionOut> regions { get; set; } = new List<RegionOut>();
         public List<ulong> selected_events { get; set; } = new List<ulong>();
         public bool docks_open { get; set; }
         public long? cursor_ticks { get; set; }
@@ -5714,6 +5914,7 @@ fn build_snapshot_ext(
                 .map(|e| ScriptEventSnap {
                     rate_num: e.rate.num,
                     rate_den: e.rate.den,
+                    group: e.group.unwrap_or(0),
                     id: e.id,
                     name: e.name.clone(),
                     start: e.start.0,
@@ -5749,6 +5950,16 @@ fn build_snapshot_ext(
             label: m.label.clone(),
         })
         .collect();
+    let regions = session
+        .project
+        .regions
+        .iter()
+        .map(|r| ScriptRegionSnap {
+            start_ticks: r.start.0,
+            length_ticks: (r.end - r.start).0.max(0),
+            label: r.label.clone(),
+        })
+        .collect();
     let audio_buses = session
         .project
         .audio_buses
@@ -5776,6 +5987,7 @@ fn build_snapshot_ext(
         selected_events,
         tracks,
         markers,
+        regions,
         audio_buses,
         media,
         plugins: {
@@ -6459,6 +6671,16 @@ fn markers_unchanged(out: &[ScriptMarkerOut], n: usize) -> bool {
         })
 }
 
+fn regions_unchanged(out: &[ScriptRegionOut], n: usize) -> bool {
+    out.len() == n
+        && out.iter().enumerate().all(|(i, r)| {
+            usize::try_from(r.orig).ok() == Some(i)
+                && r.ticks.is_none()
+                && r.length.is_none()
+                && r.label.is_none()
+        })
+}
+
 /// Índice original válido e ainda não usado (§3.1: cada identidade uma vez).
 fn take_orig(orig: i64, used: &mut [bool], what: &str) -> Result<Option<usize>, NeovegError> {
     let Ok(i) = usize::try_from(orig) else {
@@ -6537,6 +6759,10 @@ fn apply_event_changes(
         }
         (None, None) => {}
         _ => return Err(bad("velocidade de reprodução incompleta")),
+    }
+    // negativo: grupo novo do script (assign_new_groups dá o id definitivo)
+    if let Some(g) = o.group {
+        ev.group = (g != 0).then_some(g as u64);
     }
     Ok(())
 }
@@ -6685,6 +6911,7 @@ fn new_script_event(
         fade_out: eo.fade_out,
         rate_num: eo.rate_num,
         rate_den: eo.rate_den,
+        group: eo.group,
         ..Default::default()
     };
     apply_event_changes(&mut ev, &o)?;
@@ -6903,6 +7130,62 @@ fn rebuild_markers(old: &[Marker], out: Vec<ScriptMarkerOut>) -> Result<Vec<Mark
     Ok(markers)
 }
 
+/// Remonta as regiões na ordem final do script (mesmas regras dos
+/// marcadores). Uma região que não mudou mantém id e tempos exatos.
+fn rebuild_regions(
+    old: &[neoveg_engine::model::Region],
+    out: Vec<ScriptRegionOut>,
+) -> Result<Vec<neoveg_engine::model::Region>, NeovegError> {
+    let mut used = vec![false; old.len()];
+    let mut regions = Vec::with_capacity(out.len());
+    for r in out {
+        let mut reg = match take_orig(r.orig, &mut used, "região")? {
+            Some(i) => old
+                .get(i)
+                .cloned()
+                .ok_or_else(|| NeovegError::Internal("índice de região fora da lista".into()))?,
+            None => neoveg_engine::model::Region {
+                id: neoveg_engine::model::new_id(),
+                start: Ticks::ZERO,
+                end: Ticks::ZERO,
+                label: String::new(),
+            },
+        };
+        let len = reg.end - reg.start;
+        if let Some(t) = r.ticks {
+            reg.start = marker_ticks(t)?;
+        }
+        let len = match r.length {
+            Some(l) => script_ticks(l, "duração da região")?,
+            None => len,
+        };
+        if len < Ticks::ZERO {
+            return Err(bad("região com duração negativa"));
+        }
+        reg.end = reg.start + len;
+        if let Some(l) = r.label {
+            reg.label = truncate_str(l.trim(), 128);
+        }
+        regions.push(reg);
+    }
+    Ok(regions)
+}
+
+/// Grupos criados pelo script vêm com número negativo (mesmo número = mesmo
+/// grupo): cada um ganha um id novo.
+fn assign_new_groups(project: &mut neoveg_engine::model::Project) {
+    let mut fresh: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+    for t in &mut project.tracks {
+        for ev in &mut t.events {
+            if let Some(g) = ev.group {
+                if (g as i64) < 0 {
+                    ev.group = Some(*fresh.entry(g).or_insert_with(neoveg_engine::model::new_id));
+                }
+            }
+        }
+    }
+}
+
 fn apply_script_output(
     out: ScriptOutputPayload,
     imported: Vec<MediaItem>,
@@ -6928,6 +7211,7 @@ fn apply_script_output(
     }
     let n_tracks = session.project.tracks.len();
     let n_markers = session.project.markers.len();
+    let n_regions = session.project.regions.len();
     let n_events: usize = session.project.tracks.iter().map(|t| t.events.len()).sum();
     let out_events: usize = out.tracks.iter().map(|t| t.events.len()).sum();
     if out.tracks.len() > n_tracks.saturating_add(MAX_SCRIPT_ITEMS)
@@ -6935,6 +7219,7 @@ fn apply_script_output(
         || out.selected_events.len() > n_events
         || out.added_buses.len() > MAX_SCRIPT_ITEMS
         || out.markers.len() > n_markers.saturating_add(MAX_SCRIPT_ITEMS)
+        || out.regions.len() > n_regions.saturating_add(MAX_SCRIPT_ITEMS)
         || out.commands.len() > MAX_SCRIPT_ITEMS
         || out.messages.len() > MAX_SCRIPT_ITEMS
     {
@@ -6945,8 +7230,12 @@ fn apply_script_output(
 
     let tracks_changed = !tracks_unchanged(&out.tracks, &session.project.tracks);
     let markers_changed = !markers_unchanged(&out.markers, n_markers);
-    let has_project_mutations =
-        tracks_changed || !out.added_buses.is_empty() || markers_changed || !imported.is_empty();
+    let regions_changed = !regions_unchanged(&out.regions, n_regions);
+    let has_project_mutations = tracks_changed
+        || !out.added_buses.is_empty()
+        || markers_changed
+        || regions_changed
+        || !imported.is_empty();
     let had_history_cmd = out
         .commands
         .iter()
@@ -6983,6 +7272,7 @@ fn apply_script_output(
             rebuild_tracks(&staged.project.tracks, out.tracks, &staged.project.media)?;
         staged.project.tracks = tracks;
         new_selected = sel;
+        assign_new_groups(&mut staged.project);
         staged.project.sort_events();
     }
 
@@ -6997,6 +7287,9 @@ fn apply_script_output(
 
     if markers_changed {
         staged.project.markers = rebuild_markers(&staged.project.markers, out.markers)?;
+    }
+    if regions_changed {
+        staged.project.regions = rebuild_regions(&staged.project.regions, out.regions)?;
     }
 
     let mut selection_changed = false;
@@ -8166,6 +8459,7 @@ mod efeitos_envelopes_tests {
             envelopes: ev.envelopes.iter().map(env_snap).collect(),
             rate_num: 1,
             rate_den: 1,
+            group: 0,
         };
         assert_eq!(snap.envelopes.len(), 1);
         assert_eq!(snap.envelopes[0].kind, "Volume");
