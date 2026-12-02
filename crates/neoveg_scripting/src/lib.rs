@@ -657,6 +657,76 @@ public class EntryPoint {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `.dll` compilada para o VEGAS chama `Tracks Project.get_Tracks()` pelo tipo
+    /// exato, e acha a própria pasta por `Assembly.Location`; depois do script o
+    /// arquivo não fica preso.
+    #[cfg(windows)]
+    #[test]
+    fn dll_do_vegas_usa_colecoes_nomeadas_e_acha_a_propria_pasta() {
+        let (Ok(env), Some(csc)) = (find_dotnet_env(), net_framework_csc()) else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_bincompat_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("stub.cs");
+        std::fs::write(
+            &stub,
+            r#"namespace ScriptPortal.Vegas {
+  public class Track {}
+  public sealed class Marker {}
+  public class BaseList<T> : System.Collections.Generic.List<T> {}
+  public sealed class Tracks : BaseList<Track> {}
+  public sealed class Markers : BaseList<Marker> {}
+  public class VideoProperties { public int Width { get { return 0; } } }
+  public sealed class ProjectVideoProperties : VideoProperties {}
+  public sealed class Project {
+    public Tracks Tracks { get { return null; } }
+    public Markers Markers { get { return null; } }
+    public ProjectVideoProperties Video { get { return null; } }
+  }
+  public sealed class Vegas {
+    public Project Project { get { return null; } }
+    public void ShowMessage(string message) {}
+  }
+}
+"#,
+        )
+        .unwrap();
+        let api = dir.join("ScriptPortal.Vegas.dll");
+        csc_library(&csc, &api, &stub, &[]);
+        let script = dir.join("script.cs");
+        std::fs::write(
+            &script,
+            r#"using ScriptPortal.Vegas;
+public class EntryPoint {
+  public void FromVegas(Vegas vegas) {
+    string here = System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+    vegas.ShowMessage("T=" + vegas.Project.Tracks.Count + " M=" + vegas.Project.Markers.Count
+      + " W=" + (vegas.Project.Video.Width > 0) + " D=" + System.IO.Path.GetFileName(here));
+  }
+}
+"#,
+        )
+        .unwrap();
+        let dll = dir.join("BinCompat.dll");
+        csc_library(&csc, &dll, &script, &[&api]);
+
+        let mut ctx = ScriptContext::new(Project::new_default());
+        let tracks = ctx.session.project.tracks.len();
+        run_cs_script(&dll, &mut ctx).unwrap();
+        let folder = dir.file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(
+            ctx.messages,
+            vec![format!("T={tracks} M=0 W=True D={folder}")]
+        );
+        // o contexto do script foi descarregado: a pasta sai inteira
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn dll_do_vegas_13_com_sony_vegas_da_erro_claro() {
