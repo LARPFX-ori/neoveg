@@ -1,6 +1,6 @@
 //! Loja de scripts e extensões: catálogo, instalação e remoção.
 //!
-//! O catálogo é o `index.json` do repositório `LARPFX-ori/neoveg-loja`
+//! O catálogo é o `index.json` do repositório `LARPFX-ori/neoveg-marketplace`
 //! (formato 1). Cada pacote lista os arquivos com tamanho e SHA-256; a
 //! instalação baixa cada arquivo, confere tamanho e hash, monta tudo numa
 //! pasta temporária e só então troca a pasta do pacote em `loja/<id>/`, ao
@@ -18,7 +18,8 @@ use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 /// Endereço base do repositório da loja (arquivos crus do branch `main`).
-pub const STORE_BASE_URL: &str = "https://raw.githubusercontent.com/LARPFX-ori/neoveg-loja/main";
+pub const STORE_BASE_URL: &str =
+    "https://raw.githubusercontent.com/LARPFX-ori/neoveg-marketplace/main";
 /// Versão do formato do `index.json` que este Neoveg entende.
 pub const INDEX_FORMAT: u32 = 1;
 /// Pasta dos pacotes instalados, dentro da pasta de dados do Neoveg.
@@ -105,7 +106,7 @@ impl StorePackage {
     /// Página do pacote no GitHub.
     pub fn page_url(&self) -> String {
         format!(
-            "https://github.com/LARPFX-ori/neoveg-loja/tree/main/pacotes/{}",
+            "https://github.com/LARPFX-ori/neoveg-marketplace/tree/main/pacotes/{}",
             self.id
         )
     }
@@ -520,6 +521,22 @@ pub fn uninstall(id: &str) -> Result<(), NeovegError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O repositório da loja foi renomeado para `neoveg-marketplace`; o nome
+    /// antigo (`neoveg-loja`) devolve 404 e a loja ficava sem catálogo.
+    #[test]
+    fn catalogo_e_pagina_do_pacote_apontam_para_o_repositorio_da_loja() {
+        assert_eq!(
+            STORE_BASE_URL,
+            "https://raw.githubusercontent.com/LARPFX-ori/neoveg-marketplace/main"
+        );
+        let mut p = pkg("x", b"y");
+        p.id = "fades".into();
+        assert_eq!(
+            p.page_url(),
+            "https://github.com/LARPFX-ori/neoveg-marketplace/tree/main/pacotes/fades"
+        );
+    }
 
     fn file(caminho: &str, data: &[u8]) -> StoreFile {
         StoreFile {
