@@ -163,6 +163,8 @@ struct ScriptInputPayload {
     /// Endereço da função que mostra janelas da camada de Forms própria
     /// (`dotnet_host::ui_request_fn_addr`).
     ui_fn: u64,
+    /// Arquivo do projeto (`Project.FilePath`); vazio se ainda não foi salvo.
+    project_path: String,
 }
 
 /// Versão do formato de saída da ponte. Uma saída de outra versão veio de
@@ -633,7 +635,7 @@ namespace ScriptPortal.Vegas
         internal MediaStreams() { }
     }
 
-    public sealed class Media
+    public class Media
     {
         internal ulong _id;
         internal int _width;
@@ -697,6 +699,62 @@ namespace ScriptPortal.Vegas
         public bool HasAudio() => GetAudioStreamByIndex(0) != null;
         public bool IsGenerated() => _generated;
         public bool IsValid() => true;
+
+        // Media.IsOffline (Scripting API Summary): o arquivo da mídia não está
+        // no disco. Mídia gerada (texto, cor sólida) nunca fica offline.
+        public bool IsOffline()
+        {
+            if (_generated || string.IsNullOrEmpty(FilePath))
+            {
+                return false;
+            }
+            try
+            {
+                return !File.Exists(FilePath);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        // Media.ReplaceWith (Scripting API Summary): todo take que usa esta mídia
+        // passa a usar a outra, no mesmo tipo de stream, com o mesmo offset, nome
+        // e posição na lista (o take ativo continua ativo).
+        public void ReplaceWith(Media replacement)
+        {
+            if (replacement is null)
+            {
+                throw new ArgumentNullException(nameof(replacement));
+            }
+            var project = Project.s_current;
+            if (project == null || replacement == this)
+            {
+                return;
+            }
+            foreach (var track in project.Tracks)
+            {
+                foreach (var ev in track.Events)
+                {
+                    for (int i = 0; i < ev.Takes.Count; i++)
+                    {
+                        var old = ev.Takes[i];
+                        if (old.Media != this)
+                        {
+                            continue;
+                        }
+                        var type = old.MediaStream?.MediaType ?? (ev.IsVideo() ? MediaType.Video : MediaType.Audio);
+                        var nt = new Take(replacement.StreamFor(type), old.Name) { _event = ev, Offset = old.Offset };
+                        bool wasActive = ReferenceEquals(ev.ActiveTake, old);
+                        ev.Takes[i] = nt;
+                        if (wasActive)
+                        {
+                            ev._active = nt;
+                        }
+                    }
+                }
+            }
+        }
 
         public int StreamCount(MediaType type)
         {
@@ -776,6 +834,14 @@ namespace ScriptPortal.Vegas
         }
     }
 
+    // Subclip (Scripting API Summary): trecho de uma mídia, que também é uma
+    // Media. O Neoveg ainda não cria subclipes; o tipo existe para scripts
+    // que os testam (media is Subclip) compilarem e rodarem.
+    public sealed class Subclip : Media
+    {
+        internal Subclip(MediaSnap s) : base(s) { }
+    }
+
     public sealed class MediaPool : IEnumerable<Media>
     {
         private readonly List<Media> _items = new List<Media>();
@@ -821,6 +887,16 @@ namespace ScriptPortal.Vegas
             Name = name ?? "";
         }
 
+        // new Take(MediaStream) (Scripting API Summary): entra num evento com
+        // TrackEvent.Takes.Add ou AddTake.
+        public Take(MediaStream stream) : this(stream, null)
+        {
+            if (stream is null || stream.Parent is null)
+            {
+                throw new ArgumentNullException(nameof(stream));
+            }
+        }
+
         public Media Media => MediaStream?.Parent;
         public MediaStream MediaStream { get; }
         public string MediaPath => Media?.FilePath ?? "";
@@ -848,7 +924,19 @@ namespace ScriptPortal.Vegas
     // seguintes, como no VEGAS.
     public sealed class Takes : List<Take>
     {
-        internal Takes() { }
+        private readonly TrackEvent _owner;
+        internal Takes(TrackEvent owner) { _owner = owner; }
+
+        // o take passa a pertencer ao evento (Length, IsActive, Index)
+        public new void Add(Take take)
+        {
+            if (take is null)
+            {
+                throw new ArgumentNullException(nameof(take));
+            }
+            take._event = _owner;
+            base.Add(take);
+        }
     }
 
     // TrackEvent / VideoEvent / AudioEvent (Scripting API Summary). Eventos novos
@@ -887,10 +975,13 @@ namespace ScriptPortal.Vegas
                 _track = value;
             }
         }
-        internal TrackEvent() { }
+        internal TrackEvent() { Takes = new Takes(this); }
         internal bool _isNew;
         internal Take _active;
-        public Takes Takes { get; } = new Takes();
+        public Takes Takes { get; }
+
+        // TrackEvent.MediaType (Scripting API Summary): vídeo ou áudio.
+        public MediaType MediaType => IsVideo() ? MediaType.Video : MediaType.Audio;
 
         // ActiveTake: se o take ativo saiu da lista, o primeiro que sobrou
         // passa a ser o ativo.
@@ -1561,9 +1652,23 @@ namespace ScriptPortal.Vegas
         public Timecode SelectionLength { get; set; } = new Timecode();
     }
 
+    // UndoBlock (Scripting API Summary): agrupa as mudanças num passo de
+    // desfazer. No Neoveg o script inteiro já é um passo só; o bloco guarda o
+    // nome e não muda nada ao ser descartado.
+    public sealed class UndoBlock : IDisposable
+    {
+        public UndoBlock(string label) { Label = label ?? ""; }
+        public UndoBlock(Project project, string label) : this(label) { }
+        public string Label { get; }
+        public bool Cancel { get; set; }
+        public void Dispose() { }
+    }
+
     public sealed class Project
     {
         public List<Track> Tracks { get; } = new List<Track>();
+        // Project.FilePath (Scripting API Summary): vazio se ainda não foi salvo.
+        public string FilePath { get; internal set; } = "";
         public List<Marker> Markers { get; } = new List<Marker>();
         public List<string> AudioBuses { get; } = new List<string>();
         // Project.MediaPool (Scripting API Summary).
@@ -1821,6 +1926,7 @@ namespace ScriptPortal.Vegas
             NeovegHostCalls.UiFn = snap.ui_fn;
             NeovegHostCalls.Token = snap.probe_token;
             Project._probeToken = snap.probe_token;
+            Project.FilePath = snap.project_path ?? "";
             foreach (var ms in snap.media ?? new List<MediaSnap>())
             {
                 Project.MediaPool.AddInternal(new Media(ms));
@@ -1939,6 +2045,28 @@ namespace ScriptPortal.Vegas
         public void AddAudioBus(string name = null) => Project.AddAudioBus(name);
 
         public Marker AddMarker(double seconds, string label = "Marcador") => Project.AddMarker(seconds, label);
+
+        // Vegas.SaveProject (Scripting API Summary): salva no arquivo atual. O
+        // Neoveg salva quando o script termina, com as mudanças dele; sem
+        // arquivo definido devolve false, como o VEGAS.
+        public bool SaveProject()
+        {
+            if (string.IsNullOrEmpty(Project.FilePath))
+            {
+                return false;
+            }
+            RunCommand("file.save");
+            return true;
+        }
+
+        // Vegas.SaveProjectDialog (Scripting API Summary): o diálogo Salvar como
+        // abre quando o script termina (não durante), então o retorno diz só que
+        // ele foi pedido; o caminho sugerido não é usado.
+        public bool SaveProjectDialog(string defaultFilePath)
+        {
+            RunCommand("file.save_as");
+            return true;
+        }
 
         public void RunCommand(string commandId)
         {
@@ -2464,6 +2592,7 @@ namespace ScriptPortal.Vegas
         public ulong probe_fn { get; set; }
         public ulong ui_fn { get; set; }
         public ulong probe_token { get; set; }
+        public string project_path { get; set; }
     }
 
     internal sealed class FxParamOut
@@ -3150,6 +3279,11 @@ fn build_snapshot(
         probe_fn: dotnet_host::media_probe_fn_addr(),
         probe_token,
         ui_fn: dotnet_host::ui_request_fn_addr(),
+        project_path: session
+            .path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     };
     serde_json::to_vec(&payload)
         .map_err(|e| NeovegError::Json(format!("erro ao serializar contexto do script: {e}")))
