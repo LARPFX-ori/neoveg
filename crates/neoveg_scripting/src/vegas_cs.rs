@@ -171,6 +171,18 @@ struct ScriptInputPayload {
     /// Tamanho do quadro do projeto (`Project.Video`).
     width: u32,
     height: u32,
+    /// Função que renderiza durante o script (`dotnet_host::render_fn_addr`).
+    render_fn: u64,
+    /// Formatos de render do Neoveg (`Vegas.Renderers`), na ordem de `RenderFormat::ALL`.
+    render_formats: Vec<ScriptRenderFormatSnap>,
+}
+
+/// Formato de render como o script o vê (um template de `Vegas.Renderers`).
+#[derive(Serialize)]
+struct ScriptRenderFormatSnap {
+    index: usize,
+    name: String,
+    ext: String,
 }
 
 /// Versão do formato de saída da ponte. Uma saída de outra versão veio de
@@ -1918,6 +1930,69 @@ namespace ScriptPortal.Vegas
         public Timecode SelectionLength { get; set; } = new Timecode();
     }
 
+    // RenderStatus, RenderArgs, RenderTemplate, Renderer, Renderers e Templates
+    // (Scripting API Summary). Os renderizadores são os formatos do Neoveg,
+    // agrupados pela extensão do arquivo; cada formato é um template.
+    public enum RenderStatus
+    {
+        Complete,
+        Canceled,
+        Failed,
+        Unknown
+    }
+
+    public sealed class RenderTemplate
+    {
+        internal int _format;
+        public string Name { get; internal set; } = "";
+        public int TemplateID => _format;
+        public Renderer Renderer { get; internal set; }
+        public string[] FileExtensions => Renderer == null ? new string[0] : new[] { "*." + Renderer.FileExtension };
+        public bool IsValid() => true;
+    }
+
+    public sealed class Templates : List<RenderTemplate>
+    {
+        internal Templates() { }
+        public RenderTemplate FindByName(string name) =>
+            Find(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
+        public RenderTemplate FindByTemplateID(int id) => Find(t => t.TemplateID == id);
+    }
+
+    public sealed class Renderer
+    {
+        internal int _index;
+        public string Name { get; internal set; } = "";
+        public string FileExtension { get; internal set; } = "";
+        public int RendererID => _index;
+        public Templates Templates { get; } = new Templates();
+    }
+
+    public sealed class Renderers : List<Renderer>
+    {
+        internal Renderers() { }
+        public Renderer FindByName(string name) =>
+            Find(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
+        public Renderer FindByFileExtension(string ext)
+        {
+            string e = (ext ?? "").Trim().TrimStart('*').TrimStart('.');
+            return Find(r => string.Equals(r.FileExtension, e, StringComparison.OrdinalIgnoreCase));
+        }
+        public Renderer FindByRendererID(int id) => Find(r => r.RendererID == id);
+    }
+
+    public sealed class RenderArgs
+    {
+        public RenderArgs() { }
+        public RenderArgs(Project project) { }
+        public string OutputFile { get; set; } = "";
+        public Timecode Start { get; set; } = new Timecode();
+        public Timecode Length { get; set; } = new Timecode();
+        public RenderTemplate RenderTemplate { get; set; }
+        // usa a seleção de tempo (Transport) em vez de Start/Length
+        public bool UseSelection { get; set; }
+    }
+
     // ProjectVideoProperties (Scripting API Summary): só leitura no Neoveg; o
     // formato do projeto muda em Propriedades do projeto.
     public sealed class ProjectVideoProperties
@@ -2206,6 +2281,18 @@ namespace ScriptPortal.Vegas
             Project._probeToken = snap.probe_token;
             Project.FilePath = snap.project_path ?? "";
             Project.Video.Width = snap.width;
+            _renderFn = snap.render_fn;
+            _renderToken = snap.probe_token;
+            foreach (var rf in snap.render_formats ?? new List<RenderFormatSnap>())
+            {
+                var r = Renderers.FindByFileExtension(rf.ext);
+                if (r == null)
+                {
+                    r = new Renderer { _index = Renderers.Count, Name = (rf.ext ?? "").ToUpperInvariant(), FileExtension = rf.ext ?? "" };
+                    Renderers.Add(r);
+                }
+                r.Templates.Add(new RenderTemplate { _format = rf.index, Name = rf.name ?? "", Renderer = r });
+            }
             Project.Video.Height = snap.height;
             foreach (var ms in snap.media ?? new List<MediaSnap>())
             {
@@ -2328,6 +2415,73 @@ namespace ScriptPortal.Vegas
         public void AddAudioBus(string name = null) => Project.AddAudioBus(name);
 
         public Marker AddMarker(double seconds, string label = "Marcador") => Project.AddMarker(seconds, label);
+
+        // Vegas.Renderers (Scripting API Summary): os formatos de render do Neoveg.
+        public Renderers Renderers { get; } = new Renderers();
+        internal ulong _renderFn;
+        internal ulong _renderToken;
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int RenderFn(ulong token, IntPtr req, int reqLen, IntPtr outBuf, int outCap);
+
+        // Vegas.Render (Scripting API Summary): renderiza o trecho para o arquivo e
+        // espera terminar. O Neoveg renderiza o projeto como estava quando o
+        // script começou (sem as mudanças feitas antes desta chamada).
+        public RenderStatus Render(RenderArgs args)
+        {
+            if (args is null)
+            {
+                throw new ArgumentNullException(nameof(args));
+            }
+            if (args.RenderTemplate == null)
+            {
+                throw new ArgumentException("Render: RenderArgs.RenderTemplate é obrigatório");
+            }
+            if (_renderFn == 0)
+            {
+                return RenderStatus.Failed;
+            }
+            long start = args.UseSelection ? Ticks(Transport.SelectionStart) : Ticks(args.Start);
+            long length = args.UseSelection ? Ticks(Transport.SelectionLength) : Ticks(args.Length);
+            string json = JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["output_file"] = args.OutputFile ?? "",
+                ["start"] = start,
+                ["length"] = length,
+                ["format"] = args.RenderTemplate._format,
+            });
+            byte[] req = Encoding.UTF8.GetBytes(json);
+            IntPtr reqPtr = Marshal.AllocHGlobal(req.Length);
+            const int cap = 4096;
+            IntPtr outPtr = Marshal.AllocHGlobal(cap);
+            try
+            {
+                Marshal.Copy(req, 0, reqPtr, req.Length);
+                var fn = Marshal.GetDelegateForFunctionPointer<RenderFn>(new IntPtr(unchecked((long)_renderFn)));
+                int n = fn(_renderToken, reqPtr, req.Length, outPtr, cap);
+                if (n <= 0)
+                {
+                    return RenderStatus.Failed;
+                }
+                byte[] reply = new byte[n];
+                Marshal.Copy(outPtr, reply, 0, n);
+                using var doc = JsonDocument.Parse(reply);
+                if (doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean())
+                {
+                    return RenderStatus.Complete;
+                }
+                LastRenderError = doc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : "";
+                return RenderStatus.Failed;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(reqPtr);
+                Marshal.FreeHGlobal(outPtr);
+            }
+        }
+
+        // motivo do último Render que falhou (extensão do Neoveg)
+        public string LastRenderError { get; private set; } = "";
 
         // Vegas.SaveProject (Scripting API Summary): salva no arquivo atual. O
         // Neoveg salva quando o script termina, com as mudanças dele; sem
@@ -2948,6 +3102,15 @@ namespace ScriptPortal.Vegas
         public string project_path { get; set; }
         public int width { get; set; }
         public int height { get; set; }
+        public ulong render_fn { get; set; }
+        public List<RenderFormatSnap> render_formats { get; set; }
+    }
+
+    internal sealed class RenderFormatSnap
+    {
+        public int index { get; set; }
+        public string name { get; set; }
+        public string ext { get; set; }
     }
 
     internal sealed class FxParamOut
@@ -3356,6 +3519,99 @@ const MAX_SCRIPT_IMPORTS: usize = 64;
 /// Limite do caminho recebido do script, em bytes.
 pub(crate) const MAX_PROBE_PATH_BYTES: usize = 32 * 1024;
 
+/// Maior pedido de render vindo do script.
+pub(crate) const MAX_RENDER_REQUEST_BYTES: usize = 64 * 1024;
+
+/// Projeto de cada execução, como estava quando o script começou (`Vegas.Render`).
+static RENDER_RUNS: Mutex<BTreeMap<u64, Arc<neoveg_engine::model::Project>>> =
+    Mutex::new(BTreeMap::new());
+
+fn render_runs() -> MutexGuard<'static, BTreeMap<u64, Arc<neoveg_engine::model::Project>>> {
+    RENDER_RUNS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Pedido de `Vegas.Render`: arquivo, trecho (ticks) e formato (`RenderFormat::ALL`).
+#[derive(Deserialize)]
+struct ScriptRenderRequest {
+    output_file: String,
+    start: i64,
+    length: i64,
+    format: usize,
+}
+
+#[derive(Serialize)]
+struct ScriptRenderReply {
+    ok: bool,
+    error: String,
+}
+
+/// `Vegas.Render`: renderiza o trecho do projeto (como estava no começo do
+/// script) para o arquivo pedido, com o mesmo motor do `--render`. Responde
+/// `{ok, error}` em JSON; nunca entra em pânico (§0).
+pub(crate) fn render_for_script(token: u64, raw: &[u8]) -> Vec<u8> {
+    let reply = match render_inner(token, raw) {
+        Ok(()) => ScriptRenderReply {
+            ok: true,
+            error: String::new(),
+        },
+        Err(e) => ScriptRenderReply {
+            ok: false,
+            error: truncate_str(&e, 1024),
+        },
+    };
+    serde_json::to_vec(&reply).unwrap_or_default()
+}
+
+fn render_inner(token: u64, raw: &[u8]) -> Result<(), String> {
+    use neoveg_engine::render::{self, RenderFormat, RenderProgress, RenderSettings};
+    let req: ScriptRenderRequest =
+        serde_json::from_slice(raw).map_err(|e| format!("pedido de render inválido: {e}"))?;
+    let project = render_runs()
+        .get(&token)
+        .cloned()
+        .ok_or("render fora de uma execução de script")?;
+    let format = *RenderFormat::ALL
+        .get(req.format)
+        .ok_or("RenderTemplate desconhecido")?;
+    let out = PathBuf::from(req.output_file.trim());
+    if out.as_os_str().is_empty() {
+        return Err("RenderArgs.OutputFile vazio".into());
+    }
+    if !out
+        .parent()
+        .is_some_and(|d| d.as_os_str().is_empty() || d.is_dir())
+    {
+        return Err(format!("a pasta de '{}' não existe", out.display()));
+    }
+    if req.start < 0 || req.length <= 0 {
+        return Err("trecho de render vazio ou negativo".into());
+    }
+    let start = Ticks::from_raw(req.start);
+    let end = Ticks::from_raw(
+        req.start
+            .checked_add(req.length)
+            .ok_or("fim do render fora do limite")?,
+    );
+    let cache = media::MediaCache::default();
+    for m in &project.media {
+        let mut m = m.clone();
+        if let Ok(imp) = media::load_entry(&mut m) {
+            cache.insert(m.id, imp.entry);
+        }
+    }
+    let settings = RenderSettings {
+        format,
+        path: out,
+        width: project.settings.width,
+        height: project.settings.height,
+        start,
+        end,
+        ..RenderSettings::default()
+    };
+    render::run(&project, &cache, &settings, &RenderProgress::default())
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// Mídia importada por execução de script. Só entra no projeto se o script
 /// terminar sem erro (§0: nada muda num script que falha).
 static PROBE_RUNS: Mutex<BTreeMap<u64, Vec<MediaItem>>> = Mutex::new(BTreeMap::new());
@@ -3388,6 +3644,7 @@ impl ProbeRun {
 impl Drop for ProbeRun {
     fn drop(&mut self) {
         probe_runs().remove(&self.0);
+        render_runs().remove(&self.0);
         ui_runs().remove(&self.0);
     }
 }
@@ -3640,6 +3897,16 @@ fn build_snapshot(
         probe_fn: dotnet_host::media_probe_fn_addr(),
         probe_token,
         ui_fn: dotnet_host::ui_request_fn_addr(),
+        render_fn: dotnet_host::render_fn_addr(),
+        render_formats: neoveg_engine::render::RenderFormat::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, f)| ScriptRenderFormatSnap {
+                index,
+                name: f.name_in(lang).to_string(),
+                ext: f.ext().to_string(),
+            })
+            .collect(),
         width: session.project.settings.width,
         height: session.project.settings.height,
         project_path: session
@@ -4895,6 +5162,7 @@ pub fn run_cs_script_impl(
     let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
     // mídia importada pelo script (AddMedia) fica aqui até o fim da execução
     let probe = ProbeRun::start(seq);
+    render_runs().insert(seq, Arc::new(session.project.clone()));
     if let Some(ui) = &options.ui {
         ui_runs().insert(seq, Arc::clone(ui));
     }

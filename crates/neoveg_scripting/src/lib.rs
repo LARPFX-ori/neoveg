@@ -1582,6 +1582,47 @@ public class EntryPoint
         assert!(ctx.session.undo.is_empty());
     }
 
+    /// Vegas.Renderers e Vegas.Render: renderiza um trecho para o arquivo e
+    /// espera terminar; pasta inexistente volta Failed com o motivo.
+    #[test]
+    fn script_renderiza_trecho_com_render_args() {
+        if !find_dotnet_env().is_ok_and(|e| e.has_sdk) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_render_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("trecho.y4m");
+        let missing = dir.join("nao_existe").join("x.y4m");
+        let esc = |p: &std::path::Path| p.to_string_lossy().replace('\\', "\\\\");
+        let corpo = format!(
+            r#"
+        Renderer r = vegas.Renderers.FindByFileExtension("y4m");
+        if (r == null || r.Templates.Count == 0) throw new System.Exception("sem renderizador y4m");
+        RenderTemplate t = r.Templates[0];
+        if (vegas.Renderers.FindByRendererID(r.RendererID) != r || r.Templates.FindByName(t.Name) != t)
+            throw new System.Exception("busca");
+        var ok = vegas.Render(new RenderArgs {{ OutputFile = "{ok}", Start = new Timecode(), Length = Timecode.FromFrames(3), RenderTemplate = t }});
+        if (ok != RenderStatus.Complete) throw new System.Exception("render: " + vegas.LastRenderError);
+        var bad = vegas.Render(new RenderArgs {{ OutputFile = "{bad}", Length = Timecode.FromFrames(3), RenderTemplate = t }});
+        if (bad != RenderStatus.Failed || vegas.LastRenderError == "") throw new System.Exception("devia falhar");
+        vegas.ShowMessage(vegas.LastRenderError);"#,
+            ok = esc(&out),
+            bad = esc(&missing)
+        );
+        let Some((ctx, r)) = roda_script("render", &corpo, Project::new_default()) else {
+            return;
+        };
+        r.unwrap();
+        assert!(
+            std::fs::metadata(&out).is_ok_and(|m| m.len() > 0),
+            "arquivo renderizado"
+        );
+        assert_eq!(ctx.messages.len(), 1);
+        assert!(ctx.messages[0].contains("não existe"), "{:?}", ctx.messages);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// AddVideoEvent/AddAudioEvent + AddTake criam eventos com mídia do
     /// projeto, com tempo exato e um passo de Desfazer.
     #[test]
