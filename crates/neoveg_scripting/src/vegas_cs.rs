@@ -392,6 +392,8 @@ struct ScriptInputPayload {
     /// Comando de extensão a rodar (`ExtensionHost.Invoke`).
     #[serde(skip_serializing_if = "Option::is_none")]
     extension_command: Option<String>,
+    /// Janela principal do Neoveg (HWND no Windows), dona das janelas de extensão.
+    host_window: u64,
     /// Tamanho do quadro do projeto (`Project.Video`).
     width: u32,
     height: u32,
@@ -3853,6 +3855,7 @@ namespace ScriptPortal.Vegas
         public string project_path { get; set; }
         public List<string> extension_paths { get; set; }
         public string extension_command { get; set; }
+        public ulong host_window { get; set; }
         public int width { get; set; }
         public int height { get; set; }
         public ulong render_fn { get; set; }
@@ -4142,6 +4145,8 @@ namespace ScriptPortal.Vegas
             new Dictionary<string, System.Windows.Forms.Form>(StringComparer.Ordinal);
         // snapshot do último estado sincronizado com o Neoveg
         private static InputSnap s_baseline;
+        // janela principal do Neoveg (dona das janelas de extensão)
+        private static ulong s_hostWindow;
 
         private static bool FormsShim => typeof(Vegas).Assembly.GetType("System.Windows.Forms.Form", throwOnError: false) != null;
 
@@ -4215,8 +4220,26 @@ namespace ScriptPortal.Vegas
                 string key = control.InternalName;
                 f.FormClosed += (s, e) => s_docks.Remove(key);
                 s_docks[key] = f;
-                f.Show();
+                // dona da janela principal do Neoveg: minimiza e volta junto com ela
+                // e fica por cima só dela, não dos outros programas
+                IntPtr main = new IntPtr(unchecked((long)s_hostWindow));
+                var showOwned = typeof(System.Windows.Forms.Form).GetMethod(
+                    "Show", new[] { typeof(System.Windows.Forms.IWin32Window) });
+                if (main != IntPtr.Zero && showOwned != null)
+                {
+                    showOwned.Invoke(f, new object[] { new OwnerWindow(main) });
+                }
+                else
+                {
+                    f.Show();
+                }
             });
+        }
+
+        private sealed class OwnerWindow : System.Windows.Forms.IWin32Window
+        {
+            public OwnerWindow(IntPtr handle) { Handle = handle; }
+            public IntPtr Handle { get; }
         }
 
         internal static bool ActivateDock(string internalName)
@@ -4248,6 +4271,7 @@ namespace ScriptPortal.Vegas
                     s_vegas.Reload(snap);
                     s_baseline = snap;
                 });
+                s_hostWindow = snap.host_window;
                 return 0;
             }
             catch
@@ -4314,6 +4338,7 @@ namespace ScriptPortal.Vegas
                     OnUi(() => s_vegas.Reload(snap));
                 }
                 s_baseline = snap;
+                s_hostWindow = snap.host_window;
                 foreach (var path in snap.extension_paths ?? new List<string>())
                 {
                     string full;
@@ -4425,6 +4450,7 @@ namespace ScriptPortal.Vegas
                     }));
                     return 1;
                 }
+                s_hostWindow = snap.host_window;
                 OutputSnap result = null;
                 Action run = () =>
                 {
@@ -5238,6 +5264,7 @@ fn build_snapshot_ext(
             .collect(),
         extension_paths,
         extension_command,
+        host_window: HOST_WINDOW.load(Ordering::Relaxed),
         width: session.project.settings.width,
         height: session.project.settings.height,
         project_path: session
@@ -6668,6 +6695,15 @@ pub fn run_extension_command(
     // a extensão continua do estado atual (o que o comando mudou já está nele)
     ext_reload(session)?;
     result
+}
+
+/// Janela principal do Neoveg, informada pela interface (0 = desconhecida).
+static HOST_WINDOW: AtomicU64 = AtomicU64::new(0);
+
+/// A interface informa a janela principal (HWND no Windows): as janelas de
+/// extensão ficam presas a ela (minimizam e voltam junto).
+pub fn set_host_window(handle: u64) {
+    HOST_WINDOW.store(handle, Ordering::Relaxed);
 }
 
 /// Último projeto sincronizado com o host de extensões (a base das mudanças

@@ -27,7 +27,7 @@ pub use script_ui::{
 };
 pub use vegas_cs::ScriptRunOptions;
 pub use vegas_cs::{
-    find_extension_files, load_extensions, run_extension_command, sync_extensions,
+    find_extension_files, load_extensions, run_extension_command, set_host_window, sync_extensions,
     ExtensionCommand, ExtensionLoad, ExtensionSync,
 };
 

@@ -301,6 +301,7 @@ pub fn run_gui_in(
             app.set_crash_reports(crash_wgpu.clone());
             app.start_plugin_autoscan(&cc.egui_ctx);
             app.start_extensions_load(&cc.egui_ctx);
+            crate::remember_host_window(cc);
             app.set_startup_splash_window(splash_window);
             if no_logo {
                 app.dismiss_splash();
@@ -322,6 +323,7 @@ pub fn run_gui_in(
                     app.set_crash_reports(crash_reports.clone());
                     app.start_plugin_autoscan(&cc.egui_ctx);
                     app.start_extensions_load(&cc.egui_ctx);
+                    crate::remember_host_window(cc);
                     app.set_startup_splash_window(splash_window);
                     if no_logo {
                         app.dismiss_splash();
@@ -334,6 +336,17 @@ pub fn run_gui_in(
                     Ok(Box::new(app))
                 }),
             )
+        }
+    }
+}
+
+/// Informa ao host de extensões a janela principal (HWND no Windows), para as
+/// janelas de extensão ficarem presas a ela.
+fn remember_host_window(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(h) = cc.window_handle() {
+        if let RawWindowHandle::Win32(w) = h.as_raw() {
+            neoveg_scripting::set_host_window(w.hwnd.get() as u64);
         }
     }
 }
