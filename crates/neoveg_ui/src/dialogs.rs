@@ -4006,7 +4006,7 @@ impl App {
                 let strip_h = strip_slot
                     .and_then(|s| chain_copy.get(s))
                     .map(|fx| {
-                        let rows = fx_animatable_params(fx).len();
+                        let rows = fx_animated_params(fx).len();
                         if rows == 0 {
                             0.0
                         } else {
@@ -4274,7 +4274,7 @@ impl App {
                         }
                     });
                 if let Some(fx) = strip_slot.and_then(|s| chain_copy.get_mut(s)) {
-                    let idx = fx_animatable_params(fx);
+                    let idx = fx_animated_params(fx);
                     if !idx.is_empty() {
                         ui.separator();
                         let specs = fx.kind.params();
@@ -4309,6 +4309,8 @@ impl App {
                                         .collect(),
                                     eases: (0..p.keys.len()).map(|k| p.ease_index(k)).collect(),
                                     values: p.keys.iter().map(|k| k.1).collect(),
+                                    removable: true,
+                                    bypassed: p.bypassed,
                                     bezier: true,
                                     checked: None,
                                     selected: ri == active,
@@ -8941,6 +8943,15 @@ fn fx_animatable_params(fx: &FxInstance) -> Vec<usize> {
         .collect()
 }
 
+/// The parameters whose animation is on: the ones with keyframes. Only these get a row in the
+/// keyframe strip (the animate button of a parameter adds its first keyframe).
+fn fx_animated_params(fx: &FxInstance) -> Vec<usize> {
+    fx_animatable_params(fx)
+        .into_iter()
+        .filter(|&pi| fx.params.get(pi).is_some_and(|p| !p.keys.is_empty()))
+        .collect()
+}
+
 /// Aplica ao efeito o que foi feito na faixa de quadros-chave. `idx` liga
 /// cada linha da faixa ao parâmetro; `active` é a linha ativa (navegação,
 /// adicionar e excluir). Devolve `true` se algo mudou.
@@ -8955,6 +8966,22 @@ fn apply_fx_strip(
 ) -> bool {
     use crate::kf_window::KfNav;
     let mut changed = false;
+    // The row's bypass button keeps the keyframes and switches their automation off
+    if let Some(pi) = out.toggle_bypass.and_then(|ri| idx.get(ri).copied()) {
+        if let Some(p) = fx.params.get_mut(pi) {
+            p.bypassed = !p.bypassed;
+            changed = true;
+        }
+    }
+    // The row's button clears the animation of its parameter: the row goes away with it
+    if let Some(pi) = out.remove_row.and_then(|ri| idx.get(ri).copied()) {
+        if let Some(p) = fx.params.get_mut(pi) {
+            if !p.keys.is_empty() {
+                p.keys.clear();
+                changed = true;
+            }
+        }
+    }
     let param = |ri: usize, n: usize| idx.get(ri).copied().filter(|&pi| pi < n);
     if let Some(n) = out.nav {
         if let Some(pi) = param(active, fx.params.len()) {
@@ -9076,6 +9103,7 @@ mod fx_strip_tests {
             keys: Vec::new(),
             curves: Vec::new(),
             eases: Vec::new(),
+            bypassed: false,
         };
         for &(t, v) in keys {
             p.set_key(Ticks::from_raw(t), v, Ticks::ZERO);
@@ -9115,5 +9143,69 @@ mod fx_strip_tests {
         ));
         assert!(!move_anim_key(&mut p, 9, Ticks::from_raw(50), Ticks::ZERO));
         assert_eq!(p.keys.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod animated_rows_tests {
+    use super::*;
+
+    #[test]
+    fn the_bypass_keeps_keys_but_uses_the_first_value() {
+        let mut p = AnimParam {
+            value: 0.0,
+            keys: vec![(Ticks::ZERO, 0.25), (Ticks::from_raw(100), 0.9)],
+            curves: vec![],
+            eases: vec![],
+            bypassed: false,
+        };
+        assert!((p.eval(Ticks::from_raw(100)) - 0.9).abs() < 1e-6);
+        p.bypassed = true;
+        assert!((p.eval(Ticks::from_raw(100)) - 0.25).abs() < 1e-6);
+        assert_eq!(p.keys.len(), 2, "the keyframes are kept");
+    }
+
+    #[test]
+    fn the_row_button_clears_the_animation_of_its_parameter() {
+        let mut fx = FxInstance::new(FxKind::PictureInPicture);
+        let idx = fx_animated_params(&fx);
+        assert!(idx.is_empty());
+        let first = fx_animatable_params(&fx)[0];
+        fx.params[first].keys.push((Ticks::ZERO, 0.5));
+        let idx = fx_animated_params(&fx);
+        let out = crate::kf_window::KfStripOut {
+            remove_row: Some(0),
+            ..Default::default()
+        };
+        let mut seek = None;
+        assert!(apply_fx_strip(
+            &mut fx,
+            &idx,
+            0,
+            &out,
+            Ticks::ZERO,
+            Ticks::ZERO,
+            &mut seek
+        ));
+        assert!(fx.params[first].keys.is_empty(), "the animation is gone");
+        assert!(fx_animated_params(&fx).is_empty(), "and so is its row");
+    }
+
+    #[test]
+    fn only_parameters_with_keyframes_get_a_row_in_the_strip() {
+        let mut fx = FxInstance::new(FxKind::PictureInPicture);
+        let animatable = fx_animatable_params(&fx);
+        assert!(
+            animatable.len() >= 2,
+            "the effect has several animatable values"
+        );
+        assert!(fx_animated_params(&fx).is_empty(), "no animation is on yet");
+        let first = animatable[0];
+        fx.params[first].keys.push((Ticks::ZERO, 0.5));
+        assert_eq!(
+            fx_animated_params(&fx),
+            vec![first],
+            "only the animated one has a row"
+        );
     }
 }

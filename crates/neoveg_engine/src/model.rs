@@ -2677,6 +2677,7 @@ fn sanitize_fx(f: &mut FxInstance) {
             keys: vec![],
             curves: vec![],
             eases: vec![],
+            bypassed: false,
         });
     }
     for (p, spec) in f.params.iter_mut().zip(specs.iter()) {
@@ -6541,12 +6542,19 @@ pub struct AnimParam {
     /// vazio ou `None` = só a curva do VEGAS).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub eases: Vec<Option<KeyEase>>,
+    /// Animação desativada sem apagar os quadros-chave (botão da linha na faixa):
+    /// o parâmetro usa o valor do primeiro quadro-chave, como o VEGAS ("automation ignored").
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bypassed: bool,
 }
 
 impl AnimParam {
     pub fn eval(&self, t: Ticks) -> f32 {
         if self.keys.is_empty() {
             return self.value;
+        }
+        if self.bypassed {
+            return self.keys[0].1;
         }
         let k = &self.keys;
         if t <= k[0].0 {
@@ -6987,6 +6995,7 @@ impl FxInstance {
                     keys: vec![],
                     curves: vec![],
                     eases: vec![],
+                    bypassed: false,
                 })
                 .collect(),
             ofx: None,

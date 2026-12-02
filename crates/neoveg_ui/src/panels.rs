@@ -459,6 +459,7 @@ fn show_floating_viewport(
         Some([x, y, w, h]) => builder.with_position([x, y]).with_inner_size([w, h]),
         None => builder.with_inner_size(spec.inner_size),
     };
+    crate::dialog_window::follow_main_minimize(ctx, vid);
     ctx.show_viewport_immediate(vid, builder, |v_ctx, class| {
         if class == egui::ViewportClass::Embedded {
             egui::Window::new(spec.title)
@@ -1111,6 +1112,7 @@ impl App {
                 .with_resizable(true)
                 .with_icon(icon);
             let mut close_ext = false;
+            crate::dialog_window::follow_main_minimize(ctx, vid);
             ctx.show_viewport_immediate(vid, builder, |v_ctx, class| {
                 let draw_body = |ui: &mut egui::Ui| {
                     ui.horizontal(|ui| {

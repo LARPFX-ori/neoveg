@@ -677,6 +677,10 @@ pub(crate) struct KfRow<'a> {
     pub checked: Option<bool>,
     /// Destaca a linha ativa no cabeçalho da trilha de quadros-chave.
     pub selected: bool,
+    /// Mostra o botão de apagar a linha (a animação do parâmetro) no fim do nome.
+    pub removable: bool,
+    /// Animação desligada sem apagar os quadros-chave (botão de desativar da linha).
+    pub bypassed: bool,
 }
 
 /// Botões da barra de navegação de quadros-chave.
@@ -714,6 +718,10 @@ pub(crate) struct KfStripOut {
     pub select_row: Option<usize>,
     /// Clique na caixa de seleção da trilha: alterna ligado/desligado.
     pub toggle_row: Option<usize>,
+    /// Botão de apagar a linha: apaga todos os quadros-chave dela (a linha some).
+    pub remove_row: Option<usize>,
+    /// Botão de desativar a linha: liga/desliga a animação sem apagar os quadros-chave.
+    pub toggle_bypass: Option<usize>,
 }
 
 const KF_LABEL_W: f32 = 150.0;
@@ -964,6 +972,13 @@ pub(crate) fn keyframe_strip(
             let fx = f64::from((hp.x - lanes.left()) / lanes.width().max(1.0));
             view = view.zoom(1.0 / f64::from(zd), view.start + view.span * fx);
         }
+        // roda do mouse sobre as pistas: zoom em torno do ponteiro, como na linha do tempo
+        let (wheel, cmd) = ui.input(|i| (i.raw_scroll_delta.y, i.modifiers.command));
+        if wheel.is_finite() && wheel != 0.0 && !cmd {
+            let fx = f64::from((hp.x - lanes.left()) / lanes.width().max(1.0));
+            let f = f64::from((1.0 + wheel * 0.0025).clamp(0.5, 2.0));
+            view = view.zoom(1.0 / f, view.start + view.span * fx);
+        }
     }
     let view = view.sane();
     let x_of = |t: Ticks| {
@@ -1034,6 +1049,31 @@ pub(crate) fn keyframe_strip(
             theme.text_primary
         };
         p.rect_filled(name.shrink2(vec2(0.0, 1.0)), 0.0, name_bg);
+        if row.removable {
+            let b = Rect::from_center_size(
+                pos2(name.right() - 24.0, name.center().y),
+                vec2(10.0, 10.0),
+            );
+            let bstroke = Stroke::new(1.2_f32, name_fg);
+            if row.bypassed {
+                p.circle_filled(b.center(), 4.5, name_fg);
+            } else {
+                p.circle_stroke(b.center(), 4.5, bstroke);
+            }
+        }
+        if row.removable {
+            let x =
+                Rect::from_center_size(pos2(name.right() - 9.0, name.center().y), vec2(10.0, 10.0));
+            let stroke = Stroke::new(1.5_f32, name_fg);
+            p.line_segment(
+                [pos2(x.left(), x.top()), pos2(x.right(), x.bottom())],
+                stroke,
+            );
+            p.line_segment(
+                [pos2(x.right(), x.top()), pos2(x.left(), x.bottom())],
+                stroke,
+            );
+        }
         let label_x = if let Some(checked) = row.checked {
             let cb =
                 Rect::from_center_size(pos2(name.left() + 9.0, name.center().y), vec2(10.0, 10.0));
@@ -1337,7 +1377,15 @@ pub(crate) fn keyframe_strip(
                 if (0.0..rows.len() as f32).contains(&ri) {
                     let ri = ri as usize;
                     out.select_row = Some(ri);
-                    if rows.get(ri).and_then(|r| r.checked).is_some()
+                    if rows.get(ri).is_some_and(|r| r.removable)
+                        && (names.right() - 30.0..names.right() - 18.0).contains(&pos.x)
+                    {
+                        out.toggle_bypass = Some(ri);
+                    } else if rows.get(ri).is_some_and(|r| r.removable)
+                        && pos.x >= names.right() - 18.0
+                    {
+                        out.remove_row = Some(ri);
+                    } else if rows.get(ri).and_then(|r| r.checked).is_some()
                         && pos.x <= names.left() + 16.0
                     {
                         out.toggle_row = Some(ri);
