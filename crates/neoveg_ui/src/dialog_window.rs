@@ -52,6 +52,26 @@ pub(crate) fn persist_key(key: Id) -> String {
     format!("dlg:{:016x}", key.value())
 }
 
+/// Janelas nativas próprias acompanham a principal: quando ela é minimizada, minimizam
+/// também, e voltam ao ser restauradas. Sem isso ficam sozinhas na tela, por cima de
+/// outros programas.
+pub(crate) fn follow_main_minimize(ctx: &egui::Context, vid: egui::ViewportId) {
+    let main_min = ctx
+        .input(|i| {
+            i.raw
+                .viewports
+                .get(&egui::ViewportId::ROOT)
+                .and_then(|v| v.minimized)
+        })
+        .unwrap_or(false);
+    let key = Id::new(("neoveg_minimized_with_main", vid));
+    let was = ctx.data_mut(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    if main_min != was {
+        ctx.send_viewport_cmd_to(vid, ViewportCommand::Minimized(main_min));
+        ctx.data_mut(|d| d.insert_temp(key, main_min));
+    }
+}
+
 /// Decide o nível de empilhamento (`WindowLevel`) de um diálogo nativo:
 /// quando a janela principal ou algum diálogo do Neoveg está focado, o diálogo
 /// fica acima da janela principal; ao mudar para outro aplicativo, volta ao
@@ -814,6 +834,7 @@ impl<'open> DialogWindow<'open> {
         let max_inner = monitor
             .filter(|m| m.x.is_finite() && m.y.is_finite() && m.x > 0.0 && m.y > 0.0)
             .map_or(vec2(1600.0, 900.0), |m| vec2(m.x * 0.95, m.y * 0.9));
+        follow_main_minimize(ctx, vid);
         ctx.show_viewport_immediate(vid, builder, |vctx, class| {
             if class == egui::ViewportClass::Embedded {
                 // o sistema não abriu a janela: a de sempre, dentro da origem

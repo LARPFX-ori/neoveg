@@ -1054,6 +1054,7 @@ mod value_graph_tests {
             keys: Vec::new(),
             curves: Vec::new(),
             eases: Vec::new(),
+            bypassed: false,
         };
         for &(s, v) in keys {
             p.set_key(Ticks::from_secs_i64(s), v, Ticks::ZERO);
