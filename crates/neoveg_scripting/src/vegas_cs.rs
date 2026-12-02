@@ -2928,6 +2928,92 @@ namespace ScriptPortal.Vegas
         public PlugInNode Generators { get; } = new PlugInNode { Name = "Media Generators", IsVideo = true };
         public PlugInNode PlugIns { get; } = new PlugInNode { Name = "Plug-Ins" };
 
+        // Eventos (Scripting API Summary: Vegas). Só as extensões recebem: o
+        // Neoveg dispara os de projeto, aplicativo, render e mudanças na
+        // timeline. CreateJumpList, MissingMedia, AppSkinChanged, os de upload e
+        // ColorGradingLevelChanged existem para a .dll carregar, mas não ocorrem.
+        // RenderMode e UploadStatus ficaram de fora: a documentação não descreve
+        // os delegates deles.
+        public event ProjectOpeningEventHandler ProjectOpening;
+        public event CreateJumpListEventHandler CreateJumpList;
+        public event EventHandler ProjectOpened;
+        public event EventHandler ProjectClosed;
+        public event EventHandler RenderStarted;
+        public event RenderStatusEventHandler RenderProgress;
+        public event RenderStatusEventHandler RenderFinished;
+        public event EventHandler UploadStarted;
+        public event RenderStatusEventHandler UploadProgress;
+        public event RenderStatusEventHandler UploadFinished;
+        public event EventHandler AppInitialized;
+        public event EventHandler AppActivated;
+        public event EventHandler AppDeactivate;
+        public event EventHandler AppSkinChanged;
+        public event MissingMediaEventHandler MissingMedia;
+        public event EventHandler TrackCountChanged;
+        public event EventHandler TrackStateChanged;
+        public event EventHandler TrackEventCountChanged;
+        public event EventHandler TrackEventStateChanged;
+        public event EventHandler TrackEventTimeChanged;
+        public event EventHandler MarkersChanged;
+        public event EventHandler MediaPoolChanged;
+        public event EventHandler TrackEventDataChanged;
+        public event EventHandler TrackSelectionChanged;
+        public event EventHandler MediaSelectionChanged;
+        public event EnumEventHandler ColorGradingLevelChanged;
+
+        // Dispara um evento; cada inscrito roda isolado (um erro não impede os
+        // outros) e o erro vai para a lista.
+        internal void RaiseEvent(string name, EventArgs args, List<string> errors)
+        {
+            Delegate d;
+            switch (name)
+            {
+                case "ProjectOpening": d = ProjectOpening; break;
+                case "CreateJumpList": d = CreateJumpList; break;
+                case "ProjectOpened": d = ProjectOpened; break;
+                case "ProjectClosed": d = ProjectClosed; break;
+                case "RenderStarted": d = RenderStarted; break;
+                case "RenderProgress": d = RenderProgress; break;
+                case "RenderFinished": d = RenderFinished; break;
+                case "UploadStarted": d = UploadStarted; break;
+                case "UploadProgress": d = UploadProgress; break;
+                case "UploadFinished": d = UploadFinished; break;
+                case "AppInitialized": d = AppInitialized; break;
+                case "AppActivated": d = AppActivated; break;
+                case "AppDeactivate": d = AppDeactivate; break;
+                case "AppSkinChanged": d = AppSkinChanged; break;
+                case "MissingMedia": d = MissingMedia; break;
+                case "TrackCountChanged": d = TrackCountChanged; break;
+                case "TrackStateChanged": d = TrackStateChanged; break;
+                case "TrackEventCountChanged": d = TrackEventCountChanged; break;
+                case "TrackEventStateChanged": d = TrackEventStateChanged; break;
+                case "TrackEventTimeChanged": d = TrackEventTimeChanged; break;
+                case "MarkersChanged": d = MarkersChanged; break;
+                case "MediaPoolChanged": d = MediaPoolChanged; break;
+                case "TrackEventDataChanged": d = TrackEventDataChanged; break;
+                case "TrackSelectionChanged": d = TrackSelectionChanged; break;
+                case "MediaSelectionChanged": d = MediaSelectionChanged; break;
+                case "ColorGradingLevelChanged": d = ColorGradingLevelChanged; break;
+                default: d = null; break;
+            }
+            if (d == null)
+            {
+                return;
+            }
+            foreach (var h in d.GetInvocationList())
+            {
+                try
+                {
+                    h.DynamicInvoke(this, args);
+                }
+                catch (Exception ex)
+                {
+                    var inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+                    errors.Add(name + ": " + NeovegBridge.Describe(inner));
+                }
+            }
+        }
+
         // plug-in de um efeito que já está no projeto (inclusive OFX/VST3,
         // que não estão nas árvores)
         private PlugInNode NodeFor(FxSnap f, bool video)
@@ -3879,6 +3965,19 @@ namespace ScriptPortal.Vegas
         public int sample_rate { get; set; }
         public ulong render_fn { get; set; }
         public List<RenderFormatSnap> render_formats { get; set; }
+        // eventos a disparar nas extensões (ExtensionHost.Notify)
+        public List<ExtEventSnap> events { get; set; }
+    }
+
+    internal sealed class ExtEventSnap
+    {
+        public string name { get; set; }
+        // ProjectOpening: arquivo; RenderFinished: arquivo de saída
+        public string file { get; set; }
+        // RenderFinished: Complete, Canceled ou Failed
+        public string status { get; set; }
+        public string error { get; set; }
+        public int percent { get; set; }
     }
 
     internal sealed class RenderFormatSnap
@@ -4035,6 +4134,78 @@ namespace ScriptPortal.Vegas
         Floating
     }
 
+    // Argumentos e delegates dos eventos (Scripting API Summary). Os campos e as
+    // propriedades seguem o que a documentação lista, para uma .dll compilada
+    // para o VEGAS achar o mesmo membro.
+    public class ProjectOpeningEventArgs : EventArgs
+    {
+        public String ProjectFile;
+        public ProjectOpeningEventArgs(String projectFile) { ProjectFile = projectFile ?? ""; }
+    }
+
+    public delegate void ProjectOpeningEventHandler(Object sender, ProjectOpeningEventArgs args);
+
+    public class CreateJumpListEventArgs : EventArgs
+    {
+        public String CommandLineKeyString { get; set; } = "";
+        public String MainString { get; set; } = "";
+        public String DescString { get; set; } = "";
+        public String CategoryString { get; set; } = "";
+    }
+
+    public delegate void CreateJumpListEventHandler(Object sender, CreateJumpListEventArgs args);
+
+    public class RenderStatusEventArgs : EventArgs
+    {
+        public RenderStatus Status;
+        public Int32 Result;
+        public String ErrorMessage = "";
+        public Int32 PercentComplete;
+        public String TimeElapsed = "";
+        public String TimeLeft = "";
+        public String FilePath = "";
+        public Boolean fCloseOnComplete;
+        public Int64 cFrame;
+        public Int64 iFrame;
+        public Int64 totalBytes;
+        public String Description = "";
+        public String ResultDescription()
+        {
+            if (!string.IsNullOrEmpty(ErrorMessage))
+            {
+                return ErrorMessage;
+            }
+            return Status.ToString();
+        }
+    }
+
+    public delegate void RenderStatusEventHandler(Object sender, RenderStatusEventArgs args);
+
+    public class MissingMediaEventArgs : EventArgs
+    {
+        public MissingMediaEventArgs(String missingMedia) { MissingMedia = missingMedia ?? ""; }
+        public String MissingMedia { get; }
+        public Boolean IgnoreMissingMedia { get; set; }
+    }
+
+    public delegate void MissingMediaEventHandler(Object sender, MissingMediaEventArgs args);
+
+    public class EnumEventArgs : EventArgs
+    {
+        public Int32 value;
+    }
+
+    public delegate void EnumEventHandler(Object sender, EnumEventArgs args);
+
+    public class CaptionDoubleClickEventArgs : EventArgs
+    {
+        public Boolean NoSizeChange { get; internal set; }
+        public Boolean GenericSizeChange { get; set; }
+        public System.Drawing.Size ControlSize { get; set; }
+    }
+
+    public delegate void CaptionDoubleClickEventHandler(Object sender, CaptionDoubleClickEventArgs args);
+
     public class DockableControl : System.Windows.Forms.UserControl
     {
         public DockableControl(string internalName)
@@ -4051,6 +4222,46 @@ namespace ScriptPortal.Vegas
         public DockWindowStyle DefaultDockWindowStyle { get; set; } = DockWindowStyle.Floating;
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public bool PersistDockWindowState { get; set; }
+        // InstanceName (Scripting API Summary): o nome que identifica a janela.
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public string InstanceName => InternalName;
+
+        // Eventos (Scripting API Summary: DockableControl). O Neoveg dispara
+        // Loaded, WindowMove, Closing e Closed; a janela fica flutuante, então
+        // ParentWindowChanged e CaptionDoubleClick não ocorrem, e o fechamento
+        // do Neoveg ainda não passa por AppWindowClosing/AppWindowClosed.
+        public event EventHandler ParentWindowChanged;
+        public event CaptionDoubleClickEventHandler CaptionDoubleClick;
+        public event EventHandler WindowMove;
+        public event System.ComponentModel.CancelEventHandler Closing;
+        public event EventHandler Closed;
+        public event System.ComponentModel.CancelEventHandler AppWindowClosing;
+        public event EventHandler AppWindowClosed;
+        public event EventHandler Loaded;
+
+        protected void OnParentWindowChanged(EventArgs args) => ParentWindowChanged?.Invoke(this, args);
+        protected virtual void OnCaptionDoubleClick(CaptionDoubleClickEventArgs args) => CaptionDoubleClick?.Invoke(this, args);
+        protected virtual void OnWindowMove(EventArgs args) => WindowMove?.Invoke(this, args);
+        protected virtual void OnClosing(System.ComponentModel.CancelEventArgs args) => Closing?.Invoke(this, args);
+        protected virtual void OnClosed(EventArgs args) => Closed?.Invoke(this, args);
+        protected virtual void OnAppWindowClosing(System.ComponentModel.CancelEventArgs args) => AppWindowClosing?.Invoke(this, args);
+        protected virtual void OnAppWindowClosed(EventArgs args) => AppWindowClosed?.Invoke(this, args);
+        protected virtual void OnLoaded(EventArgs args) => Loaded?.Invoke(this, args);
+
+        // Close (Scripting API Summary): fecha a janela da extensão.
+        public void Close() => ExtensionHost.CloseDock(this);
+
+        // chamadas pela janela do host; um erro da extensão não derruba a
+        // thread da interface: vai para a barra de status na próxima sincronização
+        internal void RaiseLoaded() => ExtensionHost.Guard("Loaded", () => OnLoaded(EventArgs.Empty));
+        internal void RaiseWindowMove() => ExtensionHost.Guard("WindowMove", () => OnWindowMove(EventArgs.Empty));
+        internal void RaiseClosed() => ExtensionHost.Guard("Closed", () => OnClosed(EventArgs.Empty));
+        internal bool RaiseClosing()
+        {
+            var args = new System.ComponentModel.CancelEventArgs();
+            ExtensionHost.Guard("Closing", () => OnClosing(args));
+            return args.Cancel;
+        }
     }
 
     public interface ICustomCommandModule
@@ -4238,6 +4449,18 @@ namespace ScriptPortal.Vegas
                 f.Controls.Add(control);
                 string key = control.InternalName;
                 f.FormClosed += (s, e) => s_docks.Remove(key);
+                f.FormClosing += (s, e) =>
+                {
+                    if (control.RaiseClosing())
+                    {
+                        e.Cancel = true;
+                    }
+                };
+                f.FormClosed += (s, e) => control.RaiseClosed();
+                f.Shown += (s, e) => control.RaiseLoaded();
+                // Move só existe no WinForms de verdade
+                typeof(System.Windows.Forms.Form).GetEvent("Move")
+                    ?.AddEventHandler(f, new EventHandler((s, e) => control.RaiseWindowMove()));
                 s_docks[key] = f;
                 // dona da janela principal do Neoveg: minimiza e volta junto com ela
                 // e fica por cima só dela, não dos outros programas
@@ -4273,6 +4496,258 @@ namespace ScriptPortal.Vegas
                 }
             });
             return found;
+        }
+
+        // erros dos eventos das janelas, entregues na próxima sincronização
+        private static readonly List<string> s_pendingErrors = new List<string>();
+        private const int MaxPendingErrors = 32;
+
+        internal static void Guard(string what, Action body)
+        {
+            try
+            {
+                body();
+            }
+            catch (Exception ex)
+            {
+                lock (s_pendingErrors)
+                {
+                    if (s_pendingErrors.Count < MaxPendingErrors)
+                    {
+                        s_pendingErrors.Add(what + ": " + NeovegBridge.Describe(ex));
+                    }
+                }
+            }
+        }
+
+        private static void TakePendingErrors(List<string> into)
+        {
+            lock (s_pendingErrors)
+            {
+                into.AddRange(s_pendingErrors);
+                s_pendingErrors.Clear();
+            }
+        }
+
+        internal static void CloseDock(DockableControl control)
+        {
+            if (control == null || s_ui == null)
+            {
+                return;
+            }
+            OnUi(() =>
+            {
+                if (s_docks.TryGetValue(control.InternalName, out var f))
+                {
+                    f.Close();
+                }
+            });
+        }
+
+        private static string J(object o) => JsonSerializer.Serialize(o);
+
+        // Eventos de mudança entre dois estados do projeto, na ordem em que o
+        // VEGAS os documenta.
+        internal static List<string> ChangeEvents(InputSnap a, InputSnap b)
+        {
+            var found = new List<string>();
+            var ta = a.tracks ?? new List<TrackSnap>();
+            var tb = b.tracks ?? new List<TrackSnap>();
+            bool trackCount = ta.Count != tb.Count;
+            bool trackState = false;
+            for (int i = 0; i < Math.Min(ta.Count, tb.Count); i++)
+            {
+                var x = ta[i];
+                var y = tb[i];
+                if (x.name != y.name || x.mute != y.mute || x.solo != y.solo || x.is_video != y.is_video
+                    || J(x.effects) != J(y.effects) || J(x.envelopes) != J(y.envelopes))
+                {
+                    trackState = true;
+                }
+            }
+            var ea = EventsById(ta);
+            var eb = EventsById(tb);
+            bool evCount = ea.Count != eb.Count;
+            bool evState = false, evTime = false, evData = false;
+            foreach (var kv in ea)
+            {
+                if (!eb.TryGetValue(kv.Key, out var yb))
+                {
+                    evCount = true;
+                    continue;
+                }
+                var (ti, x) = kv.Value;
+                var (tj, y) = yb;
+                if (ti != tj || x.start != y.start || x.length != y.length)
+                {
+                    evTime = true;
+                }
+                if (x.name != y.name || x.mute != y.mute || x.locked != y.locked || x.fade_in != y.fade_in
+                    || x.fade_out != y.fade_out || x.rate_num != y.rate_num || x.rate_den != y.rate_den
+                    || J(x.effects) != J(y.effects) || J(x.envelopes) != J(y.envelopes))
+                {
+                    evState = true;
+                }
+                if (x.active_take != y.active_take || J(x.takes) != J(y.takes))
+                {
+                    evData = true;
+                }
+            }
+            // a seleção é estado do evento no VEGAS
+            if (J(Sorted(a.selected_events)) != J(Sorted(b.selected_events)))
+            {
+                evState = true;
+            }
+            if (trackCount) found.Add("TrackCountChanged");
+            if (trackState) found.Add("TrackStateChanged");
+            if (evCount) found.Add("TrackEventCountChanged");
+            if (evState) found.Add("TrackEventStateChanged");
+            if (evTime) found.Add("TrackEventTimeChanged");
+            if (J(a.markers) != J(b.markers)) found.Add("MarkersChanged");
+            if (J(MediaIds(a)) != J(MediaIds(b))) found.Add("MediaPoolChanged");
+            if (evData) found.Add("TrackEventDataChanged");
+            if (a.selected_track != b.selected_track) found.Add("TrackSelectionChanged");
+            return found;
+        }
+
+        private static Dictionary<ulong, (int, EventSnap)> EventsById(List<TrackSnap> tracks)
+        {
+            var d = new Dictionary<ulong, (int, EventSnap)>();
+            for (int i = 0; i < tracks.Count; i++)
+            {
+                foreach (var e in tracks[i].events ?? new List<EventSnap>())
+                {
+                    d[e.id] = (i, e);
+                }
+            }
+            return d;
+        }
+
+        private static List<ulong> Sorted(List<ulong> ids)
+        {
+            var l = new List<ulong>(ids ?? new List<ulong>());
+            l.Sort();
+            return l;
+        }
+
+        private static List<ulong> MediaIds(InputSnap s)
+        {
+            var l = new List<ulong>();
+            foreach (var m in s.media ?? new List<MediaSnap>())
+            {
+                l.Add(m.id);
+            }
+            l.Sort();
+            return l;
+        }
+
+        private static EventArgs ArgsFor(ExtEventSnap e)
+        {
+            switch (e.name)
+            {
+                case "ProjectOpening":
+                    return new ProjectOpeningEventArgs(e.file);
+                case "RenderProgress":
+                case "RenderFinished":
+                    var status = Enum.TryParse<RenderStatus>(e.status, out var st) ? st : RenderStatus.Unknown;
+                    return new RenderStatusEventArgs
+                    {
+                        Status = status,
+                        // HRESULT: 0 = sucesso, E_FAIL na falha, E_ABORT no cancelamento
+                        Result = status == RenderStatus.Complete ? 0
+                            : status == RenderStatus.Canceled ? unchecked((int)0x80004004) : unchecked((int)0x80004005),
+                        ErrorMessage = e.error ?? "",
+                        PercentComplete = Math.Clamp(e.percent, 0, 100),
+                        FilePath = e.file ?? "",
+                    };
+                default:
+                    return EventArgs.Empty;
+            }
+        }
+
+        // Avisa as extensões do que aconteceu no Neoveg. Com o projeto mudado
+        // desde a última base, recarrega o Vegas e dispara os eventos de mudança;
+        // depois os eventos pedidos (ProjectOpened, AppActivated, RenderFinished...).
+        // O resultado traz o que os inscritos mudaram, como o de um script.
+        public static int Notify(IntPtr argsPtr, int sizeBytes)
+        {
+            string resultPath = null;
+            try
+            {
+                var snap = JsonSerializer.Deserialize<InputSnap>(Marshal.PtrToStringUTF8(argsPtr, sizeBytes));
+                resultPath = snap?.result_path;
+                if (snap == null || string.IsNullOrWhiteSpace(resultPath))
+                {
+                    return 2;
+                }
+                if (s_vegas == null)
+                {
+                    File.WriteAllText(resultPath, JsonSerializer.Serialize(new OutputSnap { ok = true, protocol = 6 }));
+                    return 0;
+                }
+                s_hostWindow = snap.host_window;
+                var events = snap.events ?? new List<ExtEventSnap>();
+                OutputSnap result = null;
+                Action run = () =>
+                {
+                    var errors = new List<string>();
+                    TakePendingErrors(errors);
+                    bool opened = false;
+                    // antes de trocar o estado: o projeto que fecha ainda está carregado
+                    foreach (var e in events)
+                    {
+                        if (e.name == "ProjectOpening" || e.name == "ProjectClosed")
+                        {
+                            s_vegas.RaiseEvent(e.name, ArgsFor(e), errors);
+                        }
+                        opened |= e.name == "ProjectOpened";
+                    }
+                    var before = s_baseline;
+                    var changes = before == null ? new List<string>() : ChangeEvents(before, snap);
+                    if (before == null || changes.Count > 0 || opened)
+                    {
+                        s_vegas.Reload(snap);
+                        s_baseline = snap;
+                    }
+                    // projeto novo não é mudança de trilhas e eventos
+                    if (!opened)
+                    {
+                        foreach (var name in changes)
+                        {
+                            s_vegas.RaiseEvent(name, EventArgs.Empty, errors);
+                        }
+                    }
+                    foreach (var e in events)
+                    {
+                        if (e.name != "ProjectOpening" && e.name != "ProjectClosed")
+                        {
+                            s_vegas.RaiseEvent(e.name, ArgsFor(e), errors);
+                        }
+                    }
+                    result = s_vegas.BuildResult(s_baseline);
+                    result.docks_open = s_docks.Count > 0;
+                    result.messages.AddRange(errors);
+                };
+                if (s_ui != null)
+                {
+                    OnUi(run);
+                }
+                else
+                {
+                    NeovegBridge.RunOnSta(run);
+                }
+                File.WriteAllText(resultPath, JsonSerializer.Serialize(result));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                var inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+                if (!string.IsNullOrWhiteSpace(resultPath))
+                {
+                    try { File.WriteAllText(resultPath, JsonSerializer.Serialize(new OutputSnap { ok = false, error = NeovegBridge.Describe(inner) })); } catch { }
+                }
+                return 1;
+            }
         }
 
         // Recarrega o Vegas a partir do estado atual do Neoveg (nova base).
@@ -4322,6 +4797,7 @@ namespace ScriptPortal.Vegas
                     }
                 });
                 outSnap ??= new OutputSnap { ok = true, protocol = 6 };
+                TakePendingErrors(outSnap.messages);
                 File.WriteAllText(resultPath, JsonSerializer.Serialize(outSnap));
                 return 0;
             }
@@ -6614,6 +7090,173 @@ pub fn find_extension_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+/// Limites de uma extensão em código-fonte (§0.4: o pacote vem da internet).
+const MAX_SOURCE_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_SOURCE_FILES: usize = 64;
+const MAX_SOURCE_FILE_BYTES: u64 = 1 << 20;
+
+/// Manifesto de uma extensão em código-fonte (o `.json` de entrada de um
+/// pacote `extensao` da loja).
+#[derive(Deserialize)]
+struct SourceExtensionManifest {
+    #[serde(default)]
+    formato: u32,
+    #[serde(default)]
+    fontes: Vec<String>,
+}
+
+/// Lê o manifesto e devolve os `.cs` da extensão, todos dentro da pasta dele.
+pub(crate) fn source_extension_files(manifest: &Path) -> Result<Vec<PathBuf>, NeovegError> {
+    let meta = std::fs::metadata(manifest)
+        .map_err(|e| NeovegError::Io(format!("manifesto da extensão: {e}")))?;
+    if meta.len() > MAX_SOURCE_MANIFEST_BYTES {
+        return Err(NeovegError::InvalidInput(
+            "manifesto da extensão grande demais".into(),
+        ));
+    }
+    let text = std::fs::read_to_string(manifest)
+        .map_err(|e| NeovegError::Io(format!("manifesto da extensão: {e}")))?;
+    let m: SourceExtensionManifest = serde_json::from_str(&text)
+        .map_err(|e| NeovegError::Json(format!("manifesto da extensão inválido: {e}")))?;
+    if m.formato != 1 {
+        return Err(NeovegError::Unsupported(format!(
+            "formato {} de manifesto de extensão não suportado",
+            m.formato
+        )));
+    }
+    if m.fontes.is_empty() || m.fontes.len() > MAX_SOURCE_FILES {
+        return Err(NeovegError::InvalidInput(format!(
+            "a extensão deve listar de 1 a {MAX_SOURCE_FILES} arquivos .cs em \"fontes\""
+        )));
+    }
+    let dir = manifest.parent().unwrap_or_else(|| Path::new("."));
+    let mut out = Vec::new();
+    for rel in &m.fontes {
+        let ok_name = !rel.is_empty()
+            && rel.len() <= 200
+            && rel.to_ascii_lowercase().ends_with(".cs")
+            && rel
+                .split('/')
+                .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(['\\', ':']));
+        if !ok_name {
+            return Err(NeovegError::InvalidInput(format!(
+                "arquivo de extensão inválido: {rel}"
+            )));
+        }
+        let p = rel.split('/').fold(dir.to_path_buf(), |p, c| p.join(c));
+        let len = std::fs::metadata(&p)
+            .map_err(|e| NeovegError::Io(format!("{rel}: {e}")))?
+            .len();
+        if len > MAX_SOURCE_FILE_BYTES {
+            return Err(NeovegError::InvalidInput(format!(
+                "{rel}: arquivo grande demais"
+            )));
+        }
+        out.push(p);
+    }
+    Ok(out)
+}
+
+/// Nome de assembly seguro para o id de um pacote.
+fn source_extension_assembly(id: &str) -> String {
+    let clean: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(64)
+        .collect();
+    format!("NeovegExt_{clean}")
+}
+
+/// Compila uma extensão em código-fonte (pacote `extensao` da loja) contra a
+/// ponte, para ela usar o mesmo `Vegas` do host. O resultado fica em cache
+/// pelo conteúdo dos fontes e da API: só compila de novo quando algo muda.
+pub fn build_source_extension(id: &str, manifest: &Path) -> Result<PathBuf, NeovegError> {
+    let env = dotnet_host::find_dotnet_env()?;
+    if !env.has_sdk {
+        return Err(NeovegError::Unsupported(
+            "o .NET SDK é necessário para compilar extensões em código-fonte".into(),
+        ));
+    }
+    let sources = source_extension_files(manifest)?;
+    let asm = source_extension_assembly(id);
+    let mut key = Vec::new();
+    key.extend_from_slice(SCRIPT_PORTAL_VEGAS_CS.as_bytes());
+    key.extend_from_slice(env.tfm.as_bytes());
+    key.push(u8::from(env.use_winforms()));
+    let mut texts = Vec::new();
+    for p in &sources {
+        let text = std::fs::read_to_string(p)
+            .map_err(|e| NeovegError::Io(format!("{}: {e}", p.display())))?;
+        key.extend_from_slice(
+            p.file_name()
+                .map(|n| n.as_encoded_bytes())
+                .unwrap_or_default(),
+        );
+        key.push(0);
+        key.extend_from_slice(text.as_bytes());
+        key.push(0);
+        texts.push(text);
+    }
+    let hash = neoveg_engine::store::sha256_hex(&key);
+    let stage = std::env::temp_dir()
+        .join("neoveg_extsrc")
+        .join(format!("{asm}_{}", hash.get(..16).unwrap_or(&hash)));
+    let dll = stage.join("out").join(format!("{asm}.dll"));
+    if dll.is_file() {
+        return Ok(dll);
+    }
+    let bridge = ensure_bridge_dll(&env)?;
+    let src_dir = stage.join("src");
+    std::fs::create_dir_all(&src_dir)
+        .map_err(|e| NeovegError::Io(format!("erro ao criar pasta da extensão: {e}")))?;
+    let project = cs_project_xml(&env.tfm, env.use_winforms(), &asm).replace(
+        "</Project>",
+        &format!(
+            "  <ItemGroup>\n    <Reference Include=\"ScriptPortal.Vegas\">\n      <HintPath>{}</HintPath>\n      <Private>false</Private>\n    </Reference>\n  </ItemGroup>\n</Project>",
+            bridge.display()
+        ),
+    );
+    std::fs::write(src_dir.join(format!("{asm}.csproj")), project)
+        .map_err(|e| NeovegError::Io(format!("erro ao gravar .csproj: {e}")))?;
+    for (i, text) in texts.iter().enumerate() {
+        std::fs::write(
+            src_dir.join(format!("Fonte{i}.cs")),
+            rewrite_sony_vegas_namespace(text).as_bytes(),
+        )
+        .map_err(|e| NeovegError::Io(format!("erro ao preparar a extensão: {e}")))?;
+    }
+    let cli = env
+        .dotnet_cli
+        .as_deref()
+        .unwrap_or_else(|| Path::new("dotnet"));
+    let output = Command::new(cli)
+        .arg("build")
+        .arg(src_dir.join(format!("{asm}.csproj")))
+        .arg("-c")
+        .arg("Release")
+        .arg("--nologo")
+        .arg("-v")
+        .arg("minimal")
+        .arg("-nodeReuse:false")
+        .arg("-p:UseSharedCompilation=false")
+        .arg("-o")
+        .arg(stage.join("out"))
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .output()
+        .map_err(|e| NeovegError::Io(format!("falha ao invocar 'dotnet build': {e}")))?;
+    if !output.status.success() || !dll.is_file() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let diag = truncate_str(stdout.trim(), MAX_DIAGNOSTIC_CHARS);
+        // sem cache de uma compilação que falhou
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(NeovegError::InvalidInput(format!(
+            "erro ao compilar a extensão {id}: {diag}"
+        )));
+    }
+    Ok(dll)
+}
+
 /// Carrega as extensões (`ICustomCommandModule`) das `.dll` indicadas no host
 /// .NET, que fica com elas vivas; as já carregadas não recarregam. Devolve os
 /// comandos de todas.
@@ -6856,6 +7499,154 @@ pub fn sync_extensions(
         ext_reload(session)?;
     }
     Ok(outcome)
+}
+
+/// Evento do Neoveg entregue às extensões (eventos da classe `Vegas`,
+/// Scripting API Summary). As mudanças na timeline (`TrackCountChanged`,
+/// `MarkersChanged`...) não precisam ser listadas: o host as descobre
+/// comparando o projeto com o da última sincronização.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtensionEvent {
+    /// Um projeto começa a abrir (com o arquivo, se houver).
+    ProjectOpening(Option<PathBuf>),
+    ProjectOpened,
+    ProjectClosed,
+    AppInitialized,
+    AppActivated,
+    AppDeactivate,
+    RenderStarted,
+    /// Render terminado: arquivo de saída e o erro, se falhou.
+    RenderFinished {
+        path: PathBuf,
+        canceled: bool,
+        error: Option<String>,
+    },
+}
+
+impl ExtensionEvent {
+    fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::ProjectOpening(p) => serde_json::json!({
+                "name": "ProjectOpening",
+                "file": p.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            }),
+            Self::ProjectOpened => serde_json::json!({ "name": "ProjectOpened" }),
+            Self::ProjectClosed => serde_json::json!({ "name": "ProjectClosed" }),
+            Self::AppInitialized => serde_json::json!({ "name": "AppInitialized" }),
+            Self::AppActivated => serde_json::json!({ "name": "AppActivated" }),
+            Self::AppDeactivate => serde_json::json!({ "name": "AppDeactivate" }),
+            Self::RenderStarted => serde_json::json!({ "name": "RenderStarted" }),
+            Self::RenderFinished {
+                path,
+                canceled,
+                error,
+            } => {
+                let status = if *canceled {
+                    "Canceled"
+                } else if error.is_some() {
+                    "Failed"
+                } else {
+                    "Complete"
+                };
+                serde_json::json!({
+                    "name": "RenderFinished",
+                    "file": path.to_string_lossy(),
+                    "status": status,
+                    "error": error.clone().unwrap_or_default(),
+                    "percent": if status == "Complete" { 100 } else { 0 },
+                })
+            }
+        }
+    }
+}
+
+/// Máximo de eventos entregues numa chamada (o resto fica para a próxima).
+pub const MAX_EXTENSION_EVENTS: usize = 64;
+
+/// Avisa as extensões carregadas: dispara os `events` e os eventos de mudança
+/// desde a última sincronização (trilhas, eventos, marcadores, mídia,
+/// seleção). O que os inscritos mudarem entra no projeto como um passo de
+/// desfazer, como na sincronização das janelas. Sem extensão carregada,
+/// devolve `Idle` sem abrir o .NET.
+pub fn notify_extensions(
+    session: &mut EditorSession,
+    host: &mut HeadlessHost,
+    events: &[ExtensionEvent],
+    messages_out: &mut Vec<String>,
+) -> Result<ExtensionSync, NeovegError> {
+    if ext_baseline().is_none() {
+        return Ok(ExtensionSync::Idle);
+    }
+    let env = dotnet_host::find_dotnet_env()?;
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = ProbeRun::start(seq);
+    let stage = TempDirGuard(std::env::temp_dir().join(format!(
+        "neoveg_extev_{}_{}",
+        std::process::id(),
+        seq
+    )));
+    std::fs::create_dir_all(&stage.0)
+        .map_err(|e| NeovegError::Io(format!("erro ao criar pasta temporária .NET: {e}")))?;
+    let result_path = stage.0.join("notify.json");
+    let payload = build_snapshot_ext(session, &result_path, None, probe.token(), Vec::new(), None)?;
+    let mut snap: serde_json::Value =
+        serde_json::from_slice(&payload).map_err(|e| NeovegError::Json(e.to_string()))?;
+    if let Some(obj) = snap.as_object_mut() {
+        obj.insert(
+            "events".into(),
+            serde_json::Value::Array(
+                events
+                    .iter()
+                    .take(MAX_EXTENSION_EVENTS)
+                    .map(ExtensionEvent::to_json)
+                    .collect(),
+            ),
+        );
+    }
+    let payload = serde_json::to_vec(&snap).map_err(|e| NeovegError::Json(e.to_string()))?;
+    let bridge = ensure_bridge_dll(&env)?;
+    dotnet_host::invoke_component(
+        &env,
+        &bridge,
+        "ScriptPortal.Vegas.ExtensionHost, ScriptPortal.Vegas",
+        "Notify",
+        &payload,
+    )?;
+    let text = read_bridge_result(&result_path)?;
+    let parsed: ScriptOutputPayload = serde_json::from_str(&text)
+        .map_err(|e| NeovegError::Json(format!("resposta inválida dos eventos: {e}")))?;
+    if !parsed.ok {
+        return Err(NeovegError::InvalidInput(format!(
+            "erro nas extensões: {}",
+            parsed.error.clone().unwrap_or_default()
+        )));
+    }
+    let docks_open = parsed.docks_open;
+    // o host .NET agora tem o estado atual como base
+    *ext_baseline() = Some(session.project.clone());
+    let mut tmp = session.clone();
+    tmp.undo.clear();
+    tmp.redo.clear();
+    let mut msgs = Vec::new();
+    apply_script_output(parsed, Vec::new(), &mut tmp, host, &mut msgs)?;
+    messages_out.extend(msgs);
+    if same_project(&tmp.project, &session.project) {
+        return Ok(if docks_open {
+            ExtensionSync::NoChange
+        } else {
+            ExtensionSync::Idle
+        });
+    }
+    session
+        .undo
+        .push(std::mem::replace(&mut session.project, tmp.project));
+    if session.undo.len() > MAX_UNDO {
+        session.undo.remove(0);
+    }
+    session.redo.clear();
+    session.dirty = true;
+    ext_reload(session)?;
+    Ok(ExtensionSync::Applied)
 }
 
 /// Lê a resposta da ponte, com limite de tamanho (§0.4).
