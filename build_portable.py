@@ -333,6 +333,19 @@ def build_and_package(repo_root: Path, out_dir: Path, skip_build: bool) -> Path:
                 shutil.copy2(src, dst)
                 copied_pairs.append((src, dst))
 
+    # Scripts e extensões que vêm com o Neoveg (como a pasta Script Menu do
+    # VEGAS): só código-fonte e textos; as extensões compilam na primeira carga.
+    for bundled in ("scripts", "extensions"):
+        bundled_src = repo_root / bundled
+        if not bundled_src.is_dir():
+            continue
+        for src in sorted(bundled_src.rglob("*")):
+            if src.is_file() and src.suffix.lower() in {".cs", ".json", ".md", ".txt"}:
+                dst = out_dir / bundled / src.relative_to(bundled_src)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                copied_pairs.append((src, dst))
+
     copy_dotnet_runtime(out_dir, copied_pairs)
 
     # Pastas criadas em tempo de execução ao lado do executável portátil.
