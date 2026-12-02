@@ -26,6 +26,9 @@ pub use script_ui::{
     MessageButtons, ScriptUi, ScriptUiReply, ScriptUiRequest,
 };
 pub use vegas_cs::ScriptRunOptions;
+pub use vegas_cs::{
+    find_extension_files, load_extensions, run_extension_command, ExtensionCommand, ExtensionLoad,
+};
 
 use neoveg_common::error::NeovegError;
 use neoveg_engine::commands::{
@@ -68,6 +71,21 @@ impl ScriptContext {
     pub fn execute(&mut self, command_id: &str) -> Result<CommandOutcome, String> {
         run_command(command_id, &mut self.session, &mut self.host)
     }
+}
+
+/// Roda um comando de extensão (`CustomCommand`) na sessão, com as opções da
+/// execução; devolve as mensagens (`Vegas.ShowMessage`). As mudanças entram como
+/// um passo de desfazer.
+#[forbid(unsafe_code)]
+pub fn run_extension_command_on_session_with(
+    command_id: &str,
+    session: &mut EditorSession,
+    options: &ScriptRunOptions,
+) -> Result<Vec<String>, NeovegError> {
+    let mut host = HeadlessHost;
+    let mut messages = Vec::new();
+    vegas_cs::run_extension_command(command_id, session, &mut host, &mut messages, options)?;
+    Ok(messages)
 }
 
 /// Executa um script C# (`.cs`) ou assembly pré-compilado (`.dll`) do modelo
@@ -725,6 +743,141 @@ public class EntryPoint {
         );
         // o contexto do script foi descarregado: a pasta sai inteira
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Extensão (`ICustomCommandModule`) compilada para o .NET Framework 4: carrega
+    /// uma vez, registra comandos (com submenu) e cada comando roda sobre o
+    /// estado atual do projeto, como um passo de desfazer.
+    #[cfg(windows)]
+    #[test]
+    fn extensao_registra_comandos_e_roda_sobre_o_projeto_atual() {
+        let (Ok(env), Some(csc)) = (find_dotnet_env(), net_framework_csc()) else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_ext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("stub.cs");
+        std::fs::write(
+            &stub,
+            r#"namespace ScriptPortal.Vegas {
+  public enum CommandCategory { File, Edit, View, Insert, Tools, Options, Help }
+  public sealed class Marker {}
+  public sealed class Project { public Marker AddMarker(double seconds, string label) { return null; } }
+  public sealed class Vegas {
+    public Project Project { get { return null; } }
+    public void ShowMessage(string message) {}
+  }
+  public interface ICustomCommandModule {
+    void InitializeModule(Vegas vegas);
+    System.Collections.ICollection GetCustomCommands();
+  }
+  public class CustomCommand {
+    public CustomCommand(CommandCategory category, string name) {}
+    public string DisplayName { get { return null; } set {} }
+    public void AddChild(CustomCommand child) {}
+    public event System.EventHandler Invoked;
+  }
+}
+"#,
+        )
+        .unwrap();
+        let api = dir.join("ScriptPortal.Vegas.dll");
+        csc_library(&csc, &api, &stub, &[]);
+        let src = dir.join("ext.cs");
+        std::fs::write(
+            &src,
+            r#"using ScriptPortal.Vegas;
+public class MarkerExtension : ICustomCommandModule {
+  private Vegas vegas;
+  private int runs;
+  public void InitializeModule(Vegas v) { vegas = v; }
+  public System.Collections.ICollection GetCustomCommands() {
+    var cmd = new CustomCommand(CommandCategory.Tools, "AddMark");
+    cmd.DisplayName = "Adicionar marcador";
+    cmd.Invoked += (s, e) => {
+      runs++;
+      vegas.Project.AddMarker(runs, "PelaExtensao" + runs);
+      vegas.ShowMessage("run " + runs);
+    };
+    cmd.AddChild(new CustomCommand(CommandCategory.Tools, "Sub"));
+    return new CustomCommand[] { cmd };
+  }
+}
+"#,
+        )
+        .unwrap();
+        let ext_dir = dir.join("extensions").join("MarkerExtension");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let dll = ext_dir.join("MarkerExtension.dll");
+        csc_library(&csc, &dll, &src, &[&api]);
+
+        let files = find_extension_files(&[dir.join("extensions")]);
+        assert_eq!(files, vec![dll.clone()]);
+        let mut ctx = ScriptContext::new(Project::new_default());
+        let loaded = load_extensions(&files, &ctx.session).unwrap();
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let ours: Vec<_> = loaded
+            .commands
+            .iter()
+            .filter(|c| c.extension == "MarkerExtension")
+            .collect();
+        assert_eq!(ours.len(), 2);
+        assert_eq!(ours[0].display_name, "Adicionar marcador");
+        assert_eq!(ours[0].category, "Tools");
+        assert_eq!(ours[1].parent.as_deref(), Some(ours[0].id.as_str()));
+        let id = ours[0].id.clone();
+
+        // duas execuções: a extensão guarda estado e vê o projeto atual
+        let opts = ScriptRunOptions::default();
+        for _ in 0..2 {
+            run_extension_command(
+                &id,
+                &mut ctx.session,
+                &mut ctx.host,
+                &mut ctx.messages,
+                &opts,
+            )
+            .unwrap();
+        }
+        let labels: Vec<_> = ctx
+            .session
+            .project
+            .markers
+            .iter()
+            .map(|m| m.label.clone())
+            .collect();
+        assert_eq!(labels, vec!["PelaExtensao1", "PelaExtensao2"]);
+        assert_eq!(ctx.messages, vec!["run 1".to_string(), "run 2".to_string()]);
+        assert_eq!(
+            ctx.session.undo.len(),
+            2,
+            "um passo de desfazer por comando"
+        );
+
+        // carregar de novo não duplica os comandos
+        let again = load_extensions(&files, &ctx.session).unwrap();
+        assert_eq!(
+            again
+                .commands
+                .iter()
+                .filter(|c| c.extension == "MarkerExtension")
+                .count(),
+            2
+        );
+        let err = run_extension_command(
+            "ext.99999",
+            &mut ctx.session,
+            &mut ctx.host,
+            &mut ctx.messages,
+            &opts,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("desconhecido"), "{err}");
     }
 
     #[cfg(windows)]

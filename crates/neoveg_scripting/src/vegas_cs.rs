@@ -386,6 +386,12 @@ struct ScriptInputPayload {
     ui_fn: u64,
     /// Arquivo do projeto (`Project.FilePath`); vazio se ainda não foi salvo.
     project_path: String,
+    /// Extensões a carregar (`ExtensionHost.Load`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    extension_paths: Vec<String>,
+    /// Comando de extensão a rodar (`ExtensionHost.Invoke`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extension_command: Option<String>,
     /// Tamanho do quadro do projeto (`Project.Video`).
     width: u32,
     height: u32,
@@ -1172,6 +1178,7 @@ namespace ScriptPortal.Vegas
         internal Project _owner;
         internal MediaPool() { }
         internal void AddInternal(Media m) => _items.Add(m);
+        internal void ClearInternal() => _items.Clear();
         internal Media ById(ulong id) => _items.Find(m => m._id == id);
         public int Count => _items.Count;
         public bool IsReadOnly => true;
@@ -2887,7 +2894,7 @@ namespace ScriptPortal.Vegas
     {
         private readonly List<string> _messages = new List<string>();
         private readonly List<string> _commands = new List<string>();
-        private readonly int _origBusCount;
+        private int _origBusCount;
 
         public Project Project { get; } = new Project();
         public TransportControl Transport { get; } = new TransportControl();
@@ -2955,6 +2962,29 @@ namespace ScriptPortal.Vegas
         }
 
         internal Vegas(InputSnap snap)
+        {
+            Load(snap);
+        }
+
+        // recarrega o estado a partir de um snapshot novo, no mesmo objeto: uma
+        // extensão guarda o Vegas que recebeu em InitializeModule
+        internal void Reload(InputSnap snap)
+        {
+            _messages.Clear();
+            _commands.Clear();
+            Project.Tracks.Clear();
+            Project.Markers.Clear();
+            Project.AudioBuses.Clear();
+            Project.MediaPool.ClearInternal();
+            VideoFX._children.Clear();
+            AudioFX._children.Clear();
+            PlugIns._children.Clear();
+            Renderers.Clear();
+            LastRenderError = "";
+            Load(snap);
+        }
+
+        private void Load(InputSnap snap)
         {
             if (snap.fps_num > 0 && snap.fps_den > 0)
             {
@@ -3813,6 +3843,8 @@ namespace ScriptPortal.Vegas
         public ulong ui_fn { get; set; }
         public ulong probe_token { get; set; }
         public string project_path { get; set; }
+        public List<string> extension_paths { get; set; }
+        public string extension_command { get; set; }
         public int width { get; set; }
         public int height { get; set; }
         public ulong render_fn { get; set; }
@@ -3950,6 +3982,277 @@ namespace ScriptPortal.Vegas
         }
     }
 
+    // Extensões (Scripting API Summary: ICustomCommandModule, CustomCommand,
+    // CommandCategory). Uma extensão é carregada uma vez e registra comandos; cada
+    // comando roda sobre o estado atual do projeto e vira um passo de desfazer.
+    public enum CommandCategory
+    {
+        File,
+        Edit,
+        View,
+        Insert,
+        Tools,
+        Options,
+        Help
+    }
+
+    public interface ICustomCommandModule
+    {
+        void InitializeModule(Vegas vegas);
+        System.Collections.ICollection GetCustomCommands();
+    }
+
+    public class CustomCommand
+    {
+        internal string _id = "";
+        public CustomCommand(CommandCategory category, string name)
+        {
+            Category = category;
+            Name = name ?? "";
+            DisplayName = Name;
+        }
+        public CommandCategory Category { get; }
+        public string Name { get; }
+        public string DisplayName { get; set; }
+        public string IconFile { get; set; } = "";
+        public string HelpText { get; set; } = "";
+        public bool Checked { get; set; }
+        public bool Enabled { get; set; } = true;
+        public System.Collections.Generic.List<CustomCommand> Children { get; } = new System.Collections.Generic.List<CustomCommand>();
+        public void AddChild(CustomCommand child)
+        {
+            if (child != null)
+            {
+                Children.Add(child);
+            }
+        }
+        public event EventHandler Invoked;
+        public event EventHandler MenuPopup;
+        public event EventHandler MenuItemChecked;
+        internal void RaiseInvoked()
+        {
+            MenuPopup?.Invoke(this, EventArgs.Empty);
+            Invoked?.Invoke(this, EventArgs.Empty);
+        }
+        internal bool HasInvoked => Invoked != null;
+    }
+
+    internal sealed class ExtCommandOut
+    {
+        public string id { get; set; }
+        public string name { get; set; }
+        public string display_name { get; set; }
+        public string category { get; set; }
+        public string parent { get; set; }
+        public string extension { get; set; }
+        public bool enabled { get; set; }
+        public bool is_checked { get; set; }
+    }
+
+    internal sealed class ExtLoadOut
+    {
+        public bool ok { get; set; } = true;
+        public string error { get; set; }
+        public int protocol { get; set; }
+        public List<ExtCommandOut> commands { get; set; } = new List<ExtCommandOut>();
+        public List<string> errors { get; set; } = new List<string>();
+    }
+
+    // contexto permanente de uma extensão (não descarrega: a extensão fica viva)
+    internal sealed class NeovegExtensionLoadContext : AssemblyLoadContext
+    {
+        private readonly string _baseDir;
+        public NeovegExtensionLoadContext(string baseDir) : base(isCollectible: false) { _baseDir = baseDir; }
+        protected override Assembly Load(AssemblyName assemblyName)
+        {
+            if (string.Equals(assemblyName.Name, "ScriptPortal.Vegas", StringComparison.OrdinalIgnoreCase))
+            {
+                return typeof(Vegas).Assembly;
+            }
+            if (string.Equals(assemblyName.Name, "Sony.Vegas", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            if (string.Equals(assemblyName.Name, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase)
+                && typeof(Vegas).Assembly.GetType("System.Windows.Forms.Form", throwOnError: false) != null)
+            {
+                return typeof(Vegas).Assembly;
+            }
+            if (!string.IsNullOrEmpty(_baseDir) && !string.IsNullOrEmpty(assemblyName.Name))
+            {
+                string cand = Path.Combine(_baseDir, assemblyName.Name + ".dll");
+                if (File.Exists(cand))
+                {
+                    return LoadFromAssemblyPath(cand);
+                }
+            }
+            return null;
+        }
+    }
+
+    public static class ExtensionHost
+    {
+        private static Vegas s_vegas;
+        private static readonly HashSet<string> s_loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, CustomCommand> s_commands = new Dictionary<string, CustomCommand>();
+        private static readonly List<ExtCommandOut> s_list = new List<ExtCommandOut>();
+        // os módulos ficam vivos enquanto o Neoveg roda
+        private static readonly List<object> s_modules = new List<object>();
+        private const int MaxCommands = 512;
+
+        // Carrega as .dll de extensões (as já carregadas ficam como estão) e devolve
+        // todos os comandos registrados. Uma extensão que falha não impede as outras.
+        public static int Load(IntPtr argsPtr, int sizeBytes)
+        {
+            InputSnap snap = null;
+            var res = new ExtLoadOut { protocol = 1 };
+            try
+            {
+                snap = JsonSerializer.Deserialize<InputSnap>(Marshal.PtrToStringUTF8(argsPtr, sizeBytes));
+                if (snap == null || string.IsNullOrWhiteSpace(snap.result_path))
+                {
+                    return 2;
+                }
+                if (s_vegas == null)
+                {
+                    s_vegas = new Vegas(snap);
+                }
+                else
+                {
+                    s_vegas.Reload(snap);
+                }
+                foreach (var path in snap.extension_paths ?? new List<string>())
+                {
+                    string full;
+                    try { full = Path.GetFullPath(path); } catch { continue; }
+                    if (!s_loaded.Add(full) || !NeovegBridge.ReferencesVegasApi(full))
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        LoadOne(full);
+                    }
+                    catch (Exception ex)
+                    {
+                        var inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+                        res.errors.Add(Path.GetFileName(full) + ": " + NeovegBridge.Describe(inner));
+                    }
+                }
+                res.commands = s_list;
+            }
+            catch (Exception ex)
+            {
+                res.ok = false;
+                res.error = NeovegBridge.Describe(ex);
+            }
+            if (snap != null && !string.IsNullOrWhiteSpace(snap.result_path))
+            {
+                File.WriteAllText(snap.result_path, JsonSerializer.Serialize(res));
+            }
+            return res.ok ? 0 : 1;
+        }
+
+        private static void LoadOne(string full)
+        {
+            var ctx = new NeovegExtensionLoadContext(Path.GetDirectoryName(full));
+            var asm = ctx.LoadFromAssemblyPath(full);
+            Type[] types;
+            try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types; }
+            string ext = Path.GetFileNameWithoutExtension(full);
+            foreach (var t in types)
+            {
+                if (t == null || t.IsAbstract || !typeof(ICustomCommandModule).IsAssignableFrom(t))
+                {
+                    continue;
+                }
+                var module = (ICustomCommandModule)Activator.CreateInstance(t, nonPublic: true);
+                module.InitializeModule(s_vegas);
+                s_modules.Add(module);
+                var cmds = module.GetCustomCommands();
+                if (cmds == null)
+                {
+                    continue;
+                }
+                foreach (var o in cmds)
+                {
+                    if (o is CustomCommand c)
+                    {
+                        Register(c, null, ext);
+                    }
+                }
+            }
+        }
+
+        private static void Register(CustomCommand c, string parent, string ext)
+        {
+            if (s_list.Count >= MaxCommands)
+            {
+                throw new InvalidOperationException("extensões demais: limite de " + MaxCommands + " comandos");
+            }
+            c._id = "ext." + s_list.Count;
+            s_commands[c._id] = c;
+            s_list.Add(new ExtCommandOut
+            {
+                id = c._id,
+                name = c.Name,
+                display_name = string.IsNullOrWhiteSpace(c.DisplayName) ? c.Name : c.DisplayName,
+                category = c.Category.ToString(),
+                parent = parent,
+                extension = ext,
+                enabled = c.Enabled,
+                is_checked = c.Checked,
+            });
+            foreach (var child in c.Children)
+            {
+                Register(child, c._id, ext);
+            }
+        }
+
+        // Roda um comando sobre o estado atual do projeto; o resultado é o mesmo de
+        // um script (um passo de desfazer).
+        public static int Invoke(IntPtr argsPtr, int sizeBytes)
+        {
+            string resultPath = null;
+            try
+            {
+                var snap = JsonSerializer.Deserialize<InputSnap>(Marshal.PtrToStringUTF8(argsPtr, sizeBytes));
+                if (snap == null || string.IsNullOrWhiteSpace(snap.result_path))
+                {
+                    return 2;
+                }
+                resultPath = snap.result_path;
+                if (s_vegas == null || string.IsNullOrEmpty(snap.extension_command)
+                    || !s_commands.TryGetValue(snap.extension_command, out var cmd))
+                {
+                    File.WriteAllText(resultPath, JsonSerializer.Serialize(new OutputSnap
+                    {
+                        ok = false,
+                        error = "comando de extensão desconhecido: " + (snap.extension_command ?? ""),
+                    }));
+                    return 1;
+                }
+                s_vegas.Reload(snap);
+                NeovegBridge.RunOnSta(() => cmd.RaiseInvoked());
+                File.WriteAllText(resultPath, JsonSerializer.Serialize(s_vegas.BuildResult(snap)));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                var inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+                if (!string.IsNullOrWhiteSpace(resultPath))
+                {
+                    try
+                    {
+                        File.WriteAllText(resultPath, JsonSerializer.Serialize(new OutputSnap { ok = false, error = NeovegBridge.Describe(inner) }));
+                    }
+                    catch { }
+                }
+                return 1;
+            }
+        }
+    }
+
     public static class NeovegBridge
     {
         public static int RunEntry(IntPtr argsPtr, int sizeBytes)
@@ -3968,7 +4271,7 @@ namespace ScriptPortal.Vegas
         }
 
         // a .dll referencia a API do VEGAS (ScriptPortal.Vegas ou Sony.Vegas)?
-        private static bool ReferencesVegasApi(string path)
+        internal static bool ReferencesVegasApi(string path)
         {
             try
             {
@@ -4110,6 +4413,29 @@ namespace ScriptPortal.Vegas
         // Scripts do VEGAS foram escritos para o .NET Framework 4.8; o Neoveg roda no .NET
         // moderno. Quando a falha vem de uma API que não existe mais (ou só existe no
         // Windows), a mensagem diz isso em vez de só o nome da exceção.
+        internal static string Describe(Exception ex) => DescribeFailure(ex);
+
+        // roda numa thread STA no Windows (diálogos do WinForms), relançando a exceção
+        internal static void RunOnSta(Action body)
+        {
+            if (!OperatingSystem.IsWindows()
+                || System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA)
+            {
+                body();
+                return;
+            }
+            ExceptionDispatchInfo failure = null;
+            var sta = new System.Threading.Thread(() =>
+            {
+                try { body(); } catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
+            });
+            sta.SetApartmentState(System.Threading.ApartmentState.STA);
+            sta.IsBackground = true;
+            sta.Start();
+            sta.Join();
+            failure?.Throw();
+        }
+
         private static string DescribeFailure(Exception ex)
         {
             string basic = ex.GetType().Name + ": " + ex.Message;
@@ -4536,6 +4862,25 @@ fn build_snapshot(
     target_assembly: Option<&Path>,
     probe_token: u64,
 ) -> Result<Vec<u8>, NeovegError> {
+    build_snapshot_ext(
+        session,
+        result_path,
+        target_assembly,
+        probe_token,
+        Vec::new(),
+        None,
+    )
+}
+
+/// [`build_snapshot`] com os campos do host de extensões.
+fn build_snapshot_ext(
+    session: &EditorSession,
+    result_path: &Path,
+    target_assembly: Option<&Path>,
+    probe_token: u64,
+    extension_paths: Vec<String>,
+    extension_command: Option<String>,
+) -> Result<Vec<u8>, NeovegError> {
     let lang = session.lang;
     let tracks = session
         .project
@@ -4684,6 +5029,8 @@ fn build_snapshot(
                 ext: f.ext().to_string(),
             })
             .collect(),
+        extension_paths,
+        extension_command,
         width: session.project.settings.width,
         height: session.project.settings.height,
         project_path: session
@@ -5924,6 +6271,206 @@ fn apply_script_output(
     messages_out.extend(staged_warnings);
     messages_out.extend(out.messages);
     Ok(())
+}
+
+/// Comando que uma extensão registrou (`CustomCommand`), para os menus.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ExtensionCommand {
+    /// Id estável enquanto o Neoveg roda (`ext.N`).
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    /// `CommandCategory` (File, Edit, View, Insert, Tools, Options, Help).
+    pub category: String,
+    /// Comando pai (submenu), se houver.
+    pub parent: Option<String>,
+    /// Nome do arquivo da extensão, sem extensão.
+    pub extension: String,
+    pub enabled: bool,
+    pub is_checked: bool,
+}
+
+impl Default for ExtensionCommand {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            display_name: String::new(),
+            category: String::new(),
+            parent: None,
+            extension: String::new(),
+            enabled: true,
+            is_checked: false,
+        }
+    }
+}
+
+/// Resultado de [`load_extensions`]: todos os comandos registrados e as
+/// extensões que falharam ao carregar (uma não impede as outras).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExtensionLoad {
+    pub commands: Vec<ExtensionCommand>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ExtLoadPayload {
+    ok: bool,
+    error: Option<String>,
+    commands: Vec<ExtensionCommand>,
+    errors: Vec<String>,
+}
+
+/// Máximo de `.dll` lidas das pastas de extensões (§0.4).
+const MAX_EXTENSION_FILES: usize = 256;
+
+/// `.dll` nas pastas de extensões (e nas subpastas diretas, uma por extensão),
+/// em ordem. O host só carrega as que referenciam a API do VEGAS.
+pub fn find_extension_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let push_dir = |d: &Path, out: &mut Vec<PathBuf>| {
+        let Ok(rd) = std::fs::read_dir(d) else {
+            return;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")))
+            .collect();
+        files.sort();
+        out.extend(files);
+    };
+    for d in dirs {
+        push_dir(d, &mut out);
+        if let Ok(rd) = std::fs::read_dir(d) {
+            let mut subs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            subs.sort();
+            for sd in subs {
+                push_dir(&sd, &mut out);
+            }
+        }
+    }
+    out.truncate(MAX_EXTENSION_FILES);
+    out
+}
+
+/// Carrega as extensões (`ICustomCommandModule`) das `.dll` indicadas no host
+/// .NET, que fica com elas vivas; as já carregadas não recarregam. Devolve os
+/// comandos de todas.
+pub fn load_extensions(
+    files: &[PathBuf],
+    session: &EditorSession,
+) -> Result<ExtensionLoad, NeovegError> {
+    let env = dotnet_host::find_dotnet_env()?;
+    if !env.has_sdk {
+        return Err(NeovegError::Unsupported(
+            "o host de extensões precisa do .NET SDK para preparar a API ScriptPortal.Vegas".into(),
+        ));
+    }
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = ProbeRun::start(seq);
+    render_runs().insert(seq, Arc::new(session.project.clone()));
+    let stage = TempDirGuard(std::env::temp_dir().join(format!(
+        "neoveg_ext_{}_{}",
+        std::process::id(),
+        seq
+    )));
+    std::fs::create_dir_all(&stage.0)
+        .map_err(|e| NeovegError::Io(format!("erro ao criar pasta temporária .NET: {e}")))?;
+    let result_path = stage.0.join("ext_result.json");
+    let paths = files
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let payload = build_snapshot_ext(session, &result_path, None, probe.token(), paths, None)?;
+    let bridge = ensure_bridge_dll(&env)?;
+    dotnet_host::invoke_component(
+        &env,
+        &bridge,
+        "ScriptPortal.Vegas.ExtensionHost, ScriptPortal.Vegas",
+        "Load",
+        &payload,
+    )?;
+    let text = read_bridge_result(&result_path)?;
+    let parsed: ExtLoadPayload = serde_json::from_str(&text)
+        .map_err(|e| NeovegError::Json(format!("resposta inválida do host de extensões: {e}")))?;
+    if !parsed.ok {
+        return Err(NeovegError::InvalidInput(
+            parsed
+                .error
+                .unwrap_or_else(|| "falha ao carregar extensões".into()),
+        ));
+    }
+    Ok(ExtensionLoad {
+        commands: parsed.commands,
+        errors: parsed.errors,
+    })
+}
+
+/// Roda um comando de extensão sobre o estado atual da sessão; as mudanças
+/// entram como um passo de desfazer, como as de um script.
+pub fn run_extension_command(
+    command_id: &str,
+    session: &mut EditorSession,
+    host: &mut HeadlessHost,
+    messages_out: &mut Vec<String>,
+    options: &ScriptRunOptions,
+) -> Result<(), NeovegError> {
+    let env = dotnet_host::find_dotnet_env()?;
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = ProbeRun::start(seq);
+    render_runs().insert(seq, Arc::new(session.project.clone()));
+    if let Some(ui) = &options.ui {
+        ui_runs().insert(seq, Arc::clone(ui));
+    }
+    let stage = TempDirGuard(std::env::temp_dir().join(format!(
+        "neoveg_extcmd_{}_{}",
+        std::process::id(),
+        seq
+    )));
+    std::fs::create_dir_all(&stage.0)
+        .map_err(|e| NeovegError::Io(format!("erro ao criar pasta temporária .NET: {e}")))?;
+    let result_path = stage.0.join("ext_result.json");
+    let payload = build_snapshot_ext(
+        session,
+        &result_path,
+        None,
+        probe.token(),
+        Vec::new(),
+        Some(truncate_str(command_id, 64)),
+    )?;
+    let bridge = ensure_bridge_dll(&env)?;
+    dotnet_host::invoke_component(
+        &env,
+        &bridge,
+        "ScriptPortal.Vegas.ExtensionHost, ScriptPortal.Vegas",
+        "Invoke",
+        &payload,
+    )?;
+    let text = read_bridge_result(&result_path)?;
+    let parsed: ScriptOutputPayload = serde_json::from_str(&text)
+        .map_err(|e| NeovegError::Json(format!("resposta JSON inválida da extensão: {e}")))?;
+    apply_script_output(parsed, probe.take(), session, host, messages_out)
+}
+
+/// Lê a resposta da ponte, com limite de tamanho (§0.4).
+fn read_bridge_result(path: &Path) -> Result<String, NeovegError> {
+    let meta = std::fs::metadata(path).map_err(|e| {
+        NeovegError::InvalidInput(format!("a ponte .NET não produziu resposta: {e}"))
+    })?;
+    if meta.len() > MAX_SCRIPT_OUTPUT_BYTES {
+        return Err(NeovegError::InvalidInput(
+            "resposta da ponte .NET excede o limite de 4 MiB".into(),
+        ));
+    }
+    std::fs::read_to_string(path)
+        .map_err(|e| NeovegError::Io(format!("erro ao ler a resposta da ponte .NET: {e}")))
 }
 
 /// Compila (para `.cs`) e executa um script C# ou assembly `.dll` usando o

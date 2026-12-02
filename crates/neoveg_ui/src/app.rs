@@ -266,6 +266,14 @@ pub(crate) struct PreviewReqKey {
     view_360: Option<(i32, i32, i32)>,
 }
 
+/// Extensões carregadas (comandos para o menu) e as que falharam.
+#[derive(Default)]
+pub(crate) struct ExtensionsState {
+    pub(crate) loading: bool,
+    pub(crate) commands: Vec<neoveg_scripting::ExtensionCommand>,
+    pub(crate) errors: Vec<String>,
+}
+
 pub struct App {
     pub session: EditorSession,
     pub prefs: Preferences,
@@ -366,6 +374,8 @@ pub struct App {
     pub explorer_ui: crate::panels::ExplorerState,
     pub render_job: Option<RenderJob>,
     pub(crate) script_job: Option<ScriptJob>,
+    /// Extensões do VEGAS (`ICustomCommandModule`) carregadas no host .NET.
+    pub(crate) extensions: std::sync::Arc<std::sync::Mutex<ExtensionsState>>,
     /// Janela Efeitos de Vídeo (categorias, busca e miniaturas).
     pub(crate) fx_browser: crate::fx_browser::FxBrowser,
     /// Janela Geradores de Mídia (categorias, busca e miniaturas).
@@ -474,6 +484,186 @@ pub(crate) fn apply_pref_defaults(opts: &mut Options, prefs: &Preferences) {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
         Self::with_context(&cc.egui_ctx, open)
+    }
+
+    /// Pasta das extensões (`.dll` com `ICustomCommandModule`), ao lado das preferências.
+    pub(crate) fn extensions_dir() -> PathBuf {
+        neoveg_common::util::base_dir().join("extensions")
+    }
+
+    /// Carrega as extensões numa thread de fundo. Sem `.dll` na pasta, o host .NET
+    /// nem é aberto (§3.6: carregamento sob demanda).
+    pub fn start_extensions_load(&self, ctx: &egui::Context) {
+        let state = self.extensions.clone();
+        {
+            let mut st = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if st.loading {
+                return;
+            }
+            st.loading = true;
+        }
+        let session = self.session.clone();
+        let ctx = ctx.clone();
+        let worker_state = state.clone();
+        let spawned = crate::util::spawn("extensions-load", move || {
+            let state = worker_state;
+            let files = neoveg_scripting::find_extension_files(&[Self::extensions_dir()]);
+            let res = if files.is_empty() {
+                Ok(neoveg_scripting::ExtensionLoad::default())
+            } else {
+                crate::util::catch_isolated(|| neoveg_scripting::load_extensions(&files, &session))
+                    .unwrap_or_else(|_| {
+                        Err(neoveg_common::error::NeovegError::Internal(
+                            "falha interna ao carregar extensões".into(),
+                        ))
+                    })
+            };
+            let mut st = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.loading = false;
+            match res {
+                Ok(l) => {
+                    st.commands = l.commands;
+                    st.errors = l.errors;
+                }
+                Err(e) => st.errors = vec![e.to_string()],
+            }
+            drop(st);
+            ctx.request_repaint();
+        });
+        if spawned.is_err() {
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .loading = false;
+        }
+    }
+
+    /// Submenu Ferramentas > Extensões: os comandos das extensões carregadas.
+    fn extensions_menu(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
+        let (loading, commands, errors) = {
+            let st = self
+                .extensions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (st.loading, st.commands.clone(), st.errors.clone())
+        };
+        if loading {
+            ui.label(tr(lang, "Carregando extensões..."));
+        } else if commands.is_empty() {
+            ui.label(tr(lang, "Nenhuma extensão instalada"));
+        }
+        let mut run: Option<(String, String)> = None;
+        for c in commands.iter().filter(|c| c.parent.is_none()) {
+            let children: Vec<_> = commands
+                .iter()
+                .filter(|k| k.parent.as_deref() == Some(c.id.as_str()))
+                .collect();
+            if children.is_empty() {
+                if ui
+                    .add_enabled(c.enabled, egui::Button::new(&c.display_name))
+                    .on_hover_text(&c.extension)
+                    .clicked()
+                {
+                    run = Some((c.id.clone(), c.display_name.clone()));
+                    ui.close_menu();
+                }
+            } else {
+                ui.menu_button(&c.display_name, |ui| {
+                    for k in children {
+                        if ui
+                            .add_enabled(k.enabled, egui::Button::new(&k.display_name))
+                            .clicked()
+                        {
+                            run = Some((k.id.clone(), k.display_name.clone()));
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+        }
+        if !errors.is_empty() {
+            let n = errors.len().to_string();
+            ui.label(tr_args(lang, "Erro nas extensões: {err}", &[("err", &n)]))
+                .on_hover_text(errors.join("\n"));
+        }
+        ui.separator();
+        if ui.button(tr(lang, "Recarregar extensões")).clicked() {
+            self.start_extensions_load(ui.ctx());
+            ui.close_menu();
+        }
+        if ui.button(tr(lang, "Abrir pasta de extensões")).clicked() {
+            let dir = Self::extensions_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(e) = crate::crash_report::open_folder(&dir) {
+                self.set_status(tr_args(lang, "Erro: {err}", &[("err", &e)]));
+            }
+            ui.close_menu();
+        }
+        if let Some((id, name)) = run {
+            self.run_extension_command(id, name);
+        }
+    }
+
+    /// Roda um comando de extensão como um script: numa cópia da sessão, em segundo
+    /// plano, aplicada ao terminar (um passo de desfazer).
+    pub(crate) fn run_extension_command(&mut self, id: String, name: String) {
+        let lang = self.lang();
+        if self.script_job.is_some() {
+            self.set_status(tr(lang, "Já há um script em execução."));
+            return;
+        }
+        if self.is_playing() {
+            self.stop(true);
+        }
+        let media_before: std::collections::HashSet<u64> =
+            self.session.project.media.iter().map(|m| m.id).collect();
+        let mut work = self.session.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ui, ui_rx) = crate::script_forms::bridge();
+        let options = neoveg_scripting::ScriptRunOptions {
+            ui: Some(ui),
+            force_forms_shim: false,
+        };
+        let spawned = crate::util::spawn("extension-command", move || {
+            let outcome = match crate::util::catch_isolated(|| {
+                neoveg_scripting::run_extension_command_on_session_with(&id, &mut work, &options)
+            }) {
+                Ok(Ok(msgs)) => ScriptOutcome::Done(Ok(msgs)),
+                Ok(Err(e)) => ScriptOutcome::Done(Err(e.to_string())),
+                Err(_) => ScriptOutcome::Panicked,
+            };
+            let _ = tx.send((outcome, work));
+        });
+        match spawned {
+            Ok(()) => {
+                self.set_status(tr_args(
+                    lang,
+                    "Executando extensão: {name}",
+                    &[("name", &name)],
+                ));
+                self.script_job = Some(ScriptJob {
+                    path: PathBuf::from(name),
+                    started: std::time::Instant::now(),
+                    media_before,
+                    rx,
+                    ui_rx,
+                    active: None,
+                });
+            }
+            Err(e) => {
+                let err_s = e.to_string();
+                self.set_status(tr_args(
+                    lang,
+                    "Erro ao iniciar o script: {err}",
+                    &[("err", &err_s)],
+                ));
+            }
+        }
     }
 
     /// Consulta os plug-ins OFX/VST3 em segundo plano para as listas já abrirem
@@ -641,6 +831,7 @@ impl App {
             explorer_ui: crate::panels::ExplorerState::default(),
             render_job: None,
             script_job: None,
+            extensions: Default::default(),
             fx_browser: Default::default(),
             gen_browser: Default::default(),
             prerender_job: None,
@@ -4367,6 +4558,7 @@ impl App {
                 });
                 ui.separator();
                 self.cmd_menu_btn(ui, "tools.run_script");
+                ui.menu_button(tr(lang, "Extensões"), |ui| self.extensions_menu(ui));
                 ui.separator();
                 self.cmd_menu_btn(ui, "tools.integrations");
                 ui.menu_button("Aplicativos externos (ArtCraft & Blender)", |ui| {
