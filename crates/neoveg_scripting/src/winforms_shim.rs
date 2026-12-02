@@ -593,6 +593,10 @@ namespace System.Windows.Forms
         }
     }
 
+    public class UserControl : Control
+    {
+    }
+
     public class Form : Control
     {
         private Size? _clientSize;

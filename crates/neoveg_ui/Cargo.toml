@@ -10,6 +10,7 @@ neoveg_common.workspace = true
 neoveg_engine.workspace = true
 neoveg_scripting.workspace = true
 eframe.workspace = true
+raw-window-handle.workspace = true
 egui_tiles.workspace = true
 rfd.workspace = true
 image.workspace = true
