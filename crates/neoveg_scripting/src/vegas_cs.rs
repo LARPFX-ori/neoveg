@@ -314,6 +314,98 @@ impl Drop for TempDirGuard {
     }
 }
 
+/// Scripts do VEGAS Pro 13 e anteriores usam o namespace `Sony.Vegas`; a API
+/// do Neoveg (como a do VEGAS 14+) fica em `ScriptPortal.Vegas`. Troca o nome
+/// `Sony.Vegas` no código do script, sem tocar em comentários, strings ou
+/// caracteres, e só quando é o nome completo (não `MySony.Vegas`, nem
+/// `Sony.VegasTools`). Sem `Sony.Vegas` no texto, devolve o original.
+pub(crate) fn rewrite_sony_vegas_namespace(src: &str) -> std::borrow::Cow<'_, str> {
+    const FROM: &str = "Sony.Vegas";
+    const TO: &str = "ScriptPortal.Vegas";
+    if !src.contains(FROM) {
+        return std::borrow::Cow::Borrowed(src);
+    }
+    let b = src.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
+    let mut out = String::with_capacity(src.len() + 64);
+    let mut i = 0;
+    let mut copied = 0;
+    while i < b.len() {
+        match b[i] {
+            // comentários
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                i = b[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.len(), |p| i + p);
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i = src[i + 2..].find("*/").map_or(b.len(), |p| i + 2 + p + 2);
+            }
+            // strings: verbatim (@"..." com "" escapado), normais e interpoladas
+            b'@' | b'$' if matches!(b.get(i + 1), Some(b'"') | Some(b'@') | Some(b'$')) => {
+                let mut j = i;
+                let mut verbatim = false;
+                while j < b.len() && (b[j] == b'@' || b[j] == b'$') {
+                    verbatim |= b[j] == b'@';
+                    j += 1;
+                }
+                if b.get(j) != Some(&b'"') {
+                    i += 1;
+                    continue;
+                }
+                i = skip_string(b, j, verbatim);
+            }
+            b'"' => i = skip_string(b, i, false),
+            b'\'' => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != b'\'' && b[j] != b'\n' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                i = (j + 1).min(b.len());
+            }
+            c if ident(c) => {
+                let start = i;
+                while i < b.len() && ident(b[i]) {
+                    i += 1;
+                }
+                let before_ok = start == 0 || b[start - 1] != b'.';
+                let rest = &src[start..];
+                if before_ok
+                    && rest.starts_with(FROM)
+                    && !rest.as_bytes().get(FROM.len()).is_some_and(|&c| ident(c))
+                {
+                    out.push_str(&src[copied..start]);
+                    out.push_str(TO);
+                    i = start + FROM.len();
+                    copied = i;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(src);
+    }
+    out.push_str(&src[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// Fim de uma string C# que começa em `b[start] == '"'` (índice depois da aspa final).
+fn skip_string(b: &[u8], start: usize, verbatim: bool) -> usize {
+    let mut j = start + 1;
+    while j < b.len() {
+        match b[j] {
+            b'"' if verbatim && b.get(j + 1) == Some(&b'"') => j += 2,
+            b'"' => return j + 1,
+            b'\\' if !verbatim => j += 2,
+            b'\n' if !verbatim => return j,
+            _ => j += 1,
+        }
+    }
+    b.len()
+}
+
 fn truncate_str(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
@@ -331,7 +423,7 @@ fn truncate_str(s: &str, max_bytes: usize) -> String {
 /// `System.Windows.Forms.Timer` × `System.Threading.Timer`). Com o WinForms
 /// ele também importaria `System.Windows.Forms` sem o script pedir, o que só
 /// funciona no Windows.
-fn cs_project_xml(tfm: &str, winforms: bool) -> String {
+fn cs_project_xml(tfm: &str, winforms: bool, assembly: &str) -> String {
     // System.Windows.Forms real no Windows (com o runtime WindowsDesktop)
     let winforms = if winforms {
         "\n    <UseWindowsForms>true</UseWindowsForms>"
@@ -343,7 +435,7 @@ fn cs_project_xml(tfm: &str, winforms: bool) -> String {
   <PropertyGroup>
     <TargetFramework>{tfm}</TargetFramework>
     <OutputType>Library</OutputType>
-    <AssemblyName>NeovegScript</AssemblyName>
+    <AssemblyName>{assembly}</AssemblyName>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
@@ -2467,6 +2559,20 @@ namespace ScriptPortal.Vegas
             {
                 return typeof(Vegas).Assembly;
             }
+            // .dll do VEGAS Pro 13 ou anterior: os tipos dela ficam em Sony.Vegas, que
+            // não existe aqui (só ScriptPortal.Vegas, como no VEGAS 14+)
+            // (o erro de carga vira a explicação em DescribeFailure)
+            if (string.Equals(assemblyName.Name, "Sony.Vegas", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            // .dll do .NET Framework 4.8 com WinForms, fora do Windows: usa a camada
+            // de Forms própria, que está neste mesmo assembly
+            if (string.Equals(assemblyName.Name, "System.Windows.Forms", StringComparison.OrdinalIgnoreCase)
+                && typeof(Vegas).Assembly.GetType("System.Windows.Forms.Form", throwOnError: false) != null)
+            {
+                return typeof(Vegas).Assembly;
+            }
             if (!string.IsNullOrEmpty(_baseDir) && !string.IsNullOrEmpty(assemblyName.Name))
             {
                 string cand = Path.Combine(_baseDir, assemblyName.Name + ".dll");
@@ -2564,7 +2670,7 @@ namespace ScriptPortal.Vegas
                         var err = new OutputSnap
                         {
                             ok = false,
-                            error = inner.GetType().Name + ": " + inner.Message
+                            error = DescribeFailure(inner)
                         };
                         File.WriteAllText(resultPath, JsonSerializer.Serialize(err));
                     }
@@ -2579,6 +2685,31 @@ namespace ScriptPortal.Vegas
                     try { loadCtx.Unload(); } catch { }
                 }
             }
+        }
+
+        // Scripts do VEGAS foram escritos para o .NET Framework 4.8; o Neoveg roda no .NET
+        // moderno. Quando a falha vem de uma API que não existe mais (ou só existe no
+        // Windows), a mensagem diz isso em vez de só o nome da exceção.
+        private static string DescribeFailure(Exception ex)
+        {
+            string basic = ex.GetType().Name + ": " + ex.Message;
+            string file = (ex as FileNotFoundException)?.FileName ?? (ex as FileLoadException)?.FileName;
+            if (file != null && file.StartsWith("Sony.Vegas", StringComparison.OrdinalIgnoreCase))
+            {
+                return "esta .dll foi compilada para a API Sony.Vegas (VEGAS Pro 13 ou anterior); "
+                    + "abra o script .cs original no Neoveg, que o converte para ScriptPortal.Vegas";
+            }
+            bool missingApi = ex is PlatformNotSupportedException
+                || ex is MissingMethodException
+                || ex is MissingFieldException
+                || ex is TypeLoadException
+                || (ex is FileNotFoundException fnf
+                    && fnf.FileName != null
+                    && (fnf.FileName.StartsWith("System.", StringComparison.OrdinalIgnoreCase)
+                        || fnf.FileName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase)));
+            return missingApi
+                ? basic + " (o script usa uma API do .NET Framework 4.8 que não existe no .NET usado pelo Neoveg)"
+                : basic;
         }
 
         // No Windows o script roda numa thread STA, como no VEGAS: os diálogos
@@ -2663,7 +2794,7 @@ namespace ScriptPortal.Vegas
             if (sawForeignVegasParam)
             {
                 throw new InvalidOperationException(
-                    "parâmetro 'ScriptPortal.Vegas.Vegas' incompatível em assembly externo; compile referenciando NeovegScript ou use 'FromVegas(dynamic vegas)'"
+                    "parâmetro 'ScriptPortal.Vegas.Vegas' incompatível em assembly externo; compile referenciando ScriptPortal.Vegas ou use 'FromVegas(dynamic vegas)'"
                 );
             }
 
@@ -3478,6 +3609,19 @@ fn validate_managed_dll_header(path: &Path) -> Result<(), NeovegError> {
     Ok(())
 }
 
+/// Nome do assembly compilado: um script `.cs` vira `NeovegScript` (a API vai
+/// junto, no mesmo assembly); a ponte sozinha, que roda `.dll` prontas, chama-se
+/// `ScriptPortal.Vegas`, como a API do VEGAS. Uma `.dll` compilada contra o
+/// `ScriptPortal.Vegas.dll` do VEGAS pede esse nome, e o .NET só aceita devolver
+/// um assembly com o mesmo nome pedido.
+fn assembly_name(with_user_source: bool) -> &'static str {
+    if with_user_source {
+        "NeovegScript"
+    } else {
+        "ScriptPortal.Vegas"
+    }
+}
+
 fn compile_cs_project(
     env: &DotnetEnv,
     source_or_none: Option<&str>,
@@ -3501,7 +3645,11 @@ fn compile_cs_project(
 
     std::fs::write(
         src_dir.join("NeovegScript.csproj"),
-        cs_project_xml(&env.tfm, env.use_winforms()),
+        cs_project_xml(
+            &env.tfm,
+            env.use_winforms(),
+            assembly_name(source_or_none.is_some()),
+        ),
     )
     .map_err(|e| NeovegError::Io(format!("erro ao gravar .csproj: {e}")))?;
     std::fs::write(src_dir.join("ScriptPortalVegas.cs"), SCRIPT_PORTAL_VEGAS_CS)
@@ -3515,7 +3663,8 @@ fn compile_cs_project(
         .map_err(|e| NeovegError::Io(format!("erro ao gravar WinFormsNeoveg.cs: {e}")))?;
     }
     if let Some(source) = source_or_none {
-        std::fs::write(src_dir.join("UserScript.cs"), source)
+        let source = rewrite_sony_vegas_namespace(source);
+        std::fs::write(src_dir.join("UserScript.cs"), source.as_bytes())
             .map_err(|e| NeovegError::Io(format!("erro ao preparar UserScript.cs: {e}")))?;
     }
 
@@ -3552,10 +3701,10 @@ fn compile_cs_project(
         )));
     }
 
-    let dll_path = out_dir.join("NeovegScript.dll");
+    let dll_path = out_dir.join(format!("{}.dll", assembly_name(source_or_none.is_some())));
     if !dll_path.is_file() {
         return Err(NeovegError::Internal(
-            "compilação .NET concluiu sem gerar NeovegScript.dll".into(),
+            "compilação .NET concluiu sem gerar o assembly do script".into(),
         ));
     }
     Ok(dll_path)
@@ -4156,7 +4305,7 @@ pub fn run_cs_script_impl(
         last_exit_code = dotnet_host::invoke_component(
             &env,
             &loader_dll,
-            "ScriptPortal.Vegas.NeovegBridge, NeovegScript",
+            "ScriptPortal.Vegas.NeovegBridge, ScriptPortal.Vegas",
             "RunEntry",
             &bridge_payload,
         )?;
@@ -4230,6 +4379,55 @@ pub fn run_cs_script_impl(
         .map_err(|e| NeovegError::Json(format!("resposta JSON inválida do script C#: {e}")))?;
 
     apply_script_output(parsed, probe.take(), session, host, messages_out)
+}
+
+#[cfg(test)]
+mod sony_vegas_rewrite_tests {
+    use super::rewrite_sony_vegas_namespace as rw;
+
+    #[test]
+    fn using_and_qualified_names_move_to_script_portal() {
+        let src = "using Sony.Vegas;\nclass E { void F(Sony.Vegas.Vegas v) { global::Sony.Vegas.Track t; } }";
+        assert_eq!(
+            rw(src),
+            "using ScriptPortal.Vegas;\nclass E { void F(ScriptPortal.Vegas.Vegas v) { global::ScriptPortal.Vegas.Track t; } }"
+        );
+    }
+
+    #[test]
+    fn strings_comments_and_longer_names_are_left_alone() {
+        let src = concat!(
+            "// Sony.Vegas in a comment\n",
+            "/* Sony.Vegas */ var a = \"Sony.Vegas\"; var b = @\"x \"\"Sony.Vegas\"\" y\";\n",
+            "var c = $\"{1} Sony.Vegas\"; char d = '\\''; var e = MySony.Vegas; var f = Sony.VegasTools;\n",
+            "var g = Foo.Sony.Vegas;"
+        );
+        assert_eq!(rw(src), src);
+    }
+
+    #[test]
+    fn text_without_the_old_namespace_is_returned_untouched_and_odd_input_does_not_panic() {
+        assert!(matches!(
+            rw("using ScriptPortal.Vegas;"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        for odd in [
+            "\"Sony.Vegas",
+            "/* Sony.Vegas",
+            "'",
+            "@",
+            "$@",
+            "Sony.Vegas",
+            "çSony.Vegas Sony.Vegas",
+        ] {
+            let _ = rw(odd);
+        }
+        assert_eq!(rw("Sony.Vegas"), "ScriptPortal.Vegas");
+        assert_eq!(
+            rw("çSony.Vegas Sony.Vegas"),
+            "çSony.Vegas ScriptPortal.Vegas"
+        );
+    }
 }
 
 #[cfg(test)]
