@@ -1131,6 +1131,121 @@ public class EntryPoint
         assert_eq!(ev.offset, neoveg_engine::time::Ticks::from_secs_i64(2));
     }
 
+    /// Media.IsOffline, Media.ReplaceWith num UndoBlock, TrackEvent.MediaType,
+    /// Project.FilePath e SaveProject sem arquivo (API do VEGAS que faltava).
+    #[test]
+    fn script_troca_midia_offline_com_replace_with() {
+        let p = projeto_com_takes();
+        let b = p.media[1].id;
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var pool = vegas.Project.MediaPool;
+        Media a = pool.Find("a.avi");
+        Media b = pool.Find("b.avi");
+        if (!a.IsOffline()) throw new System.Exception("a.avi deveria estar offline");
+        if (a is Subclip) throw new System.Exception("não é subclipe");
+        using (new UndoBlock("Trocar mídia"))
+        {
+            a.ReplaceWith(b);
+        }
+        var ev = vegas.Project.Tracks[0].Events[0];
+        if (ev.MediaType != MediaType.Video) throw new System.Exception("vídeo");
+        if (vegas.Project.Tracks[1].Events[0].MediaType != MediaType.Audio) throw new System.Exception("áudio");
+        if (ev.ActiveTake.Media != b || ev.ActiveTake.Index != 0) throw new System.Exception("o take ativo continua o primeiro");
+        if (vegas.Project.FilePath != "") throw new System.Exception("projeto sem arquivo");
+        if (vegas.SaveProject()) throw new System.Exception("sem arquivo não salva");"#;
+        let Some((ctx, r)) = roda_script("replace_with", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let ev = ctx.session.project.event(id).expect("evento");
+        let list = neoveg_engine::takes::takes(ev);
+        assert_eq!(
+            list.iter().map(|t| t.media_id).collect::<Vec<_>>(),
+            vec![b, b]
+        );
+        assert_eq!(ev.media_id, b);
+        assert_eq!(
+            ev.offset,
+            neoveg_engine::time::Ticks::ZERO,
+            "offset do take mantido"
+        );
+        assert_eq!(ctx.session.undo.len(), 1, "um passo de Desfazer");
+    }
+
+    /// new Take(stream) + Takes.Add + ActiveTake + Takes.Remove: o take novo
+    /// pertence ao evento (Index, IsActive, Length), como no VEGAS.
+    #[test]
+    fn script_troca_take_manualmente() {
+        let p = projeto_com_takes();
+        let b = p.media[1].id;
+        let id = p.tracks[0].events[0].id;
+        let corpo = r#"
+        var ev = vegas.Project.Tracks[0].Events[0];
+        Take old = ev.ActiveTake;
+        Take nt = new Take(vegas.Project.MediaPool.Find("b.avi").GetVideoStreamByIndex(0));
+        ev.Takes.Add(nt);
+        nt.Offset = Timecode.FromSeconds(3);
+        ev.ActiveTake = nt;
+        ev.Takes.Remove(old);
+        if (nt.Index != 1 || !nt.IsActive || nt.Length != ev.Length) throw new System.Exception("take fora do evento");"#;
+        let Some((ctx, r)) = roda_script("take_manual", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        let ev = ctx.session.project.event(id).expect("evento");
+        let list = neoveg_engine::takes::takes(ev);
+        assert_eq!(
+            list.iter().map(|t| t.media_id).collect::<Vec<_>>(),
+            vec![b, b]
+        );
+        assert_eq!(ev.media_id, b);
+        assert_eq!(ev.offset, neoveg_engine::time::Ticks::from_secs_i64(3));
+    }
+
+    /// Project.FilePath e Vegas.SaveProject com o projeto já gravado: salva no
+    /// arquivo, com as mudanças do script.
+    #[test]
+    fn script_salva_o_projeto_no_arquivo_atual() {
+        if !find_dotnet_env().is_ok_and(|e| e.has_sdk) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("projeto.neoveg");
+        let p = Project::new_default();
+        p.save_file(&file).unwrap();
+        let before = std::fs::metadata(&file).unwrap().len();
+        let script = temp_cs_path("save_project");
+        let expected = file.to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(
+            &script,
+            format!(
+                r#"using ScriptPortal.Vegas;
+public class EntryPoint
+{{
+    public void FromVegas(Vegas vegas)
+    {{
+        if (vegas.Project.FilePath != "{expected}") throw new System.Exception("FilePath: " + vegas.Project.FilePath);
+        vegas.Project.AddMarker(2.0, "SalvoPeloScript");
+        if (!vegas.SaveProject()) throw new System.Exception("SaveProject");
+    }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let mut ctx = ScriptContext::new(p);
+        ctx.session.path = Some(file.clone());
+        run_cs_script(&script, &mut ctx).unwrap();
+        let _ = std::fs::remove_file(&script);
+        let (saved, _) = Project::load_file(&file).unwrap();
+        assert!(saved.markers.iter().any(|m| m.label == "SalvoPeloScript"));
+        assert_ne!(std::fs::metadata(&file).unwrap().len(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// AddVideoEvent/AddAudioEvent + AddTake criam eventos com mídia do
     /// projeto, com tempo exato e um passo de Desfazer.
     #[test]
