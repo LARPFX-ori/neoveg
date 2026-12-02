@@ -738,6 +738,8 @@ struct Buffers {
     dst: Vec<u8>,
     /// Entradas auxiliares do contexto *General* (ex.: `Mask`, `Background`), por nome do clipe.
     aux_srcs: HashMap<String, Vec<u8>>,
+    /// Clipe que recebe `src` além de `Source`/`SourceFrom` (ver [`primary_input_clip`]).
+    main: String,
 }
 
 pub(crate) struct Effect {
@@ -914,7 +916,7 @@ unsafe extern "C" fn ie_clip_get_image(
         }
         let ptr = match clip_name.as_str() {
             "Output" => b.dst.as_mut_ptr(),
-            "Source" | "SourceFrom" => {
+            name if name == "Source" || name == "SourceFrom" || name == b.main => {
                 if b.src.is_empty() {
                     return STAT_FAILED;
                 }
@@ -1972,11 +1974,36 @@ fn select_supported_context(contexts: &[String]) -> Result<&'static str, String>
 }
 
 fn has_required_context_clips(ctx: &str, clips: &[Box<Clip>]) -> bool {
-    let has = |name: &str| clips.iter().any(|c| c.name == name);
+    let names: Vec<&str> = clips.iter().map(|c| c.name.as_str()).collect();
+    has_required_clip_names(ctx, &names)
+}
+
+/// Clipes obrigatórios por contexto (OFX 1.4, *Image Effect Contexts*): no *General* só
+/// `Output` é obrigatório; *Filter* exige `Source`, *Transition* `SourceFrom`/`SourceTo`.
+fn has_required_clip_names(ctx: &str, names: &[&str]) -> bool {
+    let has = |name: &str| names.contains(&name);
     match ctx {
-        "OfxImageEffectContextGenerator" => has("Output"),
+        "OfxImageEffectContextGenerator" | "OfxImageEffectContextGeneral" => has("Output"),
         "OfxImageEffectContextTransition" => has("Output") && has("SourceFrom") && has("SourceTo"),
         _ => has("Output") && has("Source"),
+    }
+}
+
+/// Clipe de entrada que recebe a imagem do evento: `Source` quando existe; no *General*
+/// sem `Source` (ex.: `Background` nos efeitos de luz do Sapphire), a primeira entrada não
+/// opcional, senão a primeira entrada; nenhum no *Generator* ou num *General* sem entradas.
+/// `clips` vem na ordem de declaração, como (nome, opcional).
+fn primary_input_clip(ctx: &str, clips: &[(&str, bool)]) -> Option<String> {
+    let inputs = || clips.iter().filter(|(n, _)| *n != "Output");
+    match ctx {
+        "OfxImageEffectContextGenerator" => None,
+        "OfxImageEffectContextTransition" => Some("SourceFrom".to_string()),
+        _ if inputs().any(|(n, _)| *n == "Source") => Some("Source".to_string()),
+        "OfxImageEffectContextGeneral" => inputs()
+            .find(|(_, optional)| !optional)
+            .or_else(|| inputs().next())
+            .map(|(n, _)| (*n).to_string()),
+        _ => None,
     }
 }
 
@@ -2127,19 +2154,41 @@ impl HostedEffect {
         }
         let is_trans = ctx == "OfxImageEffectContextTransition";
         if !has_required_context_clips(ctx, &me._desc.clips) {
-            return Err("plug-in não define os clipes obrigatórios do contexto".into());
+            let names: Vec<&str> = me._desc.clips.iter().map(|c| c.name.as_str()).collect();
+            return Err(format!(
+                "plug-in não define os clipes obrigatórios do contexto {ctx} (declara: {})",
+                names.join(", ")
+            ));
         }
+        let declared: Vec<(&str, bool)> = me
+            ._desc
+            .clips
+            .iter()
+            .map(|c| {
+                let optional = c
+                    .props
+                    .nums("OfxImageClipPropOptional")
+                    .first()
+                    .is_some_and(|v| *v != 0.0);
+                (c.name.as_str(), optional)
+            })
+            .collect();
+        let main = primary_input_clip(ctx, &declared).unwrap_or_default();
         me.aux_clips = me
             ._desc
             .clips
             .iter()
             .filter(|c| {
-                c.name != "Output" && c.name != "Source" && !(is_trans && c.name == "SourceFrom")
+                c.name != "Output"
+                    && c.name != "Source"
+                    && c.name != main
+                    && !(is_trans && c.name == "SourceFrom")
             })
             .map(|c| c.name.clone())
             .collect();
 
         me.inst = Effect::instance_of(&me._desc);
+        me.inst.bufs.main = main.clone();
         me.inst.props.set_str("OfxImageEffectPropContext", &[ctx]);
         me.inst.props.set_int("OfxPropIsInteractive", &[0]);
         me.inst
@@ -2154,6 +2203,7 @@ impl HostedEffect {
         for c in &mut me.inst.clips {
             let connected = if c.name == "Source"
                 || c.name == "Output"
+                || (!main.is_empty() && c.name == main)
                 || (is_trans && (c.name == "SourceFrom" || c.name == "SourceTo"))
             {
                 1
@@ -2256,8 +2306,7 @@ impl HostedEffect {
 
     pub(crate) fn is_generator(&self) -> bool {
         self.context == "OfxImageEffectContextGenerator"
-            || (self.context != "OfxImageEffectContextTransition"
-                && !self.inst.clips.iter().any(|c| c.name == "Source"))
+            || (self.context != "OfxImageEffectContextTransition" && self.inst.bufs.main.is_empty())
     }
 
     /// Renderiza um quadro RGBA premultiplicado (de cima para baixo) no lugar,
@@ -2346,13 +2395,18 @@ impl HostedEffect {
         // um frame explícito (ex.: fundo ou máscara da timeline) conecta pelo
         // nome, ou liga o primeiro frame auxiliar disponível ao primeiro clipe
         // auxiliar que o plug-in declarou.
+        let main = self.inst.bufs.main.clone();
         let fallback_aux = aux_inputs
-            .first()
-            .filter(|(_, p)| p.len() == pixels.len())
+            .iter()
+            .find(|(n, p)| *n != main && p.len() == pixels.len())
             .map(|(_, p)| encode_ofx_plane(p, w as usize, h as usize, self.float));
         let is_trans = self.context == "OfxImageEffectContextTransition";
         for c in &mut self.inst.clips {
-            if c.name == "Output" || c.name == "Source" || (is_trans && c.name == "SourceFrom") {
+            if c.name == "Output"
+                || c.name == "Source"
+                || (!main.is_empty() && c.name == main)
+                || (is_trans && c.name == "SourceFrom")
+            {
                 c.props.set_int("OfxImageClipPropConnected", &[1]);
                 continue;
             }
@@ -2455,6 +2509,65 @@ impl HostedEffect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn general_context_only_requires_the_output_clip() {
+        // Sapphire's lighting effects declare Output, Background and Occlusion in General
+        let sapphire = ["Output", "Background", "Occlusion"];
+        assert!(has_required_clip_names(
+            "OfxImageEffectContextGeneral",
+            &sapphire
+        ));
+        assert!(!has_required_clip_names(
+            "OfxImageEffectContextGeneral",
+            &["Background"]
+        ));
+        assert!(!has_required_clip_names(
+            "OfxImageEffectContextFilter",
+            &sapphire
+        ));
+        assert!(has_required_clip_names(
+            "OfxImageEffectContextFilter",
+            &["Output", "Source"]
+        ));
+    }
+
+    #[test]
+    fn the_event_image_goes_to_source_or_to_the_first_required_input() {
+        let general = "OfxImageEffectContextGeneral";
+        let main = |clips: &[(&str, bool)]| primary_input_clip(general, clips);
+        assert_eq!(
+            main(&[
+                ("Output", false),
+                ("Background", false),
+                ("Occlusion", true)
+            ])
+            .as_deref(),
+            Some("Background")
+        );
+        assert_eq!(
+            main(&[("Output", false), ("Mask", true), ("Source", false)]).as_deref(),
+            Some("Source"),
+            "Source wins even when declared later"
+        );
+        assert_eq!(
+            main(&[("Output", false), ("Matte", true), ("Front", true)]).as_deref(),
+            Some("Matte"),
+            "all optional: the first input"
+        );
+        assert_eq!(main(&[("Output", false)]), None, "no input: a generator");
+        assert_eq!(
+            primary_input_clip(
+                "OfxImageEffectContextGenerator",
+                &[("Output", false), ("Source", false)]
+            ),
+            None
+        );
+        assert_eq!(
+            primary_input_clip("OfxImageEffectContextTransition", &[("Output", false)]).as_deref(),
+            Some("SourceFrom")
+        );
+    }
 
     #[test]
     fn property_suite_round_trips_values() {
