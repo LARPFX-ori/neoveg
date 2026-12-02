@@ -266,6 +266,32 @@ pub(crate) struct PreviewReqKey {
     view_360: Option<(i32, i32, i32)>,
 }
 
+/// Mesmo conteúdo (o projeto não tem `PartialEq`; compara a serialização).
+fn same_project(a: &neoveg_engine::model::Project, b: &neoveg_engine::model::Project) -> bool {
+    match (serde_json::to_vec(a), serde_json::to_vec(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Sincronização das janelas de extensão: ativa depois de um comando de
+/// extensão; volta a dormir quando a extensão diz que não há janela aberta.
+#[derive(Default)]
+pub(crate) struct ExtSyncState {
+    active: bool,
+    last: Option<std::time::Instant>,
+    job: Option<ExtSyncJob>,
+}
+
+pub(crate) struct ExtSyncJob {
+    /// Projeto quando a sincronização começou (para ver se o usuário mexeu nele).
+    start: neoveg_engine::model::Project,
+    rx: std::sync::mpsc::Receiver<(
+        Result<neoveg_scripting::ExtensionSync, String>,
+        EditorSession,
+    )>,
+}
+
 /// Extensões carregadas (comandos para o menu) e as que falharam.
 #[derive(Default)]
 pub(crate) struct ExtensionsState {
@@ -374,6 +400,8 @@ pub struct App {
     pub explorer_ui: crate::panels::ExplorerState,
     pub render_job: Option<RenderJob>,
     pub(crate) script_job: Option<ScriptJob>,
+    /// Sincronização das janelas de extensão em segundo plano.
+    ext_sync: ExtSyncState,
     /// Extensões do VEGAS (`ICustomCommandModule`) carregadas no host .NET.
     pub(crate) extensions: std::sync::Arc<std::sync::Mutex<ExtensionsState>>,
     /// Janela Efeitos de Vídeo (categorias, busca e miniaturas).
@@ -629,6 +657,8 @@ impl App {
             ui: Some(ui),
             force_forms_shim: false,
         };
+        // a extensão pode ter aberto uma janela: sincroniza até ela dizer que não
+        self.ext_sync.active = true;
         let spawned = crate::util::spawn("extension-command", move || {
             let outcome = match crate::util::catch_isolated(|| {
                 neoveg_scripting::run_extension_command_on_session_with(&id, &mut work, &options)
@@ -663,6 +693,74 @@ impl App {
                     &[("err", &err_s)],
                 ));
             }
+        }
+    }
+
+    /// Com janela de extensão aberta, uma vez por segundo traz para o projeto o
+    /// que ela mudou (em segundo plano). Se o usuário mexeu no projeto enquanto
+    /// isso, a mudança da extensão não entra (a do usuário nunca se perde).
+    fn poll_extension_sync(&mut self, ctx: &egui::Context) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+        let lang = self.lang();
+        if let Some(job) = &self.ext_sync.job {
+            let Ok((res, work)) = job.rx.try_recv() else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            };
+            let unchanged = same_project(&self.session.project, &job.start);
+            self.ext_sync.job = None;
+            self.ext_sync.last = Some(std::time::Instant::now());
+            match res {
+                Ok(neoveg_scripting::ExtensionSync::Idle) => self.ext_sync.active = false,
+                Ok(neoveg_scripting::ExtensionSync::Applied) if unchanged => {
+                    self.session
+                        .undo
+                        .push(std::mem::replace(&mut self.session.project, work.project));
+                    if self.session.undo.len() > neoveg_engine::session::MAX_UNDO {
+                        self.session.undo.remove(0);
+                    }
+                    self.session.redo.clear();
+                    self.session.dirty = true;
+                }
+                Ok(neoveg_scripting::ExtensionSync::Applied)
+                | Ok(neoveg_scripting::ExtensionSync::Conflict) => {
+                    self.set_status(tr(
+                        lang,
+                        "Mudança da extensão descartada: o projeto mudou ao mesmo tempo",
+                    ));
+                }
+                Ok(neoveg_scripting::ExtensionSync::NoChange) => {}
+                Err(e) => {
+                    self.ext_sync.active = false;
+                    self.set_status(tr_args(lang, "Erro nas extensões: {err}", &[("err", &e)]));
+                }
+            }
+            return;
+        }
+        if !self.ext_sync.active || self.script_job.is_some() {
+            return;
+        }
+        if self.ext_sync.last.is_some_and(|t| t.elapsed() < EVERY) {
+            ctx.request_repaint_after(EVERY);
+            return;
+        }
+        let start = self.session.project.clone();
+        let mut work = self.session.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = crate::util::spawn("extension-sync", move || {
+            let mut host = neoveg_engine::commands::HeadlessHost;
+            let mut msgs = Vec::new();
+            let res = crate::util::catch_isolated(|| {
+                neoveg_scripting::sync_extensions(&mut work, &mut host, &mut msgs)
+            })
+            .map_err(|_| "falha interna ao sincronizar extensões".to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = tx.send((res, work));
+        });
+        if spawned.is_ok() {
+            self.ext_sync.job = Some(ExtSyncJob { start, rx });
+        } else {
+            self.ext_sync.active = false;
         }
     }
 
@@ -831,6 +929,7 @@ impl App {
             explorer_ui: crate::panels::ExplorerState::default(),
             render_job: None,
             script_job: None,
+            ext_sync: ExtSyncState::default(),
             extensions: Default::default(),
             fx_browser: Default::default(),
             gen_browser: Default::default(),
@@ -6033,6 +6132,7 @@ impl App {
         self.poll_loader();
         self.poll_integrations();
         self.poll_script_job(ctx);
+        self.poll_extension_sync(ctx);
         self.poll_render();
         let lang = self.lang();
         if let Some(msg) = self.encoder.tick(ctx, dt, &self.media, lang) {

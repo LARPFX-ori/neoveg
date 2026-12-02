@@ -1118,6 +1118,7 @@
   "Recarregar extensões": "Erweiterungen neu laden",
   "Abrir pasta de extensões": "Erweiterungsordner öffnen",
   "Executando extensão: {name}": "Erweiterung wird ausgeführt: {name}",
+  "Mudança da extensão descartada: o projeto mudou ao mesmo tempo": "Änderung der Erweiterung verworfen: Das Projekt wurde gleichzeitig geändert",
   "Executar": "Ausführen",
   "Executar script (.cs/.dll)...": "Skript ausführen (.cs/.dll)...",
   "Exibir": "Ansicht",

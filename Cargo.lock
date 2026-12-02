@@ -3104,6 +3104,7 @@ dependencies = [
  "neoveg_common",
  "neoveg_engine",
  "neoveg_scripting",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

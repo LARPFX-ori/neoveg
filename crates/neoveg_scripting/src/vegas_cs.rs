@@ -392,6 +392,8 @@ struct ScriptInputPayload {
     /// Comando de extensão a rodar (`ExtensionHost.Invoke`).
     #[serde(skip_serializing_if = "Option::is_none")]
     extension_command: Option<String>,
+    /// Janela principal do Neoveg (HWND no Windows), dona das janelas de extensão.
+    host_window: u64,
     /// Tamanho do quadro do projeto (`Project.Video`).
     width: u32,
     height: u32,
@@ -549,6 +551,8 @@ struct ScriptMarkerOut {
 #[serde(default)]
 struct ScriptOutputPayload {
     ok: bool,
+    /// Há janela de extensão aberta (`ExtensionHost.Sync`/`Invoke`).
+    docks_open: bool,
     error: Option<String>,
     protocol: u32,
     messages: Vec<String>,
@@ -3206,6 +3210,12 @@ namespace ScriptPortal.Vegas
         // motivo do último Render que falhou (extensão do Neoveg)
         public string LastRenderError { get; private set; } = "";
 
+        // Vegas.LoadDockView / ActivateDockView (Scripting API Summary): mostra a
+        // janela da extensão. As mudanças feitas por ela entram no projeto na
+        // sincronização seguinte (ExtensionHost.Sync).
+        public void LoadDockView(DockableControl control) => ExtensionHost.ShowDock(control);
+        public bool ActivateDockView(string internalName) => ExtensionHost.ActivateDock(internalName);
+
         // Vegas.SaveProject (Scripting API Summary): salva no arquivo atual. O
         // Neoveg salva quando o script termina, com as mudanças dele; sem
         // arquivo definido devolve false, como o VEGAS.
@@ -3845,6 +3855,7 @@ namespace ScriptPortal.Vegas
         public string project_path { get; set; }
         public List<string> extension_paths { get; set; }
         public string extension_command { get; set; }
+        public ulong host_window { get; set; }
         public int width { get; set; }
         public int height { get; set; }
         public ulong render_fn { get; set; }
@@ -3935,6 +3946,7 @@ namespace ScriptPortal.Vegas
         public List<string> added_buses { get; set; } = new List<string>();
         public List<MarkerOut> markers { get; set; } = new List<MarkerOut>();
         public List<ulong> selected_events { get; set; } = new List<ulong>();
+        public bool docks_open { get; set; }
         public long? cursor_ticks { get; set; }
         public long? sel_start_ticks { get; set; }
         public long? sel_length_ticks { get; set; }
@@ -3994,6 +4006,32 @@ namespace ScriptPortal.Vegas
         Tools,
         Options,
         Help
+    }
+
+    // DockableControl e DockWindowStyle (Scripting API Summary): janela de uma
+    // extensão. No Neoveg ela abre como janela própria do Windows.
+    public enum DockWindowStyle
+    {
+        Docked,
+        Floating
+    }
+
+    public class DockableControl : System.Windows.Forms.UserControl
+    {
+        public DockableControl(string internalName)
+        {
+            InternalName = internalName ?? "";
+            DisplayName = InternalName;
+        }
+        public string InternalName { get; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public string DisplayName { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public System.Drawing.Size DefaultFloatingSize { get; set; } = new System.Drawing.Size(420, 320);
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public DockWindowStyle DefaultDockWindowStyle { get; set; } = DockWindowStyle.Floating;
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public bool PersistDockWindowState { get; set; }
     }
 
     public interface ICustomCommandModule
@@ -4100,6 +4138,184 @@ namespace ScriptPortal.Vegas
         private static readonly List<object> s_modules = new List<object>();
         private const int MaxCommands = 512;
 
+        // thread da interface das janelas de extensão (STA, laço de mensagens do
+        // WinForms); tudo que mexe no Vegas enquanto há janela aberta passa por ela
+        private static System.Threading.SynchronizationContext s_ui;
+        private static readonly Dictionary<string, System.Windows.Forms.Form> s_docks =
+            new Dictionary<string, System.Windows.Forms.Form>(StringComparer.Ordinal);
+        // snapshot do último estado sincronizado com o Neoveg
+        private static InputSnap s_baseline;
+        // janela principal do Neoveg (dona das janelas de extensão)
+        private static ulong s_hostWindow;
+
+        private static bool FormsShim => typeof(Vegas).Assembly.GetType("System.Windows.Forms.Form", throwOnError: false) != null;
+
+        private static void OnUi(Action body)
+        {
+            if (s_ui == null)
+            {
+                body();
+                return;
+            }
+            ExceptionDispatchInfo failure = null;
+            s_ui.Send(_ =>
+            {
+                try { body(); } catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
+            }, null);
+            failure?.Throw();
+        }
+
+        private static void EnsureUi()
+        {
+            if (s_ui != null)
+            {
+                return;
+            }
+            var ready = new System.Threading.ManualResetEventSlim(false);
+            var t = new System.Threading.Thread(() =>
+            {
+                // um controle cria o contexto de sincronização do WinForms na thread
+                var root = new System.Windows.Forms.Form();
+                _ = root.Handle;
+                s_ui = System.Threading.SynchronizationContext.Current;
+                ready.Set();
+                typeof(System.Windows.Forms.Application).GetMethod("Run", Type.EmptyTypes)?.Invoke(null, null);
+            });
+            t.SetApartmentState(System.Threading.ApartmentState.STA);
+            t.IsBackground = true;
+            t.Name = "neoveg-extension-ui";
+            t.Start();
+            ready.Wait();
+            if (s_ui == null)
+            {
+                throw new NotSupportedException("não foi possível iniciar a interface das extensões");
+            }
+        }
+
+        internal static void ShowDock(DockableControl control)
+        {
+            if (control is null)
+            {
+                throw new ArgumentNullException(nameof(control));
+            }
+            if (!OperatingSystem.IsWindows() || FormsShim)
+            {
+                throw new NotSupportedException("janelas de extensão (LoadDockView) só funcionam no Windows por enquanto");
+            }
+            EnsureUi();
+            OnUi(() =>
+            {
+                if (s_docks.TryGetValue(control.InternalName, out var open))
+                {
+                    open.Activate();
+                    return;
+                }
+                var f = new System.Windows.Forms.Form
+                {
+                    Text = (string.IsNullOrEmpty(control.DisplayName) ? control.InternalName : control.DisplayName) + " - Neoveg",
+                    ClientSize = control.DefaultFloatingSize,
+                };
+                control.Dock = System.Windows.Forms.DockStyle.Fill;
+                f.Controls.Add(control);
+                string key = control.InternalName;
+                f.FormClosed += (s, e) => s_docks.Remove(key);
+                s_docks[key] = f;
+                // dona da janela principal do Neoveg: minimiza e volta junto com ela
+                // e fica por cima só dela, não dos outros programas
+                IntPtr main = new IntPtr(unchecked((long)s_hostWindow));
+                var showOwned = typeof(System.Windows.Forms.Form).GetMethod(
+                    "Show", new[] { typeof(System.Windows.Forms.IWin32Window) });
+                if (main != IntPtr.Zero && showOwned != null)
+                {
+                    showOwned.Invoke(f, new object[] { new OwnerWindow(main) });
+                }
+                else
+                {
+                    f.Show();
+                }
+            });
+        }
+
+        private sealed class OwnerWindow : System.Windows.Forms.IWin32Window
+        {
+            public OwnerWindow(IntPtr handle) { Handle = handle; }
+            public IntPtr Handle { get; }
+        }
+
+        internal static bool ActivateDock(string internalName)
+        {
+            bool found = false;
+            OnUi(() =>
+            {
+                if (internalName != null && s_docks.TryGetValue(internalName, out var f))
+                {
+                    f.Activate();
+                    found = true;
+                }
+            });
+            return found;
+        }
+
+        // Recarrega o Vegas a partir do estado atual do Neoveg (nova base).
+        public static int Reload(IntPtr argsPtr, int sizeBytes)
+        {
+            try
+            {
+                var snap = JsonSerializer.Deserialize<InputSnap>(Marshal.PtrToStringUTF8(argsPtr, sizeBytes));
+                if (snap == null || s_vegas == null)
+                {
+                    return 2;
+                }
+                OnUi(() =>
+                {
+                    s_vegas.Reload(snap);
+                    s_baseline = snap;
+                });
+                s_hostWindow = snap.host_window;
+                return 0;
+            }
+            catch
+            {
+                return 1;
+            }
+        }
+
+        // O que as janelas de extensão mudaram desde a base (mesmo formato do
+        // resultado de um script). Sem janela aberta, docks_open = false.
+        public static int Sync(IntPtr argsPtr, int sizeBytes)
+        {
+            string resultPath = null;
+            try
+            {
+                var req = JsonSerializer.Deserialize<InputSnap>(Marshal.PtrToStringUTF8(argsPtr, sizeBytes));
+                resultPath = req?.result_path;
+                if (string.IsNullOrWhiteSpace(resultPath))
+                {
+                    return 2;
+                }
+                OutputSnap outSnap = null;
+                OnUi(() =>
+                {
+                    if (s_vegas != null && s_baseline != null && s_docks.Count > 0)
+                    {
+                        outSnap = s_vegas.BuildResult(s_baseline);
+                        outSnap.docks_open = true;
+                    }
+                });
+                outSnap ??= new OutputSnap { ok = true, protocol = 6 };
+                File.WriteAllText(resultPath, JsonSerializer.Serialize(outSnap));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                if (!string.IsNullOrWhiteSpace(resultPath))
+                {
+                    try { File.WriteAllText(resultPath, JsonSerializer.Serialize(new OutputSnap { ok = false, error = NeovegBridge.Describe(ex) })); } catch { }
+                }
+                return 1;
+            }
+        }
+
         // Carrega as .dll de extensões (as já carregadas ficam como estão) e devolve
         // todos os comandos registrados. Uma extensão que falha não impede as outras.
         public static int Load(IntPtr argsPtr, int sizeBytes)
@@ -4119,8 +4335,10 @@ namespace ScriptPortal.Vegas
                 }
                 else
                 {
-                    s_vegas.Reload(snap);
+                    OnUi(() => s_vegas.Reload(snap));
                 }
+                s_baseline = snap;
+                s_hostWindow = snap.host_window;
                 foreach (var path in snap.extension_paths ?? new List<string>())
                 {
                     string full;
@@ -4232,9 +4450,24 @@ namespace ScriptPortal.Vegas
                     }));
                     return 1;
                 }
-                s_vegas.Reload(snap);
-                NeovegBridge.RunOnSta(() => cmd.RaiseInvoked());
-                File.WriteAllText(resultPath, JsonSerializer.Serialize(s_vegas.BuildResult(snap)));
+                s_hostWindow = snap.host_window;
+                OutputSnap result = null;
+                Action run = () =>
+                {
+                    s_vegas.Reload(snap);
+                    cmd.RaiseInvoked();
+                    result = s_vegas.BuildResult(snap);
+                    result.docks_open = s_docks.Count > 0;
+                };
+                if (s_ui != null)
+                {
+                    OnUi(run);
+                }
+                else
+                {
+                    NeovegBridge.RunOnSta(run);
+                }
+                File.WriteAllText(resultPath, JsonSerializer.Serialize(result));
                 return 0;
             }
             catch (Exception ex)
@@ -5031,6 +5264,7 @@ fn build_snapshot_ext(
             .collect(),
         extension_paths,
         extension_command,
+        host_window: HOST_WINDOW.load(Ordering::Relaxed),
         width: session.project.settings.width,
         height: session.project.settings.height,
         project_path: session
@@ -6407,6 +6641,7 @@ pub fn load_extensions(
                 .unwrap_or_else(|| "falha ao carregar extensões".into()),
         ));
     }
+    *ext_baseline() = Some(session.project.clone());
     Ok(ExtensionLoad {
         commands: parsed.commands,
         errors: parsed.errors,
@@ -6456,7 +6691,151 @@ pub fn run_extension_command(
     let text = read_bridge_result(&result_path)?;
     let parsed: ScriptOutputPayload = serde_json::from_str(&text)
         .map_err(|e| NeovegError::Json(format!("resposta JSON inválida da extensão: {e}")))?;
-    apply_script_output(parsed, probe.take(), session, host, messages_out)
+    let result = apply_script_output(parsed, probe.take(), session, host, messages_out);
+    // a extensão continua do estado atual (o que o comando mudou já está nele)
+    ext_reload(session)?;
+    result
+}
+
+/// Janela principal do Neoveg, informada pela interface (0 = desconhecida).
+static HOST_WINDOW: AtomicU64 = AtomicU64::new(0);
+
+/// A interface informa a janela principal (HWND no Windows): as janelas de
+/// extensão ficam presas a ela (minimizam e voltam junto).
+pub fn set_host_window(handle: u64) {
+    HOST_WINDOW.store(handle, Ordering::Relaxed);
+}
+
+/// Último projeto sincronizado com o host de extensões (a base das mudanças
+/// feitas pelas janelas de extensão).
+static EXT_BASELINE: Mutex<Option<neoveg_engine::model::Project>> = Mutex::new(None);
+
+fn ext_baseline() -> MutexGuard<'static, Option<neoveg_engine::model::Project>> {
+    EXT_BASELINE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Mesmo conteúdo (o projeto não tem `PartialEq`; compara a serialização).
+fn same_project(a: &neoveg_engine::model::Project, b: &neoveg_engine::model::Project) -> bool {
+    match (serde_json::to_vec(a), serde_json::to_vec(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Recarrega o host de extensões com o estado atual (nova base).
+fn ext_reload(session: &EditorSession) -> Result<(), NeovegError> {
+    let env = dotnet_host::find_dotnet_env()?;
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = ProbeRun::start(seq);
+    let stage = TempDirGuard(std::env::temp_dir().join(format!(
+        "neoveg_extrl_{}_{}",
+        std::process::id(),
+        seq
+    )));
+    std::fs::create_dir_all(&stage.0)
+        .map_err(|e| NeovegError::Io(format!("erro ao criar pasta temporária .NET: {e}")))?;
+    let payload = build_snapshot_ext(
+        session,
+        &stage.0.join("unused.json"),
+        None,
+        probe.token(),
+        Vec::new(),
+        None,
+    )?;
+    let bridge = ensure_bridge_dll(&env)?;
+    dotnet_host::invoke_component(
+        &env,
+        &bridge,
+        "ScriptPortal.Vegas.ExtensionHost, ScriptPortal.Vegas",
+        "Reload",
+        &payload,
+    )?;
+    *ext_baseline() = Some(session.project.clone());
+    Ok(())
+}
+
+/// Resultado de [`sync_extensions`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionSync {
+    /// Nenhuma janela de extensão aberta: não precisa sincronizar de novo
+    /// até outro comando de extensão rodar.
+    Idle,
+    /// Janelas abertas, nada mudou por elas.
+    NoChange,
+    /// As mudanças das janelas entraram no projeto (um passo de desfazer).
+    Applied,
+    /// O projeto também mudou fora da extensão desde a última sincronização: a
+    /// mudança da extensão foi descartada para não perder a do usuário (§0).
+    Conflict,
+}
+
+/// Traz para a sessão o que as janelas de extensão mudaram desde a última
+/// sincronização e recarrega a extensão com o estado atual.
+pub fn sync_extensions(
+    session: &mut EditorSession,
+    host: &mut HeadlessHost,
+    messages_out: &mut Vec<String>,
+) -> Result<ExtensionSync, NeovegError> {
+    let Some(base) = ext_baseline().clone() else {
+        return Ok(ExtensionSync::Idle);
+    };
+    let env = dotnet_host::find_dotnet_env()?;
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stage = TempDirGuard(std::env::temp_dir().join(format!(
+        "neoveg_extsync_{}_{}",
+        std::process::id(),
+        seq
+    )));
+    std::fs::create_dir_all(&stage.0)
+        .map_err(|e| NeovegError::Io(format!("erro ao criar pasta temporária .NET: {e}")))?;
+    let result_path = stage.0.join("sync.json");
+    let req = serde_json::to_vec(&serde_json::json!({
+        "result_path": result_path.to_string_lossy(),
+    }))
+    .map_err(|e| NeovegError::Json(e.to_string()))?;
+    let bridge = ensure_bridge_dll(&env)?;
+    dotnet_host::invoke_component(
+        &env,
+        &bridge,
+        "ScriptPortal.Vegas.ExtensionHost, ScriptPortal.Vegas",
+        "Sync",
+        &req,
+    )?;
+    let text = read_bridge_result(&result_path)?;
+    let parsed: ScriptOutputPayload = serde_json::from_str(&text)
+        .map_err(|e| NeovegError::Json(format!("resposta inválida da sincronização: {e}")))?;
+    if !parsed.docks_open {
+        return Ok(ExtensionSync::Idle);
+    }
+    let user_changed = !same_project(&session.project, &base);
+    // aplica numa cópia da base para saber se a extensão mudou algo
+    let mut tmp = session.clone();
+    tmp.project = base.clone();
+    tmp.undo.clear();
+    tmp.redo.clear();
+    let mut msgs = Vec::new();
+    apply_script_output(parsed, Vec::new(), &mut tmp, host, &mut msgs)?;
+    let ext_changed = !same_project(&tmp.project, &base);
+    let outcome = match (ext_changed, user_changed) {
+        (false, _) => ExtensionSync::NoChange,
+        (true, false) => {
+            session
+                .undo
+                .push(std::mem::replace(&mut session.project, tmp.project));
+            if session.undo.len() > MAX_UNDO {
+                session.undo.remove(0);
+            }
+            session.redo.clear();
+            session.dirty = true;
+            messages_out.extend(msgs);
+            ExtensionSync::Applied
+        }
+        (true, true) => ExtensionSync::Conflict,
+    };
+    if outcome != ExtensionSync::NoChange || user_changed {
+        ext_reload(session)?;
+    }
+    Ok(outcome)
 }
 
 /// Lê a resposta da ponte, com limite de tamanho (§0.4).
