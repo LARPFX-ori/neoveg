@@ -6554,7 +6554,7 @@ impl AnimParam {
             return self.value;
         }
         if self.bypassed {
-            return self.keys[0].1;
+            return self.value;
         }
         let k = &self.keys;
         if t <= k[0].0 {
@@ -6642,6 +6642,28 @@ impl AnimParam {
         self.keys.clear();
         self.curves.clear();
         self.eases.clear();
+    }
+
+    /// Valor editado pelo usuário no tempo `t`. Com a animação ligada, grava o quadro-chave
+    /// nesse tempo. Sem quadros-chave, ou com a animação desativada, muda o valor fixo e não
+    /// toca nos quadros-chave (eles ficam como estavam para quando a animação voltar).
+    pub fn edit_at(&mut self, t: Ticks, v: f32, tol: Ticks) {
+        if self.keys.is_empty() || self.bypassed {
+            self.value = v;
+        } else {
+            self.set_key(t, v, tol);
+        }
+    }
+
+    /// Liga ou desliga a desativação da animação. Ao desativar, o valor fixo começa no do
+    /// primeiro quadro-chave.
+    pub fn set_bypassed(&mut self, on: bool) {
+        if on && !self.bypassed {
+            if let Some(k) = self.keys.first() {
+                self.value = k.1;
+            }
+        }
+        self.bypassed = on;
     }
 
     pub fn set_key(&mut self, t: Ticks, v: f32, tol: Ticks) {
@@ -7199,6 +7221,37 @@ pub fn lin_to_db(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_a_bypassed_parameter_changes_its_fixed_value_not_its_keyframes() {
+        let mut p = AnimParam {
+            value: 0.0,
+            keys: vec![(Ticks::ZERO, 0.75), (Ticks::from_raw(100), 0.30)],
+            curves: vec![],
+            eases: vec![],
+            bypassed: false,
+        };
+        p.set_bypassed(true);
+        assert!(
+            (p.eval(Ticks::from_raw(100)) - 0.75).abs() < 1e-6,
+            "starts at the first key"
+        );
+        p.edit_at(Ticks::from_raw(100), 0.50, Ticks::ZERO);
+        assert!(
+            (p.eval(Ticks::from_raw(100)) - 0.50).abs() < 1e-6,
+            "the edit shows"
+        );
+        assert_eq!(
+            p.keys,
+            vec![(Ticks::ZERO, 0.75), (Ticks::from_raw(100), 0.30)],
+            "the keyframes are untouched"
+        );
+        p.set_bypassed(false);
+        assert!(
+            (p.eval(Ticks::from_raw(100)) - 0.30).abs() < 1e-6,
+            "the animation comes back"
+        );
+    }
 
     fn media_teste() -> MediaItem {
         MediaItem {
