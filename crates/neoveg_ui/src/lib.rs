@@ -299,6 +299,7 @@ pub fn run_gui_in(
             util::set_gui_active(true);
             let mut app = App::with_context_in(&cc.egui_ctx, open_wgpu.clone(), initial_lang);
             app.set_crash_reports(crash_wgpu.clone());
+            app.start_plugin_autoscan(&cc.egui_ctx);
             app.set_startup_splash_window(splash_window);
             if no_logo {
                 app.dismiss_splash();
@@ -318,6 +319,7 @@ pub fn run_gui_in(
                     util::set_gui_active(true);
                     let mut app = App::with_context_in(&cc.egui_ctx, open.clone(), initial_lang);
                     app.set_crash_reports(crash_reports.clone());
+                    app.start_plugin_autoscan(&cc.egui_ctx);
                     app.set_startup_splash_window(splash_window);
                     if no_logo {
                         app.dismiss_splash();

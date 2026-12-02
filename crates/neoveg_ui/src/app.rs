@@ -476,6 +476,18 @@ impl App {
         Self::with_context(&cc.egui_ctx, open)
     }
 
+    /// Consulta os plug-ins OFX/VST3 em segundo plano para as listas já abrirem
+    /// completas. Chamado só pela inicialização do programa (os testes não chamam).
+    pub fn start_plugin_autoscan(&self, ctx: &egui::Context) {
+        let folders = self
+            .prefs
+            .plugin_folders
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        crate::plugin_manager::start_autoscan(ctx, folders, self.prefs.lang());
+    }
+
     pub fn with_context(egui_ctx: &egui::Context, open: Option<PathBuf>) -> Self {
         Self::with_context_in(egui_ctx, open, None)
     }

@@ -80,6 +80,182 @@ fn start_scan(slot: &ScanSlot, folders: Vec<PathBuf>, ctx: egui::Context, lang: 
     }
 }
 
+/// Espera antes da consulta automática, para a interface terminar de abrir primeiro.
+const AUTOSCAN_DELAY: Duration = Duration::from_secs(3);
+
+/// Arquivo do cache das consultas de plug-ins, ao lado das preferências.
+fn probe_cache_path() -> PathBuf {
+    neoveg_common::util::base_dir().join("plugin_cache.json")
+}
+
+/// Ao abrir o programa: varre as pastas de plug-ins e consulta todos os binários
+/// OFX e VST3 numa thread de fundo, um de cada vez, no subprocesso isolado. O
+/// resultado vai para os mesmos mapas do botão *Listar plug-ins*, então o
+/// Plug-In Manager, a aba Terceiros e o Plug-In Chooser já abrem completos.
+/// Consultas que deram certo ficam no cache em disco e só se repetem quando o
+/// binário muda (§3.6). `NEOVEG_NO_PLUGIN_SCAN` desliga.
+pub(crate) fn start_autoscan(ctx: &egui::Context, folders: Vec<PathBuf>, lang: Language) {
+    if std::env::var_os("NEOVEG_NO_PLUGIN_SCAN").is_some() {
+        return;
+    }
+    let ofx: ProbeMap<OfxPluginInfo> = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<ProbeMap<OfxPluginInfo>>(egui::Id::new(
+            "plugin_manager_ofx_probes",
+        ))
+        .clone()
+    });
+    let vst3: ProbeMap<Vst3ClassInfo> = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<ProbeMap<Vst3ClassInfo>>(egui::Id::new(
+            "plugin_manager_vst3_probes",
+        ))
+        .clone()
+    });
+    let slot: ScanSlot = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<ScanSlot>(egui::Id::new("plugin_manager_external_scan"))
+            .clone()
+    });
+    {
+        let mut st = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.running {
+            return;
+        }
+        st.folders = folders.clone();
+        st.running = true;
+    }
+    let worker_slot = slot.clone();
+    let ctx = ctx.clone();
+    let failed = tr(lang, "a varredura de plug-ins falhou").to_string();
+    let spawned = std::thread::Builder::new()
+        .name("plugin-autoscan".into())
+        .spawn(move || {
+            std::thread::sleep(AUTOSCAN_DELAY);
+            // §0.6: uma pasta ou um plug-in estranho não pode derrubar a interface
+            let scan = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                plugins::scan_with_folders(&folders)
+            }));
+            let scan = {
+                let mut st = worker_slot.lock().unwrap_or_else(PoisonError::into_inner);
+                st.running = false;
+                match scan {
+                    Ok(s) => {
+                        let s = Arc::new(s);
+                        st.result = Some(Ok(s.clone()));
+                        s
+                    }
+                    Err(_) => {
+                        st.result = Some(Err(failed));
+                        drop(st);
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            };
+            ctx.request_repaint();
+            let Ok(exe) = std::env::current_exe() else {
+                return;
+            };
+            let bins: Vec<(ExternalKind, PathBuf)> = scan
+                .0
+                .iter()
+                .filter_map(|p| p.binary.clone().map(|b| (p.kind, b)))
+                .collect();
+            autoscan_probe_all(&exe, &bins, &ofx, &vst3, &ctx);
+        });
+    if spawned.is_err() {
+        slot.lock().unwrap_or_else(PoisonError::into_inner).running = false;
+    }
+}
+
+/// Consulta cada binário que ainda não foi consultado nesta sessão: do cache, se
+/// o arquivo não mudou, senão no subprocesso isolado (e guarda no cache).
+fn autoscan_probe_all(
+    exe: &Path,
+    bins: &[(ExternalKind, PathBuf)],
+    ofx: &ProbeMap<OfxPluginInfo>,
+    vst3: &ProbeMap<Vst3ClassInfo>,
+    ctx: &egui::Context,
+) {
+    use neoveg_engine::plugin_cache::{CachedProbe, FileStamp, ProbeCache};
+    let cache_path = probe_cache_path();
+    let mut cache = ProbeCache::load(&cache_path);
+    let before = cache.clone();
+    for (kind, bin) in bins {
+        let Some(stamp) = FileStamp::of(bin) else {
+            continue;
+        };
+        let seen = match kind {
+            ExternalKind::Ofx => ofx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(bin),
+            ExternalKind::Vst3 => vst3
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(bin),
+        };
+        if seen {
+            continue; // o usuário já pediu pelo botão
+        }
+        let probe = match cache.get(bin, stamp) {
+            Some(p) => p.clone(),
+            None => {
+                match kind {
+                    ExternalKind::Ofx => {
+                        ofx.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(bin.clone(), ProbeState::Running);
+                    }
+                    ExternalKind::Vst3 => {
+                        vst3.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(bin.clone(), ProbeState::Running);
+                    }
+                }
+                ctx.request_repaint();
+                let p = match kind {
+                    ExternalKind::Ofx => {
+                        CachedProbe::Ofx(probe_ofx_isolated(exe, bin, PROBE_TIMEOUT))
+                    }
+                    ExternalKind::Vst3 => {
+                        CachedProbe::Vst3(probe_vst3_isolated(exe, bin, PROBE_TIMEOUT))
+                    }
+                };
+                // só o que deu certo fica guardado: um erro passageiro (pasta de rede
+                // fora do ar, tempo esgotado) é tentado de novo na próxima abertura
+                let ok = matches!(&p, CachedProbe::Ofx(Ok(_)) | CachedProbe::Vst3(Ok(_)));
+                if ok {
+                    cache.put(bin, stamp, p.clone());
+                    if let Err(e) = cache.save(&cache_path) {
+                        neoveg_common::util::log_warn(&format!(
+                            "não foi possível gravar o cache de plug-ins: {e}"
+                        ));
+                    }
+                }
+                p
+            }
+        };
+        match probe {
+            CachedProbe::Ofx(r) => {
+                ofx.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(bin.clone(), ProbeState::Done(r.map(Arc::new)));
+            }
+            CachedProbe::Vst3(r) => {
+                vst3.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(bin.clone(), ProbeState::Done(r.map(Arc::new)));
+            }
+        }
+        ctx.request_repaint();
+    }
+    // esquece binários removidos
+    let found: Vec<PathBuf> = bins.iter().map(|(_, b)| b.clone()).collect();
+    cache.retain_binaries(&found);
+    if cache != before {
+        let _ = cache.save(&cache_path);
+    }
+}
+
 /// Plug-ins OFX já consultados no Plug-In Manager (binário e plug-in), para
 /// a categoria Terceiros da janela Efeitos de Vídeo. Não consulta nada novo.
 pub(crate) fn probed_ofx_plugins(ctx: &egui::Context) -> Vec<(PathBuf, OfxPluginInfo)> {
