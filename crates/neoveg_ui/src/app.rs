@@ -543,6 +543,58 @@ impl App {
         neoveg_common::util::base_dir().join("extensions")
     }
 
+    /// Scripts que aparecem em Ferramentas > Scripts (como a pasta Script Menu
+    /// do VEGAS); o Neoveg já vem com alguns.
+    pub(crate) fn scripts_dir() -> PathBuf {
+        neoveg_common::util::base_dir().join("scripts")
+    }
+
+    /// Submenu Ferramentas > Scripts: os `.cs` e `.dll` da pasta de scripts.
+    fn scripts_menu(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
+        let dir = Self::scripts_dir();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                                e.eq_ignore_ascii_case("cs") || e.eq_ignore_ascii_case("dll")
+                            })
+                    })
+                    .take(500)
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        if files.is_empty() {
+            ui.label(tr(lang, "Nenhum script na pasta"));
+        }
+        let mut run = None;
+        for f in files {
+            let name = f
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if ui.button(name).clicked() {
+                run = Some(f);
+                ui.close_menu();
+            }
+        }
+        ui.separator();
+        if ui.button(tr(lang, "Abrir pasta de scripts")).clicked() {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(e) = crate::crash_report::open_folder(&dir) {
+                self.set_status(tr_args(lang, "Erro: {err}", &[("err", &e)]));
+            }
+            ui.close_menu();
+        }
+        if let Some(f) = run {
+            self.run_script_path(f);
+        }
+    }
+
     /// Carrega as extensões numa thread de fundo. Sem `.dll` na pasta, o host .NET
     /// nem é aberto (§3.6: carregamento sob demanda).
     pub fn start_extensions_load(&self, ctx: &egui::Context) {
@@ -562,19 +614,28 @@ impl App {
         let spawned = crate::util::spawn("extensions-load", move || {
             let state = worker_state;
             let mut files = neoveg_scripting::find_extension_files(&[Self::extensions_dir()]);
-            // extensões em código-fonte instaladas pela loja: compiladas (com cache)
+            // extensões em código-fonte: as que vêm com o Neoveg (subpastas com
+            // extensao.json) e as instaladas pela loja; compiladas com cache
+            let mut sources: Vec<(String, String, PathBuf)> =
+                neoveg_scripting::find_source_extensions(&Self::extensions_dir())
+                    .into_iter()
+                    .map(|(id, m)| (id.clone(), id, m))
+                    .collect();
+            sources.extend(
+                neoveg_engine::store::list_installed()
+                    .into_iter()
+                    .filter(|p| p.package.tipo == neoveg_engine::store::PackageKind::Extension)
+                    .map(|p| (p.package.id.clone(), p.package.nome.clone(), p.entry_path())),
+            );
             let mut build_errors = Vec::new();
-            for p in neoveg_engine::store::list_installed()
-                .into_iter()
-                .filter(|p| p.package.tipo == neoveg_engine::store::PackageKind::Extension)
-            {
+            for (id, name, manifest) in sources {
                 let built = crate::util::catch_isolated(|| {
-                    neoveg_scripting::build_source_extension(&p.package.id, &p.entry_path())
+                    neoveg_scripting::build_source_extension(&id, &manifest)
                 });
                 match built {
                     Ok(Ok(dll)) => files.push(dll),
-                    Ok(Err(e)) => build_errors.push(format!("{}: {e}", p.package.nome)),
-                    Err(_) => build_errors.push(format!("{}: falha interna", p.package.nome)),
+                    Ok(Err(e)) => build_errors.push(format!("{name}: {e}")),
+                    Err(_) => build_errors.push(format!("{name}: falha interna")),
                 }
             }
             let any = !files.is_empty();
@@ -4796,6 +4857,7 @@ impl App {
                 });
                 ui.separator();
                 self.cmd_menu_btn(ui, "tools.run_script");
+                ui.menu_button(tr(lang, "Scripts"), |ui| self.scripts_menu(ui));
                 ui.menu_button(tr(lang, "Extensões"), |ui| self.extensions_menu(ui));
                 ui.separator();
                 self.cmd_menu_btn(ui, "tools.integrations");

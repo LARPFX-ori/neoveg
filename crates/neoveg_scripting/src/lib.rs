@@ -27,9 +27,9 @@ pub use script_ui::{
 };
 pub use vegas_cs::ScriptRunOptions;
 pub use vegas_cs::{
-    build_source_extension, find_extension_files, load_extensions, notify_extensions,
-    run_extension_command, set_host_window, sync_extensions, ExtensionCommand, ExtensionEvent,
-    ExtensionLoad, ExtensionSync, MAX_EXTENSION_EVENTS,
+    build_source_extension, find_extension_files, find_source_extensions, load_extensions,
+    notify_extensions, run_extension_command, set_host_window, sync_extensions, ExtensionCommand,
+    ExtensionEvent, ExtensionLoad, ExtensionSync, MAX_EXTENSION_EVENTS,
 };
 
 use neoveg_common::error::NeovegError;
@@ -964,6 +964,113 @@ public class SemConstrutor : ICustomCommandModule {
         assert_eq!(ours.len(), 2);
         assert_eq!(ours[0].display_name, "Rotulo do menu");
         assert_eq!(ours[1].parent.as_deref(), Some(ours[0].id.as_str()));
+    }
+
+    /// As extensões que vêm com o Neoveg (pasta `extensions/` do repositório)
+    /// compilam contra a ponte e carregam; Capítulos do YouTube e Lista de mídia
+    /// para entrega geram os arquivos certos sobre um projeto de teste.
+    #[test]
+    fn extensoes_de_fabrica_compilam_e_funcionam() {
+        use neoveg_engine::model::Marker;
+        use neoveg_engine::time::Ticks;
+        let Ok(env) = find_dotnet_env() else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+        let found = find_source_extensions(&repo);
+        let ids: Vec<_> = found.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "capitulos-do-youtube",
+                "lista-de-midia-para-entrega",
+                "resumo-do-projeto"
+            ]
+        );
+        let dlls: Vec<PathBuf> = found
+            .iter()
+            .map(|(id, m)| build_source_extension(id, m).unwrap_or_else(|e| panic!("{id}: {e}")))
+            .collect();
+
+        let dir = std::env::temp_dir().join(format!("neoveg_fabrica_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = projeto_com_takes();
+        for (s, label) in [(90, "Primeiro"), (3725, "Depois de uma hora")] {
+            p.markers.push(Marker {
+                id: neoveg_engine::model::new_id(),
+                t: Ticks::from_secs_i64(s),
+                label: label.into(),
+                ..Default::default()
+            });
+        }
+        let mut ctx = ScriptContext::new(p);
+        ctx.session.path = Some(dir.join("filme.neoveg"));
+        let loaded = load_extensions(&dlls, &ctx.session).unwrap();
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let id_of = |name: &str| {
+            loaded
+                .commands
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| panic!("comando {name}"))
+        };
+        assert!(loaded.commands.iter().any(|c| c.name == "ResumoDoProjeto"));
+        for name in ["CapitulosDoYoutube", "ListaDeMidiaParaEntrega"] {
+            run_extension_command(
+                &id_of(name),
+                &mut ctx.session,
+                &mut ctx.host,
+                &mut ctx.messages,
+                &ScriptRunOptions::default(),
+            )
+            .unwrap();
+        }
+        let caps = std::fs::read_to_string(dir.join("filme - capitulos.txt")).unwrap();
+        assert_eq!(
+            caps,
+            "0:00 Início\n1:30 Primeiro\n1:02:05 Depois de uma hora\n"
+        );
+        let csv = std::fs::read_to_string(dir.join("filme - midia.csv")).unwrap();
+        let lines: Vec<_> = csv.trim_start_matches('\u{feff}').lines().collect();
+        assert_eq!(
+            lines[0],
+            "Arquivo;Caminho;Duração;Usos;Primeiro uso;Offline"
+        );
+        assert!(lines.len() >= 2, "{csv}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("a.avi;a.avi;0:01:00;")),
+            "{csv}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Extensões que vêm com o Neoveg: cada subpasta com `extensao.json` da
+    /// pasta de extensões, com o nome da subpasta como id; o resto é ignorado.
+    #[test]
+    fn acha_as_extensoes_em_codigo_fonte_da_pasta() {
+        let dir = std::env::temp_dir().join(format!("neoveg_extfind_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["b-ext", "a-ext", "sem-manifesto"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("a-ext").join("extensao.json"), "{}").unwrap();
+        std::fs::write(dir.join("b-ext").join("extensao.json"), "{}").unwrap();
+        std::fs::write(dir.join("solta.json"), "{}").unwrap();
+        let found = find_source_extensions(&dir);
+        assert_eq!(
+            found,
+            vec![
+                ("a-ext".to_string(), dir.join("a-ext").join("extensao.json")),
+                ("b-ext".to_string(), dir.join("b-ext").join("extensao.json")),
+            ]
+        );
+        assert!(find_source_extensions(&dir.join("nao-existe")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Manifesto de extensão em código-fonte vem da internet (pacote da loja):
