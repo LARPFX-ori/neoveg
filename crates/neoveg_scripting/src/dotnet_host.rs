@@ -90,7 +90,25 @@ fn dotnet_exe_name() -> &'static str {
     }
 }
 
+/// Versão principal do .NET dos scripts e extensões: fixa no .NET 10 (suporte
+/// longo até novembro de 2028), para todo mundo rodar e compilar igual.
+pub const DOTNET_MAJOR: u32 = 10;
+
+/// .NET próprio do Neoveg: a pasta `dotnet` ao lado do executável (portátil e
+/// instalado), com o runtime que o empacotamento copia.
+pub fn bundled_dotnet_root() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("dotnet"))
+}
+
 fn highest_versioned_subdir(dir: &Path) -> Option<(String, SemVer, PathBuf)> {
+    highest_versioned_subdir_where(dir, |_| true)
+}
+
+/// A versão mais alta numa pasta de versões, entre as que `keep` aceita.
+fn highest_versioned_subdir_where(
+    dir: &Path,
+    keep: impl Fn(&SemVer) -> bool,
+) -> Option<(String, SemVer, PathBuf)> {
     let entries = std::fs::read_dir(dir).ok()?;
     let mut best: Option<(String, SemVer, PathBuf)> = None;
     for entry in entries.flatten() {
@@ -104,6 +122,9 @@ fn highest_versioned_subdir(dir: &Path) -> Option<(String, SemVer, PathBuf)> {
         let Some(ver) = parse_semver(name) else {
             continue;
         };
+        if !keep(&ver) {
+            continue;
+        }
         let better = match &best {
             None => true,
             Some((_, cur, _)) => ver > *cur,
@@ -148,6 +169,10 @@ fn find_highest_hostfxr(root: &Path) -> Option<(String, SemVer, PathBuf)> {
 
 fn candidate_dotnet_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
+    // o .NET que vem com o Neoveg vem antes do instalado no sistema
+    if let Some(b) = bundled_dotnet_root() {
+        roots.push(b);
+    }
     for var in [
         "DOTNET_ROOT",
         "DOTNET_ROOT_X64",
@@ -207,6 +232,13 @@ fn candidate_dotnet_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// `dotnet` de uma instalação com um SDK capaz de compilar para o .NET 10.
+fn sdk_with_cli(root: &Path) -> Option<PathBuf> {
+    highest_versioned_subdir_where(&root.join("sdk"), |v| v.major >= DOTNET_MAJOR)?;
+    let cli = root.join(dotnet_exe_name());
+    cli.is_file().then_some(cli)
+}
+
 /// Descobre uma instalação válida do runtime `.NET Core` (`hostfxr`) sem iniciar o host.
 pub fn find_dotnet_env() -> Result<DotnetEnv, NeovegError> {
     let mut seen = std::collections::HashSet::new();
@@ -214,24 +246,28 @@ pub fn find_dotnet_env() -> Result<DotnetEnv, NeovegError> {
         if !seen.insert(root.clone()) || !root.is_dir() {
             continue;
         }
-        let Some((fxr_name, fxr_ver, hostfxr_path)) = find_highest_hostfxr(&root) else {
+        let Some((_, _, hostfxr_path)) = find_highest_hostfxr(&root) else {
             continue;
         };
+        // só o .NET 10 (DOTNET_MAJOR); outra versão nesta pasta não serve
         let shared_dir = root.join("shared").join("Microsoft.NETCore.App");
-        let (framework_version, ver) = match highest_versioned_subdir(&shared_dir) {
-            Some((name, sv, _)) => (name, sv),
-            None => (fxr_name, fxr_ver),
-        };
-        if ver.major < 6 {
+        let Some((framework_version, ver, _)) =
+            highest_versioned_subdir_where(&shared_dir, |v| v.major == DOTNET_MAJOR)
+        else {
             continue;
-        }
-        let sdk_dir = root.join("sdk");
-        let has_sdk = highest_versioned_subdir(&sdk_dir).is_some();
-        let cli_path = root.join(dotnet_exe_name());
-        let dotnet_cli = if cli_path.is_file() {
-            Some(cli_path)
-        } else {
-            None
+        };
+        // o SDK compila os scripts .cs para o .NET 10; pode estar em outra
+        // instalação (o .NET embutido no Neoveg só traz o runtime)
+        let (dotnet_cli, has_sdk) = match sdk_with_cli(&root) {
+            Some(cli) => (Some(cli), true),
+            None => match candidate_dotnet_roots()
+                .into_iter()
+                .filter(|r| *r != root)
+                .find_map(|r| sdk_with_cli(&r))
+            {
+                Some(cli) => (Some(cli), true),
+                None => (None, false),
+            },
         };
         // WinForms só existe no Windows; o runtime WindowsDesktop precisa ter a
         // mesma versão principal do .NET escolhido
@@ -258,7 +294,7 @@ pub fn find_dotnet_env() -> Result<DotnetEnv, NeovegError> {
         });
     }
     Err(NeovegError::Unsupported(
-        "runtime .NET Core 6+ (hostfxr) não encontrado neste sistema; instale o .NET SDK/Runtime ou use '--command <id>'".into(),
+        "runtime .NET 10 não encontrado: falta a pasta dotnet do Neoveg e não há .NET 10 instalado; reinstale o Neoveg, instale o .NET 10 ou use '--command <id>'".into(),
     ))
 }
 
@@ -293,7 +329,8 @@ fn ensure_host_runtime_config(env: &DotnetEnv) -> Result<PathBuf, NeovegError> {
     let rc_json = serde_json::json!({
         "runtimeOptions": {
             "tfm": env.tfm,
-            "rollForward": "LatestMajor",
+            // fixo no .NET 10: só correções (10.0.x), nunca outra versão principal
+            "rollForward": "LatestPatch",
             // o WindowsDesktop inclui o Microsoft.NETCore.App
             "framework": match &env.windows_desktop_version {
                 Some(v) => serde_json::json!({
@@ -573,4 +610,26 @@ pub fn invoke_component(
     reply_rx
         .recv()
         .map_err(|_| NeovegError::Internal("sem resposta da thread do host .NET".into()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Com o .NET 9, 10 e 11 instalados, scripts e extensões usam o 10 mais
+    /// novo (versão fixa); sem o 10, nenhum.
+    #[test]
+    fn escolhe_o_dotnet_10_mais_novo() {
+        let dir = std::env::temp_dir().join(format!("neoveg_dn10_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for v in ["9.0.3", "10.0.1", "10.0.15", "11.0.0", "lixo"] {
+            std::fs::create_dir_all(dir.join(v)).unwrap();
+        }
+        let pick = highest_versioned_subdir_where(&dir, |v| v.major == DOTNET_MAJOR);
+        assert_eq!(pick.map(|(n, _, _)| n).as_deref(), Some("10.0.15"));
+        std::fs::remove_dir_all(dir.join("10.0.1")).unwrap();
+        std::fs::remove_dir_all(dir.join("10.0.15")).unwrap();
+        assert!(highest_versioned_subdir_where(&dir, |v| v.major == DOTNET_MAJOR).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
