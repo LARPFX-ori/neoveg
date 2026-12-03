@@ -6870,9 +6870,7 @@ fn pan_crop_snaps(kf: &Keyframes<PanCropKey>) -> Vec<ScriptPanCropKeySnap> {
         .collect()
 }
 
-fn script_pan_crop(
-    raw: &[ScriptPanCropKeySnap],
-) -> Result<Keyframes<PanCropKey>, NeovegError> {
+fn script_pan_crop(raw: &[ScriptPanCropKeySnap]) -> Result<Keyframes<PanCropKey>, NeovegError> {
     if raw.is_empty() {
         return Err(bad("Pan/Crop sem quadros-chave"));
     }
@@ -9576,5 +9574,100 @@ mod csc_rsp_tests {
         assert_eq!(rep_bad["ok"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canais_de_audio_e_pan_crop_validam_entradas_hostis() {
+        for mode in [
+            AudioChannelMode::Both,
+            AudioChannelMode::LeftOnly,
+            AudioChannelMode::RightOnly,
+            AudioChannelMode::Combine,
+            AudioChannelMode::Swap,
+            AudioChannelMode::MuteLeft,
+            AudioChannelMode::MuteRight,
+        ] {
+            let name = audio_channel_mode_name(mode);
+            assert_eq!(audio_channel_mode_from_name(name).ok(), Some(mode));
+        }
+        assert!(audio_channel_mode_from_name("Invalido").is_err());
+
+        let valid = vec![
+            ScriptPanCropKeySnap {
+                t: Ticks::from_secs_i64(2).0,
+                cx: 0.4,
+                cy: 0.6,
+                size: 0.75,
+                rot: 15.0,
+                ratio: 1.0,
+                flip_h: true,
+                flip_v: false,
+                smoothness: 50.0,
+                curve: "Hold".into(),
+            },
+            ScriptPanCropKeySnap {
+                t: 0,
+                cx: 0.5,
+                cy: 0.5,
+                size: 1.0,
+                rot: 0.0,
+                ratio: 1.0,
+                flip_h: false,
+                flip_v: false,
+                smoothness: 0.0,
+                curve: "Linear".into(),
+            },
+        ];
+        let kf = script_pan_crop(&valid).expect("Pan/Crop válido");
+        assert_eq!(kf.keys.len(), 2);
+        assert_eq!(kf.keys[0].t, Ticks::ZERO, "ordenado por tempo");
+        assert_eq!(kf.keys[1].curve, Curve::Hold);
+        assert!(kf.keys[1].value.flip_h);
+        assert_eq!(pan_crop_snaps(&kf).len(), 2);
+
+        // Entradas hostis recusadas sem pânico (§0.4)
+        assert!(script_pan_crop(&[]).is_err());
+        let base = ScriptPanCropKeySnap {
+            t: 0,
+            cx: 0.5,
+            cy: 0.5,
+            size: 1.0,
+            rot: 0.0,
+            ratio: 1.0,
+            flip_h: false,
+            flip_v: false,
+            smoothness: 0.0,
+            curve: "Smooth".into(),
+        };
+        for bad in [
+            ScriptPanCropKeySnap {
+                t: -1,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                cx: f32::NAN,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                rot: f32::INFINITY,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                size: 0.0,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                ratio: -1.0,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                curve: "Desconhecida".into(),
+                ..base.clone()
+            },
+        ] {
+            assert!(script_pan_crop(&[bad]).is_err());
+        }
+        let too_many: Vec<_> = (0..=MAX_SCRIPT_PARAM_KEYS).map(|_| base.clone()).collect();
+        assert!(script_pan_crop(&too_many).is_err());
     }
 }
