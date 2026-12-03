@@ -25,10 +25,10 @@ const MAX_DUCKING_POINTS: usize = 2048;
 
 /// Calcula o pico absoluto linear (L/R) do trecho ativo de um evento de áudio em `audio`.
 pub fn event_audio_peak(ev: &Event, audio: &AudioData) -> f32 {
-    if audio.sample_rate == 0 || audio.data.len() < 2 {
+    if audio.sample_rate == 0 || audio.frames() == 0 {
         return 0.0;
     }
-    let total_frames = audio.data.len() / 2;
+    let total_frames = audio.frames();
     let start_f = ev.offset.to_samples_floor(audio.sample_rate).max(0) as usize;
     let scaled_len = ev.rate.scale_ticks(ev.length).max(Ticks::ZERO);
     let len_f = scaled_len.to_samples_round(audio.sample_rate).max(0) as usize;
@@ -37,14 +37,9 @@ pub fn event_audio_peak(ev: &Event, audio: &AudioData) -> f32 {
     }
     let end_f = start_f.saturating_add(len_f).min(total_frames);
     let mut peak = 0.0_f32;
-    for f in start_f..end_f {
-        let l = audio.data[f * 2].abs();
-        let r = audio.data[f * 2 + 1].abs();
-        if l.is_finite() {
-            peak = peak.max(l);
-        }
-        if r.is_finite() {
-            peak = peak.max(r);
+    for b in audio.blocks(start_f, end_f, 4096) {
+        for v in b.iter().map(|v| v.abs()).filter(|v| v.is_finite()) {
+            peak = peak.max(v);
         }
     }
     peak
@@ -175,11 +170,11 @@ pub fn detect_trigger_intervals(
         let Some(audio) = audio_map.get(&ev.media_id) else {
             continue;
         };
-        if audio.sample_rate == 0 || audio.data.len() < 2 {
+        if audio.sample_rate == 0 || audio.frames() == 0 {
             continue;
         }
         let sr = audio.sample_rate;
-        let total_frames = audio.data.len() / 2;
+        let total_frames = audio.frames();
         let ev_gain = db_to_lin(ev.gain_db);
         let steps = ((ev.length.0 / win_ticks.0).max(1) as usize).min(60_000);
         let mut active_start: Option<Ticks> = None;
@@ -201,11 +196,11 @@ pub fn detect_trigger_intervals(
                 continue;
             }
             let mut sum_sq = 0.0_f64;
-            for f in f0..f1 {
-                let l = f64::from(audio.data[f * 2]);
-                let r = f64::from(audio.data[f * 2 + 1]);
-                let mono = 0.5 * (l + r);
-                sum_sq += mono * mono;
+            for b in audio.blocks(f0, f1, n_win) {
+                for &[l, r] in b.as_chunks::<2>().0 {
+                    let mono = 0.5 * (f64::from(l) + f64::from(r));
+                    sum_sq += mono * mono;
+                }
             }
             let rms = ((sum_sq / (f1 - f0) as f64).sqrt() as f32) * ev_gain;
             if rms >= thresh_lin {
@@ -363,11 +358,11 @@ pub struct TempoDetectionResult {
 /// Estima o andamento (BPM em `[60.0, 180.0]`) e a fase da primeira batida de um evento de áudio
 /// usando fluxo de energia positiva em janelas de 10 ms + autocorrelação (Rust puro, §0).
 pub fn detect_tempo_for_event(ev: &Event, audio: &AudioData) -> Option<TempoDetectionResult> {
-    if audio.sample_rate == 0 || audio.data.len() < 2 || ev.length <= Ticks::ZERO {
+    if audio.sample_rate == 0 || audio.frames() == 0 || ev.length <= Ticks::ZERO {
         return None;
     }
     let sr = audio.sample_rate;
-    let total_frames = audio.data.len() / 2;
+    let total_frames = audio.frames();
     let start_f = ev.offset.to_samples_floor(sr).max(0) as usize;
     let scaled_len = ev.rate.scale_ticks(ev.length).max(Ticks::ZERO);
     // Analisa no máximo 90 segundos para manter resposta instantânea (§0.4)
@@ -388,9 +383,11 @@ pub fn detect_tempo_for_event(ev: &Event, audio: &AudioData) -> Option<TempoDete
         let base = start_f + h * hop;
         let stop = (base + hop).min(end_f);
         let mut e = 0.0_f64;
-        for f in base..stop {
-            let m = 0.5 * (f64::from(audio.data[f * 2]) + f64::from(audio.data[f * 2 + 1]));
-            e += m * m;
+        for b in audio.blocks(base, stop, hop) {
+            for &[l, r] in b.as_chunks::<2>().0 {
+                let m = 0.5 * (f64::from(l) + f64::from(r));
+                e += m * m;
+            }
         }
         energy.push((e / (stop - base).max(1) as f64).sqrt());
     }

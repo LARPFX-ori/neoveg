@@ -294,7 +294,7 @@ fn convert_video(
         bail!("o vídeo tem menos de um quadro");
     }
 
-    let audio_bytes = audio.map_or(0, |a| (a.data.len() as u64).saturating_mul(2));
+    let audio_bytes = audio.map_or(0, |a| (a.frames() as u64).saturating_mul(4));
     let mut samples = Vec::with_capacity(3);
     for pct in [10u64, 50, 90] {
         let fi = i64::try_from(n * pct / 100).unwrap_or(0);
@@ -337,11 +337,8 @@ fn convert_video(
         wr.write_video_jpeg(&encode_jpeg(&fit_frame(img, w, h), quality)?)?;
         if let (Some(a), Some(sr)) = (audio, sr) {
             let end = audio_frame_boundary(i + 1, sr, fps);
-            let chunk = a
-                .data
-                .get(audio_pos.saturating_mul(2)..end.saturating_mul(2).min(a.data.len()))
-                .unwrap_or(&[]);
-            wr.write_audio(&crate::render::to_i16(chunk))?;
+            let chunk = a.read_vec(audio_pos, end.min(a.frames()).saturating_sub(audio_pos));
+            wr.write_audio(&crate::render::to_i16(&chunk))?;
             audio_pos = audio_pos.max(end);
         }
         written += 1;
@@ -352,8 +349,9 @@ fn convert_video(
     }
     // o áudio que passa do último quadro também é gravado (nada se perde)
     if let Some(a) = audio {
-        if let Some(rest) = a.data.get(audio_pos.saturating_mul(2)..) {
-            wr.write_audio(&crate::render::to_i16(rest))?;
+        if audio_pos <= a.frames() {
+            let rest = a.read_vec(audio_pos, a.frames() - audio_pos);
+            wr.write_audio(&crate::render::to_i16(&rest))?;
         }
     }
     wr.finish()?;
@@ -383,7 +381,7 @@ fn convert_audio(
     stem: &str,
     progress: &ConvertProgress,
 ) -> Result<Converted> {
-    let frames = audio.data.len() / 2;
+    let frames = audio.frames();
     if frames == 0 {
         bail!("o áudio está vazio");
     }
@@ -394,11 +392,11 @@ fn convert_audio(
     };
     progress.total.store(frames as u64, Ordering::Relaxed);
     let mut wr = WavWriter::create(&part.path, audio.sample_rate.max(1), WavBits::Pcm24)?;
-    for (k, block) in audio.data.chunks(WAV_BLOCK_FRAMES * 2).enumerate() {
+    for (k, block) in audio.blocks(0, frames, WAV_BLOCK_FRAMES).enumerate() {
         if progress.cancelled() {
             bail!("conversão cancelada");
         }
-        wr.write(block)?;
+        wr.write(&block)?;
         let done = ((k + 1) * WAV_BLOCK_FRAMES).min(frames);
         progress.done.store(done as u64, Ordering::Relaxed);
     }

@@ -5,14 +5,17 @@
 //! do sistema operacional (`media::mf` no Windows).
 
 use anyhow::{anyhow, bail, Result};
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-/// Áudio decodificado em memória: estéreo intercalado f32.
+/// Áudio decodificado: estéreo intercalado f32. As amostras só são lidas
+/// pelos métodos (`frame`, `read_frames`, `blocks`), para que possam morar
+/// fora da memória.
 pub struct AudioData {
     pub sample_rate: u32,
-    pub data: Vec<f32>,
+    pcm: Vec<f32>,
     /// Picos (mín, máx) mono por bloco de `PEAK_BLOCK` amostras, para desenhar
     /// a forma de onda.
     pub peaks: Vec<(f32, f32)>,
@@ -46,7 +49,7 @@ impl AudioData {
         data.truncate(data.len() & !1);
         let mut a = AudioData {
             sample_rate,
-            data,
+            pcm: data,
             peaks: vec![],
             peaks_lr: vec![],
             mono_source: false,
@@ -91,7 +94,7 @@ impl AudioData {
         let frames = self.frames();
         let mut peaks = Vec::with_capacity(frames / PEAK_BLOCK + 1);
         let mut peaks_lr = Vec::with_capacity(frames / PEAK_BLOCK + 1);
-        for block in self.data.chunks(PEAK_BLOCK * 2) {
+        for block in self.pcm.chunks(PEAK_BLOCK * 2) {
             let (mut lo, mut hi) = (0f32, 0f32);
             let mut lr = [(0f32, 0f32); 2];
             let (frames, _) = block.as_chunks::<2>();
@@ -110,7 +113,53 @@ impl AudioData {
     }
 
     pub fn frames(&self) -> usize {
-        self.data.len() / 2
+        self.pcm.len() / 2
+    }
+
+    /// Quadro estéreo (L, R) `f`; (0, 0) fora do áudio.
+    #[inline]
+    pub fn frame(&self, f: usize) -> (f32, f32) {
+        match self
+            .pcm
+            .get(f.saturating_mul(2)..f.saturating_mul(2).saturating_add(2))
+        {
+            Some(&[l, r]) => (l, r),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// Copia `out.len() / 2` quadros estéreo a partir do quadro `start`; o que
+    /// passa do fim fica em zero. Devolve quantos quadros vieram do áudio.
+    pub fn read_frames(&self, start: usize, out: &mut [f32]) -> usize {
+        let src = self.pcm.get(start.saturating_mul(2)..).unwrap_or(&[]);
+        let n = (out.len() / 2).min(src.len() / 2);
+        let (head, tail) = out.split_at_mut(n * 2);
+        head.copy_from_slice(src.get(..n * 2).unwrap_or(&[]));
+        tail.fill(0.0);
+        n
+    }
+
+    /// `frames` quadros estéreo a partir de `start`, com zeros depois do fim.
+    pub fn read_vec(&self, start: usize, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames.saturating_mul(2)];
+        self.read_frames(start, &mut out);
+        out
+    }
+
+    /// Quadros `start..end` (cortados no fim do áudio) em blocos de até
+    /// `block_frames` quadros estéreo intercalados, em ordem.
+    pub fn blocks(
+        &self,
+        start: usize,
+        end: usize,
+        block_frames: usize,
+    ) -> impl Iterator<Item = Cow<'_, [f32]>> + '_ {
+        let end = end.min(self.frames());
+        self.pcm
+            .get(start.saturating_mul(2)..end.saturating_mul(2))
+            .unwrap_or(&[])
+            .chunks(block_frames.max(1).saturating_mul(2))
+            .map(Cow::Borrowed)
     }
 
     pub fn duration(&self) -> crate::time::Ticks {
@@ -127,20 +176,15 @@ impl AudioData {
         let i = pos as usize;
         let n = self.frames();
         if i + 1 >= n {
-            if i < n {
-                return (self.data[i * 2], self.data[i * 2 + 1]);
-            }
-            return (0.0, 0.0);
+            return self.frame(i);
         }
-        let l = self.data[i * 2] + (self.data[i * 2 + 2] - self.data[i * 2]) * fr;
-        let r = self.data[i * 2 + 1] + (self.data[i * 2 + 3] - self.data[i * 2 + 1]) * fr;
-        (l, r)
+        let ((l0, r0), (l1, r1)) = (self.frame(i), self.frame(i + 1));
+        (l0 + (l1 - l0) * fr, r0 + (r1 - r0) * fr)
     }
 
     /// Amostra do canal `ch` no frame `f` (0 fora do áudio).
     fn value(&self, ch: WaveChannel, f: usize) -> f32 {
-        let l = self.data.get(f * 2).copied().unwrap_or(0.0);
-        let r = self.data.get(f * 2 + 1).copied().unwrap_or(0.0);
+        let (l, r) = self.frame(f);
         match ch {
             WaveChannel::Mix => (l + r) * 0.5,
             WaveChannel::Left => l,
@@ -523,7 +567,7 @@ mod tests {
         let v = vec![0.1_f32; 4096];
         let ptr = v.as_ptr();
         let a = AudioData::from_interleaved(48_000, 2, v);
-        assert_eq!(a.data.as_ptr(), ptr, "estéreo reaproveita o vetor");
+        assert_eq!(a.pcm.as_ptr(), ptr, "estéreo reaproveita o vetor");
         assert!(!a.mono_source);
         let mut buf: Vec<f32> = Vec::new();
         assert!(reserve_samples(&mut buf, 1024));
