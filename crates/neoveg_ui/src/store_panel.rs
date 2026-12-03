@@ -75,7 +75,7 @@ impl Row {
 }
 
 /// Abre um endereço `https://` no navegador padrão.
-fn open_url(url: &str) -> Result<(), String> {
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("endereço inválido".into());
     }
