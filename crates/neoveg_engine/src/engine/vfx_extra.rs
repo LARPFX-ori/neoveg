@@ -1188,9 +1188,7 @@ fn draw_timecode_overlay(
         return;
     }
     let chars: Vec<char> = text.chars().take(24).collect();
-    let px = ((h as f32 / 180.0) * scale_pct)
-        .round()
-        .clamp(1.0, 32.0) as usize;
+    let px = ((h as f32 / 180.0) * scale_pct).round().clamp(1.0, 32.0) as usize;
     let adv = 6usize.saturating_mul(px);
     let text_w = chars.len().saturating_mul(adv).saturating_sub(px);
     let text_h = 7usize.saturating_mul(px);

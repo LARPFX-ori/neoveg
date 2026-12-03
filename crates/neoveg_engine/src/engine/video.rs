@@ -2230,25 +2230,36 @@ mod flicker_tests {
     #[test]
     fn media_fx_timecode_e_aplicado_ao_renderizar_evento() {
         let mut p = Project::new_default();
+        p.tracks.clear();
         p.settings.width = 160;
         p.settings.height = 90;
-        let m = MediaItem::generated("preto", GenSpec::SolidColor { color: [0.0, 0.0, 0.0, 1.0] });
+        let m = MediaItem {
+            id: new_id(),
+            name: "preto".into(),
+            source: MediaSource::Generated(GenSpec::SolidColor {
+                color: [0.0, 0.0, 0.0, 1.0],
+            }),
+            duration: Some(Ticks::from_secs_i64(5)),
+            has_video: true,
+            has_audio: false,
+            width: 160,
+            height: 90,
+            fps: None,
+            info: String::new(),
+            proxy_path: None,
+        };
         let mid = m.id;
+        let mut tr = Track::new(TrackKind::Video, "V1");
+        tr.events
+            .push(Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(5)));
         p.media.push(m);
         p.set_media_fx(mid, vec![FxInstance::new(FxKind::Timecode)]);
-        let mut tr = Track::new(TrackKind::Video, "V1");
-        tr.events.push(Event::new(
-            mid,
-            "clipe",
-            Ticks::ZERO,
-            Ticks::from_secs_i64(5),
-        ));
         p.tracks.push(tr);
 
         let cache = MediaCache::default();
         let f0 = render_frame(&p, &cache, Ticks::from_secs_i64(1), 160, 90);
         let f1 = render_frame(&p, &cache, Ticks::from_secs_i64(2), 160, 90);
-        let f_bypass = render_frame_opts(
+        let f_bypass = render_frame_with_opts(
             &p,
             &cache,
             Ticks::from_secs_i64(1),
@@ -2259,8 +2270,15 @@ mod flicker_tests {
                 bypass_fx: true,
             },
         );
-        let lit = |f: &Frame| f.px.iter().filter(|px| px[0] > 0.5 && px[1] > 0.5 && px[2] > 0.5).count();
-        assert!(lit(&f0) > 20, "Timecode de mídia deve desenhar dígitos visíveis");
+        let lit = |f: &Frame| {
+            f.px.iter()
+                .filter(|px| px[0] > 0.5 && px[1] > 0.5 && px[2] > 0.5)
+                .count()
+        };
+        assert!(
+            lit(&f0) > 20,
+            "Timecode de mídia deve desenhar dígitos visíveis"
+        );
         assert_ne!(f0.px, f1.px, "Timecode deve mudar com o tempo da mídia");
         assert_eq!(lit(&f_bypass), 0, "bypass_fx deve ignorar efeitos de mídia");
     }
