@@ -8,7 +8,7 @@
 
 pub(crate) mod encode;
 
-use crate::media::audio::{AudioData, MAX_SAMPLES};
+use crate::media::audio::{presize_samples, reserve_samples, AudioData, MAX_SAMPLES};
 use crate::model::{FrameRate, Ticks, MAX_DIM, TICKS_PER_SEC};
 use anyhow::{anyhow, bail, Result};
 use image::RgbaImage;
@@ -506,7 +506,10 @@ impl Drop for MfVideoReader {
 
 /// Devolve o áudio decodificado e se ele foi cortado pelo limite de
 /// amostras em memória (`MAX_SAMPLES`, §0.4).
-fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
+fn read_audio_stream(
+    reader: &IMFSourceReader,
+    duration: Option<Ticks>,
+) -> Option<(AudioData, bool)> {
     let stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
     // SAFETY: verifica se o arquivo possui faixa de áudio.
     let _native = unsafe { reader.GetNativeMediaType(stream, 0) }.ok()?;
@@ -562,6 +565,7 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
 
     let mut samples: Vec<f32> = Vec::new();
     let max_in_samples = MAX_SAMPLES.saturating_mul(ch).min(48_000 * 60 * 120 * 2);
+    presize_samples(&mut samples, duration, sr, ch, max_in_samples);
 
     // Limites defensivos contra fluxos hostis sem progresso (§0.4 / §0.5).
     const MAX_EMPTY_AUDIO_READS: usize = 256;
@@ -608,10 +612,19 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
             continue;
         }
         empty_reads = 0;
+        // sem memória para o pacote: corta o áudio aqui em vez de abortar (§0)
+        let incoming = locked.bytes.len() / if use_float { 4 } else { 2 };
+        let room = max_in_samples.saturating_sub(samples.len());
+        if !reserve_samples(&mut samples, incoming.min(room)) {
+            crate::util::log_warn(
+                "áudio cortado: memória insuficiente para decodificar o arquivo inteiro",
+            );
+            return Some((AudioData::from_interleaved(sr, ch, samples), true));
+        }
         if use_float {
             for &chunk in locked.bytes.as_chunks::<4>().0 {
                 if samples.len() >= max_in_samples {
-                    return Some((AudioData::from_interleaved(sr, ch, &samples), true));
+                    return Some((AudioData::from_interleaved(sr, ch, samples), true));
                 }
                 let v = f32::from_le_bytes(chunk);
                 samples.push(if v.is_finite() { v } else { 0.0 });
@@ -619,7 +632,7 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
         } else {
             for &chunk in locked.bytes.as_chunks::<2>().0 {
                 if samples.len() >= max_in_samples {
-                    return Some((AudioData::from_interleaved(sr, ch, &samples), true));
+                    return Some((AudioData::from_interleaved(sr, ch, samples), true));
                 }
                 let v = i16::from_le_bytes(chunk) as f32 / 32768.0;
                 samples.push(v);
@@ -630,7 +643,7 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
     if samples.is_empty() {
         None
     } else {
-        Some((AudioData::from_interleaved(sr, ch, &samples), false))
+        Some((AudioData::from_interleaved(sr, ch, samples), false))
     }
 }
 
@@ -672,7 +685,7 @@ pub fn open_media(path: &Path) -> Result<MfLoaded> {
     let reader = open_source_reader(path)?;
     let duration = read_duration(&reader);
     let video_info = configure_video_stream(&reader);
-    let (audio, audio_truncated) = match read_audio_stream(&reader) {
+    let (audio, audio_truncated) = match read_audio_stream(&reader, duration) {
         Some((a, cut)) => (Some(a), cut),
         None => (None, false),
     };

@@ -65,8 +65,15 @@ impl AudioData {
         a
     }
 
-    pub fn from_interleaved(sample_rate: u32, channels: usize, samples: &[f32]) -> Self {
+    /// Áudio intercalado com `channels` canais, guardado em estéreo. Estéreo
+    /// reaproveita o próprio vetor: uma gravação longa não ocupa a memória
+    /// duas vezes ao abrir.
+    pub fn from_interleaved(sample_rate: u32, channels: usize, samples: Vec<f32>) -> Self {
         let ch = channels.max(1);
+        if ch == 2 {
+            return Self::from_stereo(sample_rate, samples);
+        }
+        // shortcut: mono/multicanal ainda aloca o estéreo sem try_reserve; tornar falível se gravações longas não estéreo aparecerem
         let frames = samples.len() / ch;
         let mut data = Vec::with_capacity(frames * 2);
         for f in 0..frames {
@@ -223,11 +230,37 @@ fn finalize_audio(sr: u32, ch: usize, samples: Vec<f32>) -> Result<AudioData> {
     if samples.len() >= MAX_SAMPLES {
         crate::util::log_warn("áudio truncado: arquivo excede o limite de duração em memória");
     }
-    if ch == 2 {
-        Ok(AudioData::from_stereo(sr, samples))
-    } else {
-        Ok(AudioData::from_interleaved(sr, ch, &samples))
-    }
+    Ok(AudioData::from_interleaved(sr, ch, samples))
+}
+
+/// Abre espaço para mais `additional` amostras sem abortar o processo quando
+/// falta memória (§0): o Rust aborta numa alocação que falha, sem pânico nem
+/// `crash.log`. Tenta dobrar e, se não couber, cresce 25% (nunca um pacote só,
+/// que recopiaria o áudio inteiro a cada pacote).
+pub(crate) fn reserve_samples(buf: &mut Vec<f32>, additional: usize) -> bool {
+    buf.try_reserve(additional).is_ok()
+        || buf.try_reserve_exact(additional.max(buf.len() / 4)).is_ok()
+}
+
+/// Reserva de uma vez o áudio inteiro pela duração do contêiner (+1 s de
+/// folga, até `cap`), para que uma gravação longa não cresça dobrando, com o
+/// bloco antigo e o novo juntos na memória. Sem memória, não reserva e o
+/// crescimento por pacote (`reserve_samples`) corta o áudio.
+pub(crate) fn presize_samples(
+    buf: &mut Vec<f32>,
+    duration: Option<crate::model::Ticks>,
+    rate: u32,
+    channels: usize,
+    cap: usize,
+) {
+    let Some(d) = duration.filter(|d| d.0 > 0) else {
+        return;
+    };
+    let frames = usize::try_from(d.to_samples_round(rate))
+        .unwrap_or(0)
+        .saturating_add(rate as usize);
+    let want = frames.saturating_mul(channels.max(1)).min(cap);
+    let _ = buf.try_reserve_exact(want.saturating_sub(buf.len()));
 }
 
 pub fn decode_file(path: &Path) -> Result<AudioData> {
@@ -478,8 +511,38 @@ mod tests {
         );
         assert_eq!(a.channel_range(WaveChannel::Mix, t(0), t(4096)), (0.0, 0.0));
         assert!(!a.mono_source);
-        let m = AudioData::from_interleaved(48_000, 1, &[0.25; 512]);
+        let m = AudioData::from_interleaved(48_000, 1, vec![0.25; 512]);
         assert!(m.mono_source);
+    }
+
+    /// Gravação longa (~1 h): o áudio estéreo não é copiado ao abrir, a
+    /// reserva pela duração é exata e um pedido impossível vira `false` em vez
+    /// de abortar o processo.
+    #[test]
+    fn audio_longo_nao_dobra_a_memoria_nem_aborta() {
+        let v = vec![0.1_f32; 4096];
+        let ptr = v.as_ptr();
+        let a = AudioData::from_interleaved(48_000, 2, v);
+        assert_eq!(a.data.as_ptr(), ptr, "estéreo reaproveita o vetor");
+        assert!(!a.mono_source);
+        let mut buf: Vec<f32> = Vec::new();
+        assert!(reserve_samples(&mut buf, 1024));
+        assert!(buf.capacity() >= 1024);
+        assert!(!reserve_samples(&mut buf, usize::MAX / 2), "sem abortar");
+
+        let um_s = Some(crate::model::Ticks(crate::model::TICKS_PER_SEC));
+        let mut v: Vec<f32> = Vec::new();
+        presize_samples(&mut v, um_s, 48_000, 2, usize::MAX);
+        assert!(
+            (4 * 48_000..4 * 48_000 + 64).contains(&v.capacity()),
+            "1 s + 1 s de folga"
+        );
+        let mut v: Vec<f32> = Vec::new();
+        presize_samples(&mut v, um_s, 48_000, 2, 1000);
+        assert!(v.capacity() < 2000, "respeita o limite");
+        let mut v: Vec<f32> = Vec::new();
+        presize_samples(&mut v, None, 48_000, 2, usize::MAX);
+        assert_eq!(v.capacity(), 0, "sem duração, não reserva");
     }
 
     #[test]
