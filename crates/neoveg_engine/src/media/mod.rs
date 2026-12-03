@@ -31,6 +31,7 @@ pub(crate) mod mf;
 pub mod mkv;
 #[forbid(unsafe_code)]
 pub mod mov;
+pub(crate) mod pcm_disk;
 #[forbid(unsafe_code)]
 mod system;
 pub(crate) mod vaapi;

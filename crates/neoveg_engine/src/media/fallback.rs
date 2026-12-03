@@ -16,9 +16,10 @@
 //! nativas (`vaapi`, `videotoolbox`), permitindo validação contínua em todas
 //! as plataformas.
 
-use crate::media::audio::{presize_samples, reserve_samples, AudioData, MAX_SAMPLES};
+use crate::media::audio::{AudioData, MAX_SAMPLES};
 use crate::media::demux::{self, DemuxSample, DemuxTrack, TrackKind};
 use crate::media::ffv1::Ffv1Decoder;
+use crate::media::pcm_disk::{StereoSink, SPILL_SAMPLES};
 use crate::media::system::{SystemLoaded, SystemVideoReader};
 use crate::model::{FrameRate, Ticks};
 use anyhow::{anyhow, bail, Context, Result};
@@ -860,11 +861,13 @@ fn decode_fallback_audio(
                 .with_extra_data(track.extra.clone().into_boxed_slice());
             let mut dec = AacDecoder::try_new(&params, &DecoderOptions::default())
                 .map_err(|e| anyhow!("AAC não suportado: {e}"))?;
-            let mut out = Vec::new();
-            let (mut rate, mut chans) = (0u32, 0usize);
+            // gravação longa vai para um arquivo temporário enquanto decodifica (§3.6)
+            let mut out: Option<StereoSink> = None;
+            let mut rate = 0u32;
             let mut skip_samples = 0usize;
             let mut truncated = false;
             let mut buf = Vec::new();
+            let mut clean: Vec<f32> = Vec::new();
             for s in samples {
                 let sz = s.size as usize;
                 if sz == 0 || sz > MAX_FALLBACK_PACKET {
@@ -883,8 +886,9 @@ fn decode_fallback_audio(
                 };
                 let spec = *decoded.spec();
                 if rate == 0 {
-                    (rate, chans) = (spec.rate, spec.channels.count().max(1));
-                    presize_samples(&mut out, target_dur, rate, chans, MAX_SAMPLES);
+                    rate = spec.rate;
+                    let chans = spec.channels.count().max(1);
+                    out = Some(StereoSink::new(rate, chans, MAX_SAMPLES, SPILL_SAMPLES));
                     if delay_ticks > Ticks::ZERO && rate > 0 {
                         // limita atraso inicial (priming) a 10 s contra cabeçalhos hostis (§0.4)
                         let max_priming = (rate as usize).saturating_mul(10);
@@ -901,47 +905,41 @@ fn decode_fallback_audio(
                     skip_samples -= drop_n;
                     pcm = pcm.get(drop_n..).unwrap_or(&[]);
                 }
-                // sem memória para o pacote: corta o áudio aqui em vez de abortar (§0)
-                if !reserve_samples(&mut out, pcm.len()) {
-                    truncated = true;
-                    break;
-                }
-                for &v in pcm {
-                    out.push(if v.is_finite() {
+                clean.clear();
+                clean.extend(pcm.iter().map(|&v| {
+                    if v.is_finite() {
                         v.clamp(-4.0, 4.0)
                     } else {
                         0.0
-                    });
-                    if out.len() >= MAX_SAMPLES {
+                    }
+                }));
+                // limite, sem memória ou sem disco: o áudio sai cortado (§0)
+                if let Some(sink) = &mut out {
+                    if !sink.push(&clean) {
                         truncated = true;
                         break;
                     }
                 }
-                if truncated {
-                    break;
-                }
             }
-            if out.is_empty() || rate == 0 {
+            let Some(mut out) = out.filter(|o| o.frames() > 0 && rate > 0) else {
                 bail!("AAC embutido sem amostras");
-            }
+            };
             // apara o preenchimento final (encoder padding) até 4 quadros AAC quando a duração é conhecida
             if !truncated {
                 if let Some(dur) = target_dur {
                     let target_frames = dur.to_samples_round(rate).max(0) as usize;
-                    let target_samples = target_frames.saturating_mul(chans);
-                    let max_pad = 4096usize.saturating_mul(chans);
-                    if target_samples > 0
-                        && out.len() > target_samples
-                        && out.len() - target_samples <= max_pad
+                    if target_frames > 0
+                        && out.frames() > target_frames
+                        && out.frames() - target_frames <= 4096
                     {
-                        out.truncate(target_samples);
+                        out.trim_to(target_frames);
                     }
                 }
             }
-            Ok((
-                AudioData::from_interleaved(rate, chans.max(1), out),
-                truncated,
-            ))
+            let (audio, cut) = out
+                .finish()
+                .ok_or_else(|| anyhow!("AAC embutido sem amostras"))?;
+            Ok((audio, truncated || cut))
         })
         .map_err(|e| anyhow!(e))?;
     }
