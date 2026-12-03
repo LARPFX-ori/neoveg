@@ -320,12 +320,38 @@ fn build_stream(
     Ok(stream)
 }
 
+/// Áudio em disco sob o cursor `t`, com o quadro de cada um, para aquecer o
+/// cache antes de tocar (`AudioData::warm`) sem segurar o estado compartilhado
+/// enquanto lê o disco.
+// shortcut: só as trilhas do projeto atual; sequências aninhadas aquecem ao tocar
+pub fn audio_to_warm(
+    project: &Project,
+    audio: &HashMap<Id, Arc<AudioData>>,
+    t: Ticks,
+) -> Vec<(Arc<AudioData>, usize)> {
+    let mut out = Vec::new();
+    for e in project.tracks.iter().flat_map(|tr| &tr.events) {
+        if !e.contains(t) {
+            continue;
+        }
+        let Some(a) = audio.get(&e.media_id).filter(|a| a.is_on_disk()) else {
+            continue;
+        };
+        if let Some(mt) = e.media_time(t, Some(a.duration())) {
+            let f = mt.to_samples_floor(a.sample_rate).max(0) as usize;
+            out.push((a.clone(), f));
+        }
+    }
+    out
+}
+
 fn fill<T: Copy>(
     data: &mut [T],
     channels: usize,
     shared: &Arc<Mutex<Shared>>,
     conv: impl Fn(f32) -> T,
 ) {
+    crate::media::pcm_disk::mark_realtime_thread();
     let frames = data.len() / channels.max(1);
     let mut buf = vec![0f32; frames * 2];
     // §0.6: um pânico na mixagem não pode derrubar a thread de áudio;
