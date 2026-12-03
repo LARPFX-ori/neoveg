@@ -9,7 +9,8 @@ use rayon::prelude::*;
 
 use super::vfx::{gaussian, hash, map_color, mix3, saturate};
 use super::{luma, smoothstep, Frame};
-use crate::model::{FxKind, Ticks};
+use crate::model::{FrameRate, FxKind, Ticks};
+use neoveg_common::time::{format_ticks, TimeFormat};
 
 /// Valor do parâmetro `i` (os valores já vêm limitados pela especificação).
 #[inline]
@@ -150,9 +151,21 @@ where
     });
 }
 
-/// Aplica um dos efeitos complementares. Devolve `false` se `kind` não for
-/// um deles (o chamador ignora).
+/// Aplica um dos efeitos complementares (usa 30 qps quando a taxa não é informada).
+#[cfg(test)]
 pub(crate) fn apply(kind: FxKind, v: &[f32], f: &mut Frame, t: Ticks) -> bool {
+    apply_with_fps(kind, v, f, t, FrameRate::FPS_30)
+}
+
+/// Aplica um dos efeitos complementares com taxa de quadros explícita. Devolve
+/// `false` se `kind` não for um deles (o chamador ignora).
+pub(crate) fn apply_with_fps(
+    kind: FxKind,
+    v: &[f32],
+    f: &mut Frame,
+    t: Ticks,
+    fps: FrameRate,
+) -> bool {
     let (w, h) = (f.w, f.h);
     if w == 0 || h == 0 {
         return is_extra(kind);
@@ -1050,6 +1063,20 @@ pub(crate) fn apply(kind: FxKind, v: &[f32], f: &mut Frame, t: Ticks) -> bool {
                 mix3(c, target, amount)
             });
         }
+        FxKind::Timecode => {
+            let x_pct = g(v, 0, 50.0).clamp(0.0, 100.0) * 0.01;
+            let y_pct = g(v, 1, 88.0).clamp(0.0, 100.0) * 0.01;
+            let scale_pct = g(v, 2, 100.0).clamp(25.0, 400.0) * 0.01;
+            let bg_alpha = g(v, 3, 70.0).clamp(0.0, 100.0) * 0.01;
+            let drop_frame = g(v, 4, 0.0) > 0.5;
+            let fmt = if drop_frame {
+                TimeFormat::SmpteDrop
+            } else {
+                TimeFormat::SmpteNonDrop
+            };
+            let text = format_ticks(t.max(Ticks::ZERO), fps, 48_000, fmt);
+            draw_timecode_overlay(f, &text, x_pct, y_pct, scale_pct, bg_alpha);
+        }
         _ => return false,
     }
     true
@@ -1096,6 +1123,131 @@ fn hsl_to_rgb_local(h: f32, s: f32, l: f32) -> [f32; 3] {
         (g1 + m).clamp(0.0, 1.0),
         (b1 + m).clamp(0.0, 1.0),
     ]
+}
+
+fn timecode_glyph(ch: char) -> [u8; 7] {
+    match ch {
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+        ],
+        '3' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        ':' => [
+            0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000,
+        ],
+        ';' => [
+            0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b01000,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
+        _ => [0; 7],
+    }
+}
+
+/// Desenha o texto de timecode em fonte matricial 5x7 limpa sobre caixa escura
+/// translúcida; seguro para qualquer dimensão de quadro (§0.4).
+fn draw_timecode_overlay(
+    f: &mut Frame,
+    text: &str,
+    x_pct: f32,
+    y_pct: f32,
+    scale_pct: f32,
+    bg_alpha: f32,
+) {
+    let (w, h) = (f.w, f.h);
+    if w == 0 || h == 0 || text.is_empty() {
+        return;
+    }
+    let chars: Vec<char> = text.chars().take(24).collect();
+    let px = ((h as f32 / 180.0) * scale_pct).round().clamp(1.0, 32.0) as usize;
+    let adv = 6usize.saturating_mul(px);
+    let text_w = chars.len().saturating_mul(adv).saturating_sub(px);
+    let text_h = 7usize.saturating_mul(px);
+    let pad_x = 3usize.saturating_mul(px);
+    let pad_y = 2usize.saturating_mul(px);
+    let box_w = text_w.saturating_add(pad_x.saturating_mul(2));
+    let box_h = text_h.saturating_add(pad_y.saturating_mul(2));
+
+    let cx = (x_pct * w as f32).round() as isize;
+    let cy = (y_pct * h as f32).round() as isize;
+    let x0 = cx - (box_w as isize) / 2;
+    let y0 = cy - (box_h as isize) / 2;
+
+    if bg_alpha > 1e-3 {
+        let bx0 = x0.max(0).min(w as isize) as usize;
+        let by0 = y0.max(0).min(h as isize) as usize;
+        let bx1 = (x0 + box_w as isize).max(0).min(w as isize) as usize;
+        let by1 = (y0 + box_h as isize).max(0).min(h as isize) as usize;
+        let inv = 1.0 - bg_alpha;
+        for y in by0..by1 {
+            let row = y * w;
+            for x in bx0..bx1 {
+                if let Some(p) = f.px.get_mut(row + x) {
+                    p[0] *= inv;
+                    p[1] *= inv;
+                    p[2] *= inv;
+                    p[3] = (p[3] * inv + bg_alpha).clamp(0.0, 1.0);
+                }
+            }
+        }
+    }
+
+    let gx0 = x0 + pad_x as isize;
+    let gy0 = y0 + pad_y as isize;
+    for (ci, &ch) in chars.iter().enumerate() {
+        let glyph = timecode_glyph(ch);
+        let cx0 = gx0 + (ci.saturating_mul(adv)) as isize;
+        for (ry, &bits) in glyph.iter().enumerate() {
+            for rx in 0..5usize {
+                if (bits & (1u8 << (4 - rx))) == 0 {
+                    continue;
+                }
+                let px0 = cx0 + (rx.saturating_mul(px)) as isize;
+                let py0 = gy0 + (ry.saturating_mul(px)) as isize;
+                let sy0 = py0.max(0).min(h as isize) as usize;
+                let sy1 = (py0 + px as isize).max(0).min(h as isize) as usize;
+                let sx0 = px0.max(0).min(w as isize) as usize;
+                let sx1 = (px0 + px as isize).max(0).min(w as isize) as usize;
+                for y in sy0..sy1 {
+                    let row = y * w;
+                    for x in sx0..sx1 {
+                        if let Some(p) = f.px.get_mut(row + x) {
+                            *p = [1.0, 1.0, 1.0, 1.0];
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn box_blur_frame(f: &mut Frame, rx: usize, ry: usize) {
@@ -1501,5 +1653,37 @@ mod tests {
         );
         assert!(f.px[10 * 20 + 10][3] > 0.99);
         assert!(f.px[0][3] < 0.01);
+    }
+
+    #[test]
+    fn timecode_desenha_sobreposicao_e_muda_com_o_tempo() {
+        let mut f0 = Frame::filled(160, 90, [0.2, 0.3, 0.4, 1.0]);
+        let mut f1 = f0.clone();
+        assert!(apply_with_fps(
+            FxKind::Timecode,
+            &[50.0, 50.0, 100.0, 80.0, 0.0],
+            &mut f0,
+            Ticks::ZERO,
+            FrameRate::FPS_30,
+        ));
+        assert!(apply_with_fps(
+            FxKind::Timecode,
+            &[50.0, 50.0, 100.0, 80.0, 0.0],
+            &mut f1,
+            Ticks::from_secs_i64(5),
+            FrameRate::FPS_30,
+        ));
+        let white_0 = f0.px.iter().filter(|p| p[0] > 0.95 && p[1] > 0.95).count();
+        assert!(white_0 > 20, "dígitos brancos desenhados ({white_0})");
+        assert_ne!(f0.px, f1.px, "timecode muda quando o tempo avança");
+        // Quadro vazio não entra em pânico
+        let mut empty = Frame::new(0, 0);
+        assert!(apply_with_fps(
+            FxKind::Timecode,
+            &[50.0, 50.0, 100.0, 80.0, 1.0],
+            &mut empty,
+            Ticks::ZERO,
+            FrameRate::FPS_29_97,
+        ));
     }
 }

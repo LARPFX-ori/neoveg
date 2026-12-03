@@ -7,7 +7,7 @@ use neoveg_engine::commands::{run_command, CommandHost, HeadlessHost};
 use neoveg_engine::media;
 use neoveg_engine::model::{
     AudioChannelMode, Curve, EnvKind, EnvPoint, Envelope, FxInstance, FxKind, Keyframe, Keyframes,
-    Marker, MediaItem, MediaSource, PanCropKey, Take, Track, TrackKind,
+    Marker, MarkerKind, MediaItem, MediaSource, PanCropKey, Take, Track, TrackKind,
 };
 use neoveg_engine::session::{EditorSession, MAX_UNDO};
 use neoveg_engine::takes;
@@ -366,6 +366,7 @@ struct ScriptMediaSnap {
     width: u32,
     height: u32,
     fps: f64,
+    effects: Vec<ScriptFxSnap>,
 }
 
 #[derive(Serialize)]
@@ -382,8 +383,19 @@ struct ScriptTrackSnap {
 
 #[derive(Serialize)]
 struct ScriptMarkerSnap {
+    orig: usize,
     position_ticks: i64,
     label: String,
+}
+
+/// Marcador de comando como o script o vê (`Project.CommandMarkers`).
+#[derive(Serialize)]
+struct ScriptCommandMarkerSnap {
+    orig: usize,
+    position_ticks: i64,
+    command_type: String,
+    parameter: String,
+    comment: String,
 }
 
 /// Região como o script a vê (`Project.Regions`).
@@ -407,6 +419,7 @@ struct ScriptInputPayload {
     selected_events: Vec<u64>,
     tracks: Vec<ScriptTrackSnap>,
     markers: Vec<ScriptMarkerSnap>,
+    command_markers: Vec<ScriptCommandMarkerSnap>,
     regions: Vec<ScriptRegionSnap>,
     audio_buses: Vec<String>,
     media: Vec<ScriptMediaSnap>,
@@ -603,6 +616,25 @@ struct ScriptMarkerOut {
     label: Option<String>,
 }
 
+/// Marcador de comando na lista final devolvida pelo script (`Project.CommandMarkers`).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ScriptCommandMarkerOut {
+    orig: i64,
+    ticks: Option<i64>,
+    command_type: Option<String>,
+    parameter: Option<String>,
+    comment: Option<String>,
+}
+
+/// Efeitos de mídia devolvidos pelo script quando mudam (`Media.Effects`).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ScriptMediaFxOut {
+    media_id: u64,
+    effects: Vec<ScriptFxOut>,
+}
+
 /// Região na lista final devolvida pelo script (mesma convenção).
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -626,6 +658,8 @@ struct ScriptOutputPayload {
     tracks: Vec<ScriptTrackOut>,
     added_buses: Vec<Option<String>>,
     markers: Vec<ScriptMarkerOut>,
+    command_markers: Option<Vec<ScriptCommandMarkerOut>>,
+    media_effects: Vec<ScriptMediaFxOut>,
     regions: Vec<ScriptRegionOut>,
     selected_events: Vec<u64>,
     cursor_ticks: Option<i64>,
@@ -899,6 +933,104 @@ namespace ScriptPortal.Vegas
         }
     }
 
+    // MarkerCommandType e CommandMarker (VEGAS Pro Scripting API Summary):
+    // marcadores de comando e legendas fechadas (CEA-608/CEA-708/WMClosedCaption).
+    public sealed class MarkerCommandType
+    {
+        public string Name { get; }
+
+        public MarkerCommandType(string name)
+        {
+            Name = (name ?? "").Trim();
+        }
+
+        public static readonly MarkerCommandType Unknown = new MarkerCommandType("Unknown");
+        public static readonly MarkerCommandType URL = new MarkerCommandType("URL");
+        public static readonly MarkerCommandType Text = new MarkerCommandType("Text");
+        public static readonly MarkerCommandType WMText = new MarkerCommandType("WMText");
+        public static readonly MarkerCommandType WMURL = new MarkerCommandType("WMURL");
+        public static readonly MarkerCommandType WMScript = new MarkerCommandType("WMScript");
+        public static readonly MarkerCommandType WMHeader = new MarkerCommandType("WMHeader");
+        public static readonly MarkerCommandType WMFileName = new MarkerCommandType("WMFileName");
+        public static readonly MarkerCommandType WMIndex = new MarkerCommandType("WMIndex");
+        public static readonly MarkerCommandType WMClosedCaption = new MarkerCommandType("WMClosedCaption");
+        public static readonly MarkerCommandType WMTextHeadline = new MarkerCommandType("WMTextHeadline");
+        public static readonly MarkerCommandType WMTextLyric = new MarkerCommandType("WMTextLyric");
+        public static readonly MarkerCommandType Caption = new MarkerCommandType("Caption");
+        public static readonly MarkerCommandType CEA608CC1 = new MarkerCommandType("CEA608CC1");
+        public static readonly MarkerCommandType CEA608CC2 = new MarkerCommandType("CEA608CC2");
+        public static readonly MarkerCommandType CEA608CC3 = new MarkerCommandType("CEA608CC3");
+        public static readonly MarkerCommandType CEA608CC4 = new MarkerCommandType("CEA608CC4");
+        public static readonly MarkerCommandType CEA708 = new MarkerCommandType("CEA708");
+
+        internal static MarkerCommandType FromName(string raw)
+        {
+            string s = (raw ?? "").Trim();
+            if (string.IsNullOrEmpty(s))
+            {
+                return Unknown;
+            }
+            if (string.Equals(s, "URL", StringComparison.OrdinalIgnoreCase)) return URL;
+            if (string.Equals(s, "Text", StringComparison.OrdinalIgnoreCase)) return Text;
+            if (string.Equals(s, "WMText", StringComparison.OrdinalIgnoreCase)) return WMText;
+            if (string.Equals(s, "WMURL", StringComparison.OrdinalIgnoreCase)) return WMURL;
+            if (string.Equals(s, "WMScript", StringComparison.OrdinalIgnoreCase)) return WMScript;
+            if (string.Equals(s, "WMHeader", StringComparison.OrdinalIgnoreCase)) return WMHeader;
+            if (string.Equals(s, "WMFileName", StringComparison.OrdinalIgnoreCase)) return WMFileName;
+            if (string.Equals(s, "WMIndex", StringComparison.OrdinalIgnoreCase)) return WMIndex;
+            if (string.Equals(s, "WMClosedCaption", StringComparison.OrdinalIgnoreCase)) return WMClosedCaption;
+            if (string.Equals(s, "WMTextHeadline", StringComparison.OrdinalIgnoreCase)) return WMTextHeadline;
+            if (string.Equals(s, "WMTextLyric", StringComparison.OrdinalIgnoreCase)) return WMTextLyric;
+            if (string.Equals(s, "Caption", StringComparison.OrdinalIgnoreCase)) return Caption;
+            if (string.Equals(s, "CEA608CC1", StringComparison.OrdinalIgnoreCase)) return CEA608CC1;
+            if (string.Equals(s, "CEA608CC2", StringComparison.OrdinalIgnoreCase)) return CEA608CC2;
+            if (string.Equals(s, "CEA608CC3", StringComparison.OrdinalIgnoreCase)) return CEA608CC3;
+            if (string.Equals(s, "CEA608CC4", StringComparison.OrdinalIgnoreCase)) return CEA608CC4;
+            if (string.Equals(s, "CEA708", StringComparison.OrdinalIgnoreCase)) return CEA708;
+            return new MarkerCommandType(s);
+        }
+
+        public override string ToString() => Name;
+        public override bool Equals(object obj) =>
+            obj is MarkerCommandType other && string.Equals(Name, other.Name, StringComparison.OrdinalIgnoreCase);
+        public override int GetHashCode() => StringComparer.OrdinalIgnoreCase.GetHashCode(Name ?? "");
+        public static bool operator ==(MarkerCommandType a, MarkerCommandType b) =>
+            ReferenceEquals(a, b) || (a is not null && a.Equals(b));
+        public static bool operator !=(MarkerCommandType a, MarkerCommandType b) => !(a == b);
+    }
+
+    public sealed class CommandMarker : Marker
+    {
+        public CommandMarker(Timecode position) : this(position, MarkerCommandType.Unknown, "", "") { }
+        public CommandMarker(Timecode position, MarkerCommandType cmd, string param)
+            : this(position, cmd, param, "") { }
+        public CommandMarker(Timecode position, MarkerCommandType cmd, string param, string comment)
+            : base(position, comment ?? "")
+        {
+            CommandType = cmd ?? MarkerCommandType.Unknown;
+            CommandParameter = param ?? "";
+        }
+
+        public MarkerCommandType CommandType { get; set; } = MarkerCommandType.Unknown;
+        public string CommandParameter { get; set; } = "";
+        public string Comment
+        {
+            get => Label;
+            set => Label = value ?? "";
+        }
+
+        public void SetCommand(MarkerCommandType cmdType, string param)
+        {
+            CommandType = cmdType ?? MarkerCommandType.Unknown;
+            CommandParameter = param ?? "";
+        }
+
+        public static bool operator ==(CommandMarker a, CommandMarker b) => ReferenceEquals(a, b);
+        public static bool operator !=(CommandMarker a, CommandMarker b) => !ReferenceEquals(a, b);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+    }
+
     // Fade (Scripting API Summary: Fade; FAQ p. 1038: FadeIn.Length).
     public sealed class Fade
     {
@@ -985,6 +1117,7 @@ namespace ScriptPortal.Vegas
             _width = found._width;
             _height = found._height;
             _fps = found._fps;
+            Effects = found.Effects;
         }
 
         public static Media CreateInstance(Project project, string path) => new Media(project, path);
@@ -1031,6 +1164,8 @@ namespace ScriptPortal.Vegas
         }
         public Timecode Length { get; private set; } = new Timecode();
         public MediaStreams Streams { get; private set; } = new MediaStreams();
+        // Media.Effects (VEGAS Pro Scripting API Summary): cadeia de efeitos da mídia.
+        public Effects Effects { get; private set; } = new Effects();
         public bool HasVideo() => GetVideoStreamByIndex(0) != null;
         public bool HasAudio() => GetAudioStreamByIndex(0) != null;
         public bool IsGenerated() => _generated;
@@ -3326,6 +3461,11 @@ namespace ScriptPortal.Vegas
         internal Markers() { }
     }
 
+    public sealed class CommandMarkerList : BaseMarkerList<CommandMarker>
+    {
+        internal CommandMarkerList() { }
+    }
+
     public sealed class Project
     {
         public Tracks Tracks { get; } = new Tracks();
@@ -3366,6 +3506,8 @@ namespace ScriptPortal.Vegas
             }
         }
         public Markers Markers { get; } = new Markers();
+        // Project.CommandMarkers (Scripting API Summary): marcadores de comando / legendas fechadas.
+        public CommandMarkerList CommandMarkers { get; } = new CommandMarkerList();
         // Project.Regions e Project.TrackEventGroups (Groups é o nome antigo)
         public RegionList Regions { get; } = new RegionList();
         public TrackEventGroups TrackEventGroups { get; } = new TrackEventGroups();
@@ -3711,6 +3853,7 @@ namespace ScriptPortal.Vegas
             _commands.Clear();
             Project.Tracks.Clear();
             Project.Markers.Clear();
+            Project.CommandMarkers.Clear();
             Project.Regions.Clear();
             Project.TrackEventGroups.Clear();
             Project.AudioBuses.Clear();
@@ -3764,10 +3907,6 @@ namespace ScriptPortal.Vegas
             }
             Project.Video.Height = snap.height;
             Project.Audio.SampleRate = snap.sample_rate;
-            foreach (var ms in snap.media ?? new List<MediaSnap>())
-            {
-                Project.MediaPool.AddInternal(new Media(ms));
-            }
             foreach (var p in snap.plugins ?? new List<PluginSnap>())
             {
                 var node = new PlugInNode
@@ -3783,6 +3922,12 @@ namespace ScriptPortal.Vegas
             }
             PlugIns._children.Add(VideoFX);
             PlugIns._children.Add(AudioFX);
+            foreach (var ms in snap.media ?? new List<MediaSnap>())
+            {
+                var m = new Media(ms);
+                LoadEffects(m.Effects, ms.effects, ms.has_video || !ms.has_audio);
+                Project.MediaPool.AddInternal(m);
+            }
             var groupsById = new Dictionary<ulong, TrackEventGroup>();
             if (snap.tracks != null)
             {
@@ -3890,14 +4035,28 @@ namespace ScriptPortal.Vegas
             }
             if (snap.markers != null)
             {
-                for (int i = 0; i < snap.markers.Count; i++)
+                foreach (var m in snap.markers)
                 {
-                    var m = snap.markers[i];
                     var mk = new Marker(Timecode.FromTicks(m.position_ticks), m.label)
                     {
-                        _origIndex = i
+                        _origIndex = m.orig
                     };
                     Project.Markers.Add(mk);
+                }
+            }
+            if (snap.command_markers != null)
+            {
+                foreach (var cm in snap.command_markers)
+                {
+                    var mk = new CommandMarker(
+                        Timecode.FromTicks(cm.position_ticks),
+                        MarkerCommandType.FromName(cm.command_type),
+                        cm.parameter ?? "",
+                        cm.comment ?? "")
+                    {
+                        _origIndex = cm.orig
+                    };
+                    Project.CommandMarkers.Add(mk);
                 }
             }
             if (snap.regions != null)
@@ -4494,7 +4653,11 @@ namespace ScriptPortal.Vegas
                 }
             }
 
-            var origMarkers = orig.markers ?? new List<MarkerSnap>();
+            var origMarkers = new Dictionary<int, MarkerSnap>();
+            foreach (var om in orig.markers ?? new List<MarkerSnap>())
+            {
+                origMarkers[om.orig] = om;
+            }
             var seenMarkers = new HashSet<int>();
             foreach (var mk in Project.Markers)
             {
@@ -4504,14 +4667,13 @@ namespace ScriptPortal.Vegas
                 }
                 long ticks = Ticks(mk.Position);
                 string label = mk.Label ?? "";
-                if (mk._origIndex >= 0 && mk._origIndex < origMarkers.Count)
+                if (mk._origIndex >= 0 && origMarkers.TryGetValue(mk._origIndex, out var old))
                 {
                     if (!seenMarkers.Add(mk._origIndex))
                     {
                         throw new InvalidOperationException(
                             "o mesmo marcador aparece mais de uma vez em Project.Markers");
                     }
-                    var old = origMarkers[mk._origIndex];
                     markersOut.Add(new MarkerOut
                     {
                         orig = mk._origIndex,
@@ -4526,6 +4688,77 @@ namespace ScriptPortal.Vegas
                         orig = -1,
                         ticks = ticks,
                         label = label
+                    });
+                }
+            }
+
+            var cmdMarkersOut = new List<CommandMarkerOut>();
+            var origCmdMarkers = new Dictionary<int, CommandMarkerSnap>();
+            foreach (var oc in orig.command_markers ?? new List<CommandMarkerSnap>())
+            {
+                origCmdMarkers[oc.orig] = oc;
+            }
+            var seenCmdMarkers = new HashSet<int>();
+            foreach (var cm in Project.CommandMarkers)
+            {
+                if (cm == null)
+                {
+                    continue;
+                }
+                long ticks = Ticks(cm.Position);
+                string ctype = cm.CommandType?.Name ?? "";
+                string param = cm.CommandParameter ?? "";
+                string comment = cm.Comment ?? "";
+                if (cm._origIndex >= 0 && origCmdMarkers.TryGetValue(cm._origIndex, out var old))
+                {
+                    if (!seenCmdMarkers.Add(cm._origIndex))
+                    {
+                        throw new InvalidOperationException(
+                            "o mesmo marcador de comando aparece mais de uma vez em Project.CommandMarkers");
+                    }
+                    cmdMarkersOut.Add(new CommandMarkerOut
+                    {
+                        orig = cm._origIndex,
+                        ticks = ticks != old.position_ticks ? ticks : (long?)null,
+                        command_type = ctype != (old.command_type ?? "") ? ctype : null,
+                        parameter = param != (old.parameter ?? "") ? param : null,
+                        comment = comment != (old.comment ?? "") ? comment : null
+                    });
+                }
+                else
+                {
+                    cmdMarkersOut.Add(new CommandMarkerOut
+                    {
+                        orig = -1,
+                        ticks = ticks,
+                        command_type = ctype,
+                        parameter = param,
+                        comment = comment
+                    });
+                }
+            }
+
+            var mediaEffectsOut = new List<MediaFxOut>();
+            var origMediaFx = new Dictionary<ulong, List<FxSnap>>();
+            foreach (var ms in orig.media ?? new List<MediaSnap>())
+            {
+                origMediaFx[ms.id] = ms.effects ?? new List<FxSnap>();
+            }
+            var seenMediaFx = new HashSet<ulong>();
+            foreach (var m in Project.MediaPool)
+            {
+                if (m == null || m is Subclip || !seenMediaFx.Add(m._id))
+                {
+                    continue;
+                }
+                var fxNow = FxOutList(m.Effects);
+                origMediaFx.TryGetValue(m._id, out var fxOld);
+                if (!SameFx(fxNow, fxOld))
+                {
+                    mediaEffectsOut.Add(new MediaFxOut
+                    {
+                        media_id = m._id,
+                        effects = fxNow
                     });
                 }
             }
@@ -4580,6 +4813,8 @@ namespace ScriptPortal.Vegas
                 tracks = tracksOut,
                 added_buses = addedBuses,
                 markers = markersOut,
+                command_markers = cmdMarkersOut,
+                media_effects = mediaEffectsOut,
                 regions = regionsOut,
                 selected_events = selectedEvents,
                 cursor_ticks = cur_t != orig.cursor_ticks ? cur_t : (long?)null,
@@ -4608,6 +4843,7 @@ namespace ScriptPortal.Vegas
         public int width { get; set; }
         public int height { get; set; }
         public double fps { get; set; }
+        public List<FxSnap> effects { get; set; }
     }
 
     internal sealed class ProbeReplySnap
@@ -4732,8 +4968,18 @@ namespace ScriptPortal.Vegas
 
     internal sealed class MarkerSnap
     {
+        public int orig { get; set; }
         public long position_ticks { get; set; }
         public string label { get; set; }
+    }
+
+    internal sealed class CommandMarkerSnap
+    {
+        public int orig { get; set; }
+        public long position_ticks { get; set; }
+        public string command_type { get; set; }
+        public string parameter { get; set; }
+        public string comment { get; set; }
     }
 
     internal sealed class RegionSnap
@@ -4764,6 +5010,7 @@ namespace ScriptPortal.Vegas
         public List<ulong> selected_events { get; set; }
         public List<TrackSnap> tracks { get; set; }
         public List<MarkerSnap> markers { get; set; }
+        public List<CommandMarkerSnap> command_markers { get; set; }
         public List<RegionSnap> regions { get; set; }
         public List<string> audio_buses { get; set; }
         public List<MediaSnap> media { get; set; }
@@ -4875,6 +5122,21 @@ namespace ScriptPortal.Vegas
         public string label { get; set; }
     }
 
+    internal sealed class CommandMarkerOut
+    {
+        public int orig { get; set; }
+        public long? ticks { get; set; }
+        public string command_type { get; set; }
+        public string parameter { get; set; }
+        public string comment { get; set; }
+    }
+
+    internal sealed class MediaFxOut
+    {
+        public ulong media_id { get; set; }
+        public List<FxOut> effects { get; set; }
+    }
+
     internal sealed class OutputSnap
     {
         public bool ok { get; set; }
@@ -4885,6 +5147,8 @@ namespace ScriptPortal.Vegas
         public List<TrackOut> tracks { get; set; } = new List<TrackOut>();
         public List<string> added_buses { get; set; } = new List<string>();
         public List<MarkerOut> markers { get; set; } = new List<MarkerOut>();
+        public List<CommandMarkerOut> command_markers { get; set; } = new List<CommandMarkerOut>();
+        public List<MediaFxOut> media_effects { get; set; } = new List<MediaFxOut>();
         public List<RegionOut> regions { get; set; } = new List<RegionOut>();
         public List<ulong> selected_events { get; set; } = new List<ulong>();
         public bool docks_open { get; set; }
@@ -5446,7 +5710,7 @@ namespace ScriptPortal.Vegas
             if (evCount) found.Add("TrackEventCountChanged");
             if (evState) found.Add("TrackEventStateChanged");
             if (evTime) found.Add("TrackEventTimeChanged");
-            if (J(a.markers) != J(b.markers)) found.Add("MarkersChanged");
+            if (J(a.markers) != J(b.markers) || J(a.command_markers) != J(b.command_markers)) found.Add("MarkersChanged");
             if (J(MediaIds(a)) != J(MediaIds(b))) found.Add("MediaPoolChanged");
             if (evData) found.Add("TrackEventDataChanged");
             if (a.selected_track != b.selected_track) found.Add("TrackSelectionChanged");
@@ -6162,7 +6426,7 @@ namespace ScriptPortal.Vegas
 }
 "#;
 
-fn media_snap(m: &MediaItem) -> ScriptMediaSnap {
+fn media_snap(m: &MediaItem, fx: &[FxInstance], lang: neoveg_common::Language) -> ScriptMediaSnap {
     let (path, generated) = match &m.source {
         MediaSource::File { path } | MediaSource::NestedProject { path } => (path.clone(), false),
         MediaSource::ImageSequence { paths, .. } => {
@@ -6184,6 +6448,7 @@ fn media_snap(m: &MediaItem) -> ScriptMediaSnap {
         fps: m
             .fps
             .map_or(0.0, |f| f64::from(f.num) / f64::from(f.den.max(1))),
+        effects: fx_snaps(fx, lang),
     }
 }
 
@@ -6429,7 +6694,7 @@ fn probe_media_inner(token: u64, raw: &[u8]) -> Result<ScriptMediaSnap, String> 
             .iter()
             .find(|m| matches!(&m.source, MediaSource::File { path: p } if *p == key));
         if let Some(m) = same {
-            return Ok(media_snap(m));
+            return Ok(media_snap(m, &[], neoveg_common::Language::PtBr));
         }
         if items.len() >= MAX_SCRIPT_IMPORTS {
             return Err(format!(
@@ -6442,7 +6707,7 @@ fn probe_media_inner(token: u64, raw: &[u8]) -> Result<ScriptMediaSnap, String> 
     }
     // o lock não fica preso enquanto o arquivo é aberto
     let imp = media::import_file(&path).map_err(|e| format!("{e:#}"))?;
-    let snap = media_snap(&imp.item);
+    let snap = media_snap(&imp.item, &[], neoveg_common::Language::PtBr);
     let mut runs = probe_runs();
     let Some(items) = runs.get_mut(&token) else {
         return Err("execução de script desconhecida".into());
@@ -6529,16 +6794,31 @@ fn build_snapshot_ext(
             envelopes: t.envelopes.iter().map(env_snap).collect(),
         })
         .collect();
-    let media = session.project.media.iter().map(media_snap).collect();
-    let markers = session
+    let media = session
         .project
-        .markers
+        .media
         .iter()
-        .map(|m| ScriptMarkerSnap {
-            position_ticks: m.t.0,
-            label: m.label.clone(),
-        })
+        .map(|m| media_snap(m, session.project.media_fx(m.id), lang))
         .collect();
+    let mut markers = Vec::new();
+    let mut command_markers = Vec::new();
+    for (orig, m) in session.project.markers.iter().enumerate() {
+        if m.kind == MarkerKind::Command {
+            command_markers.push(ScriptCommandMarkerSnap {
+                orig,
+                position_ticks: m.t.0,
+                command_type: m.command_type.clone(),
+                parameter: m.command_arg.clone(),
+                comment: m.label.clone(),
+            });
+        } else {
+            markers.push(ScriptMarkerSnap {
+                orig,
+                position_ticks: m.t.0,
+                label: m.label.clone(),
+            });
+        }
+    }
     let regions = session
         .project
         .regions
@@ -6576,6 +6856,7 @@ fn build_snapshot_ext(
         selected_events,
         tracks,
         markers,
+        command_markers,
         regions,
         audio_buses,
         media,
@@ -7480,10 +7761,36 @@ fn tracks_unchanged(out: &[ScriptTrackOut], old: &[Track]) -> bool {
         })
 }
 
-fn markers_unchanged(out: &[ScriptMarkerOut], n: usize) -> bool {
-    out.len() == n
-        && out.iter().enumerate().all(|(i, m)| {
-            usize::try_from(m.orig).ok() == Some(i) && m.ticks.is_none() && m.label.is_none()
+fn markers_unchanged(out: &[ScriptMarkerOut], old: &[Marker]) -> bool {
+    let orig: Vec<usize> = old
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.kind != MarkerKind::Command)
+        .map(|(i, _)| i)
+        .collect();
+    out.len() == orig.len()
+        && out.iter().zip(orig).all(|(m, idx)| {
+            usize::try_from(m.orig).ok() == Some(idx) && m.ticks.is_none() && m.label.is_none()
+        })
+}
+
+fn command_markers_unchanged(out: Option<&[ScriptCommandMarkerOut]>, old: &[Marker]) -> bool {
+    let Some(out) = out else {
+        return true;
+    };
+    let orig: Vec<usize> = old
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.kind == MarkerKind::Command)
+        .map(|(i, _)| i)
+        .collect();
+    out.len() == orig.len()
+        && out.iter().zip(orig).all(|(m, idx)| {
+            usize::try_from(m.orig).ok() == Some(idx)
+                && m.ticks.is_none()
+                && m.command_type.is_none()
+                && m.parameter.is_none()
+                && m.comment.is_none()
         })
 }
 
@@ -7929,12 +8236,43 @@ fn marker_label(label: &str) -> String {
     }
 }
 
-/// Remonta os marcadores na ordem final do script (mesmas regras das
-/// trilhas). Um marcador que não mudou mantém id e tempo exatos.
-fn rebuild_markers(old: &[Marker], out: Vec<ScriptMarkerOut>) -> Result<Vec<Marker>, NeovegError> {
+fn command_marker_type(raw: &str) -> String {
+    let clean: String = raw.trim().chars().filter(|&c| c != '\0').take(64).collect();
+    if clean.is_empty() {
+        "Unknown".into()
+    } else {
+        clean
+    }
+}
+
+fn command_marker_param(raw: &str) -> String {
+    raw.chars().filter(|&c| c != '\0').take(512).collect()
+}
+
+fn command_marker_comment(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|&c| c != '\0')
+        .take(256)
+        .collect()
+}
+
+/// Remonta os marcadores comuns e de comando (`Project.Markers` e
+/// `Project.CommandMarkers`). Um marcador que não mudou mantém id, tipo e
+/// tempo exatos. Se `cmd_out` for `None`, os marcadores de comando existentes
+/// são preservados intactos.
+fn rebuild_all_markers(
+    old: &[Marker],
+    regular_out: Vec<ScriptMarkerOut>,
+    cmd_out: Option<Vec<ScriptCommandMarkerOut>>,
+) -> Result<Vec<Marker>, NeovegError> {
     let mut used = vec![false; old.len()];
-    let mut markers: Vec<Marker> = Vec::with_capacity(out.len());
-    for m in out {
+    let extra = cmd_out.as_ref().map_or_else(
+        || old.iter().filter(|m| m.kind == MarkerKind::Command).count(),
+        Vec::len,
+    );
+    let mut markers: Vec<Marker> = Vec::with_capacity(regular_out.len().saturating_add(extra));
+    for m in regular_out {
         match take_orig(m.orig, &mut used, "marcador")? {
             Some(i) => {
                 let Some(src) = old.get(i) else {
@@ -7942,6 +8280,9 @@ fn rebuild_markers(old: &[Marker], out: Vec<ScriptMarkerOut>) -> Result<Vec<Mark
                         "índice de marcador fora da lista".into(),
                     ));
                 };
+                if src.kind == MarkerKind::Command {
+                    return Err(bad("marcador de comando na lista Project.Markers"));
+                }
                 let mut mk = src.clone();
                 if let Some(t) = m.ticks {
                     mk.t = marker_ticks(t)?;
@@ -7957,6 +8298,55 @@ fn rebuild_markers(old: &[Marker], out: Vec<ScriptMarkerOut>) -> Result<Vec<Mark
                 label: marker_label(m.label.as_deref().unwrap_or("")),
                 ..Default::default()
             }),
+        }
+    }
+    match cmd_out {
+        Some(list) => {
+            for cm in list {
+                match take_orig(cm.orig, &mut used, "marcador de comando")? {
+                    Some(i) => {
+                        let Some(src) = old.get(i) else {
+                            return Err(NeovegError::Internal(
+                                "índice de marcador de comando fora da lista".into(),
+                            ));
+                        };
+                        if src.kind != MarkerKind::Command {
+                            return Err(bad("marcador comum na lista Project.CommandMarkers"));
+                        }
+                        let mut mk = src.clone();
+                        if let Some(t) = cm.ticks {
+                            mk.t = marker_ticks(t)?;
+                        }
+                        if let Some(ct) = cm.command_type {
+                            mk.command_type = command_marker_type(&ct);
+                        }
+                        if let Some(param) = cm.parameter {
+                            mk.command_arg = command_marker_param(&param);
+                        }
+                        if let Some(comment) = cm.comment {
+                            mk.label = command_marker_comment(&comment);
+                        }
+                        markers.push(mk);
+                    }
+                    None => markers.push(Marker {
+                        id: neoveg_engine::model::new_id(),
+                        t: marker_ticks(cm.ticks.unwrap_or(0))?,
+                        label: command_marker_comment(cm.comment.as_deref().unwrap_or("")),
+                        kind: MarkerKind::Command,
+                        command_type: command_marker_type(
+                            cm.command_type.as_deref().unwrap_or("Unknown"),
+                        ),
+                        command_arg: command_marker_param(cm.parameter.as_deref().unwrap_or("")),
+                    }),
+                }
+            }
+        }
+        None => {
+            for m in old {
+                if m.kind == MarkerKind::Command {
+                    markers.push(m.clone());
+                }
+            }
         }
     }
     Ok(markers)
@@ -8046,11 +8436,14 @@ fn apply_script_output(
     let n_regions = session.project.regions.len();
     let n_events: usize = session.project.tracks.iter().map(|t| t.events.len()).sum();
     let out_events: usize = out.tracks.iter().map(|t| t.events.len()).sum();
+    let out_cmd_markers = out.command_markers.as_ref().map_or(0, Vec::len);
     if out.tracks.len() > n_tracks.saturating_add(MAX_SCRIPT_ITEMS)
         || out_events > n_events.saturating_add(MAX_SCRIPT_ITEMS)
         || out.selected_events.len() > n_events
         || out.added_buses.len() > MAX_SCRIPT_ITEMS
-        || out.markers.len() > n_markers.saturating_add(MAX_SCRIPT_ITEMS)
+        || out.markers.len().saturating_add(out_cmd_markers)
+            > n_markers.saturating_add(MAX_SCRIPT_ITEMS)
+        || out.media_effects.len() > MAX_SCRIPT_ITEMS
         || out.regions.len() > n_regions.saturating_add(MAX_SCRIPT_ITEMS)
         || out.commands.len() > MAX_SCRIPT_ITEMS
         || out.messages.len() > MAX_SCRIPT_ITEMS
@@ -8061,11 +8454,16 @@ fn apply_script_output(
     }
 
     let tracks_changed = !tracks_unchanged(&out.tracks, &session.project.tracks);
-    let markers_changed = !markers_unchanged(&out.markers, n_markers);
+    let markers_changed = !markers_unchanged(&out.markers, &session.project.markers);
+    let command_markers_changed =
+        !command_markers_unchanged(out.command_markers.as_deref(), &session.project.markers);
+    let media_fx_changed = !out.media_effects.is_empty();
     let regions_changed = !regions_unchanged(&out.regions, n_regions);
     let has_project_mutations = tracks_changed
         || !out.added_buses.is_empty()
         || markers_changed
+        || command_markers_changed
+        || media_fx_changed
         || regions_changed
         || !imported.is_empty();
     let had_history_cmd = out
@@ -8098,6 +8496,24 @@ fn apply_script_output(
             staged.project.media.push(item);
         }
     }
+    if media_fx_changed {
+        let mut seen_media = std::collections::HashSet::new();
+        for mf in &out.media_effects {
+            if !seen_media.insert(mf.media_id) {
+                return Err(bad(format!(
+                    "a mídia {} aparece mais de uma vez em media_effects",
+                    mf.media_id
+                )));
+            }
+            let Some(m) = staged.project.media.iter().find(|m| m.id == mf.media_id) else {
+                return Err(bad(format!("mídia desconhecida: {}", mf.media_id)));
+            };
+            let video = m.has_video || !m.has_audio;
+            let prev = staged.project.media_fx(mf.media_id);
+            let fx = script_effects(&mf.effects, prev, video, "mídia")?;
+            staged.project.set_media_fx(mf.media_id, fx);
+        }
+    }
     let mut new_selected = Vec::new();
     if tracks_changed {
         let (tracks, sel) =
@@ -8117,8 +8533,9 @@ fn apply_script_output(
         }
     }
 
-    if markers_changed {
-        staged.project.markers = rebuild_markers(&staged.project.markers, out.markers)?;
+    if markers_changed || command_markers_changed {
+        staged.project.markers =
+            rebuild_all_markers(&staged.project.markers, out.markers, out.command_markers)?;
     }
     if regions_changed {
         staged.project.regions = rebuild_regions(&staged.project.regions, out.regions)?;
@@ -9669,5 +10086,171 @@ mod csc_rsp_tests {
         }
         let too_many: Vec<_> = (0..=MAX_SCRIPT_PARAM_KEYS).map(|_| base.clone()).collect();
         assert!(script_pan_crop(&too_many).is_err());
+    }
+
+    #[test]
+    fn media_fx_e_command_markers_validam_mutacoes_e_entradas_hostis() {
+        use neoveg_engine::model::{GenSpec, Project};
+        let mut p = Project::new_default();
+        let m = MediaItem {
+            id: neoveg_engine::model::new_id(),
+            name: "solido".into(),
+            source: MediaSource::Generated(GenSpec::SolidColor {
+                color: [0.0, 0.0, 0.0, 1.0],
+            }),
+            duration: Some(Ticks::from_secs_i64(5)),
+            has_video: true,
+            has_audio: false,
+            width: 160,
+            height: 90,
+            fps: None,
+            info: String::new(),
+            proxy_path: None,
+        };
+        let mid = m.id;
+        p.media.push(m);
+        p.markers.push(Marker {
+            id: neoveg_engine::model::new_id(),
+            t: Ticks::from_secs_i64(1),
+            label: "Normal".into(),
+            kind: MarkerKind::Standard,
+            ..Default::default()
+        });
+        p.markers.push(Marker {
+            id: neoveg_engine::model::new_id(),
+            t: Ticks::from_secs_i64(2),
+            label: "Legenda 1".into(),
+            kind: MarkerKind::Command,
+            command_type: "CEA608CC1".into(),
+            command_arg: "Olá".into(),
+        });
+        let reg_id = p.markers[0].id;
+        let cmd_id = p.markers[1].id;
+
+        let mut session = EditorSession::new(p);
+        let mut host = HeadlessHost;
+        let mut msgs = Vec::new();
+
+        // 1) Aplica efeito Timecode na mídia e adiciona novo CommandMarker preservando os existentes
+        let out = ScriptOutputPayload {
+            ok: true,
+            protocol: SCRIPT_OUTPUT_PROTOCOL,
+            markers: vec![ScriptMarkerOut {
+                orig: 0,
+                ..Default::default()
+            }],
+            command_markers: Some(vec![
+                ScriptCommandMarkerOut {
+                    orig: 1,
+                    ..Default::default()
+                },
+                ScriptCommandMarkerOut {
+                    orig: -1,
+                    ticks: Some(Ticks::from_secs_i64(4).0),
+                    command_type: Some("CEA608CC1".into()),
+                    parameter: Some(String::new()),
+                    comment: Some(String::new()),
+                },
+            ]),
+            media_effects: vec![ScriptMediaFxOut {
+                media_id: mid,
+                effects: vec![ScriptFxOut {
+                    id: 0,
+                    unique_id: "Timecode".into(),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+        apply_script_output(out, Vec::new(), &mut session, &mut host, &mut msgs).unwrap();
+        assert_eq!(session.project.media_fx(mid).len(), 1);
+        assert_eq!(session.project.media_fx(mid)[0].kind, FxKind::Timecode);
+        assert_eq!(session.project.markers.len(), 3);
+        assert_eq!(session.project.markers[0].id, reg_id);
+        assert_eq!(session.project.markers[1].id, cmd_id);
+        assert_eq!(session.project.markers[2].kind, MarkerKind::Command);
+        assert_eq!(session.project.markers[2].command_type, "CEA608CC1");
+        assert!(session.project.markers[2].command_arg.is_empty());
+
+        // 2) Payload sem command_markers (None) preserva marcadores de comando existentes
+        let out_keep = ScriptOutputPayload {
+            ok: true,
+            protocol: SCRIPT_OUTPUT_PROTOCOL,
+            markers: vec![ScriptMarkerOut {
+                orig: 0,
+                label: Some("Renomeado".into()),
+                ..Default::default()
+            }],
+            command_markers: None,
+            ..Default::default()
+        };
+        apply_script_output(out_keep, Vec::new(), &mut session, &mut host, &mut msgs).unwrap();
+        assert_eq!(session.project.markers.len(), 3);
+        assert_eq!(session.project.markers[0].label, "Renomeado");
+        assert_eq!(session.project.markers[1].id, cmd_id);
+
+        // 3) Entradas hostis recusadas atomicamente (§0.4)
+        let undo_before = session.undo.len();
+        // 3a) Mídia desconhecida em media_effects
+        let bad_media = ScriptOutputPayload {
+            ok: true,
+            protocol: SCRIPT_OUTPUT_PROTOCOL,
+            markers: vec![ScriptMarkerOut {
+                orig: 0,
+                ..Default::default()
+            }],
+            media_effects: vec![ScriptMediaFxOut {
+                media_id: 999_999,
+                effects: vec![],
+            }],
+            ..Default::default()
+        };
+        assert!(
+            apply_script_output(bad_media, Vec::new(), &mut session, &mut host, &mut msgs).is_err()
+        );
+
+        // 3b) Índice de CommandMarker passado em Project.Markers
+        let bad_cross = ScriptOutputPayload {
+            ok: true,
+            protocol: SCRIPT_OUTPUT_PROTOCOL,
+            markers: vec![ScriptMarkerOut {
+                orig: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(
+            apply_script_output(bad_cross, Vec::new(), &mut session, &mut host, &mut msgs).is_err()
+        );
+
+        // 3c) Mídia repetida em media_effects
+        let bad_dup = ScriptOutputPayload {
+            ok: true,
+            protocol: SCRIPT_OUTPUT_PROTOCOL,
+            markers: vec![ScriptMarkerOut {
+                orig: 0,
+                ..Default::default()
+            }],
+            media_effects: vec![
+                ScriptMediaFxOut {
+                    media_id: mid,
+                    effects: vec![],
+                },
+                ScriptMediaFxOut {
+                    media_id: mid,
+                    effects: vec![],
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(
+            apply_script_output(bad_dup, Vec::new(), &mut session, &mut host, &mut msgs).is_err()
+        );
+        assert_eq!(session.undo.len(), undo_before, "falhas não criam Undo");
+        assert_eq!(
+            session.project.media_fx(mid).len(),
+            1,
+            "efeito intacto após erro"
+        );
     }
 }

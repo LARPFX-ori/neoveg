@@ -3898,4 +3898,260 @@ public class EntryPoint
             );
         }
     }
+
+    /// `Media.Effects` e `Project.CommandMarkers` (`CommandMarker`, `MarkerCommandType`):
+    /// leitura pura não suja Undo; mutações preservam marcadores comuns e são
+    /// revertidas em um passo de Desfazer.
+    #[test]
+    fn script_aplica_media_fx_e_command_markers() {
+        use neoveg_engine::model::{FxKind, Marker, MarkerKind};
+        use neoveg_engine::time::Ticks;
+
+        let mut p = projeto_com_eventos();
+        p.markers.push(Marker {
+            id: neoveg_engine::model::new_id(),
+            t: Ticks::from_secs_i64(1),
+            label: "Comum".into(),
+            kind: MarkerKind::Standard,
+            ..Default::default()
+        });
+        p.markers.push(Marker {
+            id: neoveg_engine::model::new_id(),
+            t: Ticks::from_secs_i64(2),
+            label: "Ini".into(),
+            kind: MarkerKind::Command,
+            command_type: "CEA608CC1".into(),
+            command_arg: "Texto inicial".into(),
+        });
+
+        // Só leitura não gera Undo
+        let corpo_le = r#"
+        int nFx = 0;
+        foreach (Media m in vegas.Project.MediaPool) { nFx += m.Effects.Count; }
+        vegas.ShowMessage(nFx + "|" + vegas.Project.Markers.Count + "|" + vegas.Project.CommandMarkers.Count + "|" + vegas.Project.CommandMarkers[0].CommandType.Name);"#;
+        let Some((ctx_le, r_le)) = roda_script("le_media_cmd", corpo_le, p.clone()) else {
+            return;
+        };
+        r_le.unwrap();
+        assert!(ctx_le.session.undo.is_empty(), "só leitura não gera Undo");
+        assert_eq!(ctx_le.messages, vec!["0|1|1|CEA608CC1"]);
+
+        // Mutação: Timecode na mídia + edição/adição de CommandMarkers
+        let corpo_ed = r#"
+        var tc = vegas.VideoFX.FindChildByUniqueID("Timecode");
+        foreach (Media m in vegas.Project.MediaPool) {
+            if (m.HasVideo()) { m.Effects.Add(new Effect(tc)); }
+        }
+        vegas.Project.CommandMarkers[0].SetCommand(MarkerCommandType.CEA608CC2, "Editado");
+        vegas.Project.CommandMarkers.Add(new CommandMarker(
+            Timecode.FromSeconds(5),
+            new MarkerCommandType("CUSTOM"),
+            "param",
+            "nota"));"#;
+        let Some((mut ctx, r)) = roda_script("ed_media_cmd", corpo_ed, p) else {
+            return;
+        };
+        r.unwrap();
+        let vid_id = ctx
+            .session
+            .project
+            .media
+            .iter()
+            .find(|m| m.has_video)
+            .unwrap()
+            .id;
+        assert_eq!(ctx.session.project.media_fx(vid_id).len(), 1);
+        assert_eq!(
+            ctx.session.project.media_fx(vid_id)[0].kind,
+            FxKind::Timecode
+        );
+        assert_eq!(ctx.session.project.markers.len(), 3);
+        assert_eq!(ctx.session.project.markers[0].kind, MarkerKind::Standard);
+        assert_eq!(ctx.session.project.markers[0].label, "Comum");
+        assert_eq!(ctx.session.project.markers[1].kind, MarkerKind::Command);
+        assert_eq!(ctx.session.project.markers[1].command_type, "CEA608CC2");
+        assert_eq!(ctx.session.project.markers[1].command_arg, "Editado");
+        assert_eq!(ctx.session.project.markers[2].command_type, "CUSTOM");
+        assert_eq!(ctx.session.project.markers[2].command_arg, "param");
+        assert_eq!(ctx.session.project.markers[2].label, "nota");
+
+        ctx.execute("edit.undo").unwrap();
+        assert!(ctx.session.project.media_fx(vid_id).is_empty());
+        assert_eq!(ctx.session.project.markers.len(), 2);
+        assert_eq!(ctx.session.project.markers[1].command_type, "CEA608CC1");
+    }
+
+    /// Scripts de fábrica `AdicionarTimecode.cs`, `RemoverTimecode.cs`,
+    /// `ImportarLegendasFechadas.cs` e `ExportarLegendasFechadas.cs` compilam
+    /// e executam de ponta a ponta (incluindo round-trip SRT -> CommandMarkers -> VTT/SRT).
+    #[test]
+    fn scripts_de_fabrica_timecode_e_legendas_fechadas() {
+        use crate::script_ui::{FileDialogMode, ScriptUiReply, ScriptUiRequest};
+        use neoveg_engine::model::{FxKind, GenSpec, MarkerKind, MediaItem, MediaSource};
+        use neoveg_engine::time::Ticks;
+
+        let Ok(env) = find_dotnet_env() else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+
+        // 1) AdicionarTimecode.cs (idempotente, só mídias de vídeo) e RemoverTimecode.cs
+        {
+            let mut p = Project::new_default();
+            let mv = MediaItem {
+                id: neoveg_engine::model::new_id(),
+                name: "video".into(),
+                source: MediaSource::Generated(GenSpec::SolidColor {
+                    color: [0.0, 0.0, 0.0, 1.0],
+                }),
+                duration: Some(Ticks::from_secs_i64(5)),
+                has_video: true,
+                has_audio: false,
+                width: 160,
+                height: 90,
+                fps: None,
+                info: String::new(),
+                proxy_path: None,
+            };
+            let vid_id = mv.id;
+            let ma = MediaItem {
+                id: neoveg_engine::model::new_id(),
+                name: "som.wav".into(),
+                source: MediaSource::File {
+                    path: "som.wav".into(),
+                },
+                duration: Some(Ticks::from_secs_i64(2)),
+                has_video: false,
+                has_audio: true,
+                width: 0,
+                height: 0,
+                fps: None,
+                info: String::new(),
+                proxy_path: None,
+            };
+            let aud_id = ma.id;
+            p.media = vec![mv, ma];
+
+            let mut ctx = ScriptContext::new(p);
+            run_cs_script(&scripts_dir.join("AdicionarTimecode.cs"), &mut ctx).unwrap();
+            assert_eq!(ctx.session.project.media_fx(vid_id).len(), 1);
+            assert_eq!(
+                ctx.session.project.media_fx(vid_id)[0].kind,
+                FxKind::Timecode
+            );
+            assert!(
+                ctx.session.project.media_fx(aud_id).is_empty(),
+                "mídia só de áudio não recebe Timecode"
+            );
+
+            // Idempotência: 2ª execução não duplica efeito
+            run_cs_script(&scripts_dir.join("AdicionarTimecode.cs"), &mut ctx).unwrap();
+            assert_eq!(ctx.session.project.media_fx(vid_id).len(), 1);
+
+            // RemoverTimecode.cs limpa e Undo restaura
+            run_cs_script(&scripts_dir.join("RemoverTimecode.cs"), &mut ctx).unwrap();
+            assert!(ctx.session.project.media_fx(vid_id).is_empty());
+            ctx.execute("edit.undo").unwrap();
+            assert_eq!(ctx.session.project.media_fx(vid_id).len(), 1);
+        }
+
+        // 2) ImportarLegendasFechadas.cs -> ExportarLegendasFechadas.cs (round-trip SRT -> VTT)
+        {
+            let dir =
+                std::env::temp_dir().join(format!("neoveg_cc_roundtrip_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let srt_in = dir.join("entrada.srt");
+            let vtt_out = dir.join("saida.vtt");
+            std::fs::write(
+                &srt_in,
+                "1\r\n00:00:01,000 --> 00:00:03,500\r\n<i>Olá mundo!</i>\r\n\r\n\
+                 2\r\n00:00:05,000 --> 00:00:07,250\r\nLinha 1\r\nLinha 2\r\n",
+            )
+            .unwrap();
+
+            let mut ctx = ScriptContext::new(Project::new_default());
+            let srt_str = srt_in.display().to_string();
+            let ui_open = std::sync::Arc::new(RespondedorFn(move |req| match req {
+                ScriptUiRequest::FileDialog(spec) if spec.mode == FileDialogMode::Open => {
+                    ScriptUiReply::File {
+                        ok: true,
+                        paths: vec![srt_str.clone()],
+                    }
+                }
+                _ => ScriptUiReply::NoUi,
+            }));
+            let _ = run_cs_script_on_session_with(
+                &scripts_dir.join("ImportarLegendasFechadas.cs"),
+                &mut ctx.session,
+                &ScriptRunOptions {
+                    ui: Some(ui_open),
+                    force_forms_shim: true,
+                },
+            )
+            .unwrap();
+
+            let cmds: Vec<_> = ctx
+                .session
+                .project
+                .markers
+                .iter()
+                .filter(|m| m.kind == MarkerKind::Command)
+                .collect();
+            assert_eq!(
+                cmds.len(),
+                4,
+                "2 legendas + 2 marcadores de limpeza: {cmds:?}"
+            );
+            assert_eq!(cmds[0].t, Ticks::from_millis_i64(1000));
+            assert_eq!(cmds[0].command_type, "CEA608CC1");
+            assert_eq!(cmds[0].command_arg, "Olá mundo!");
+            assert_eq!(cmds[1].t, Ticks::from_millis_i64(3500));
+            assert!(cmds[1].command_arg.is_empty());
+            assert_eq!(cmds[2].t, Ticks::from_millis_i64(5000));
+            assert_eq!(cmds[2].command_arg, "Linha 1\nLinha 2");
+            assert_eq!(cmds[3].t, Ticks::from_millis_i64(7250));
+            assert!(cmds[3].command_arg.is_empty());
+
+            let vtt_str = vtt_out.display().to_string();
+            let ui_save = std::sync::Arc::new(RespondedorFn(move |req| match req {
+                ScriptUiRequest::FileDialog(spec) if spec.mode == FileDialogMode::Save => {
+                    ScriptUiReply::File {
+                        ok: true,
+                        paths: vec![vtt_str.clone()],
+                    }
+                }
+                _ => ScriptUiReply::NoUi,
+            }));
+            let _ = run_cs_script_on_session_with(
+                &scripts_dir.join("ExportarLegendasFechadas.cs"),
+                &mut ctx.session,
+                &ScriptRunOptions {
+                    ui: Some(ui_save),
+                    force_forms_shim: true,
+                },
+            )
+            .unwrap();
+
+            let exported = std::fs::read_to_string(&vtt_out).unwrap();
+            assert!(exported.starts_with("WEBVTT"), "{exported}");
+            assert!(
+                exported.contains("00:00:01.000 --> 00:00:03.500"),
+                "{exported}"
+            );
+            assert!(exported.contains("Olá mundo!"), "{exported}");
+            assert!(
+                exported.contains("00:00:05.000 --> 00:00:07.250"),
+                "{exported}"
+            );
+            assert!(exported.contains("Linha 1"), "{exported}");
+            assert!(exported.contains("Linha 2"), "{exported}");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

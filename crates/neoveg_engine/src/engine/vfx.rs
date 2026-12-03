@@ -801,7 +801,7 @@ pub fn apply_with_aux(
             crate::mask::apply_mask_to_frame(f, &mask, mode, opacity, invert);
         }
         other => {
-            super::vfx_extra::apply(other, &v, f, t);
+            super::vfx_extra::apply_with_fps(other, &v, f, t, fps);
         }
     }
 }
