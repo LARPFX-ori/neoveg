@@ -422,6 +422,8 @@ struct ScriptRenderFormatSnap {
     index: usize,
     name: String,
     ext: String,
+    video_streams: i32,
+    audio_streams: i32,
 }
 
 /// Versão do formato de saída da ponte. Uma saída de outra versão veio de
@@ -2716,6 +2718,8 @@ namespace ScriptPortal.Vegas
         public string Name { get; internal set; } = "";
         public int TemplateID => _format;
         public Renderer Renderer { get; internal set; }
+        public int VideoStreamCount { get; internal set; }
+        public int AudioStreamCount { get; internal set; }
         public string[] FileExtensions => Renderer == null ? new string[0] : new[] { "*." + Renderer.FileExtension };
         public bool IsValid() => true;
     }
@@ -2869,6 +2873,36 @@ namespace ScriptPortal.Vegas
         public ProjectAudioProperties Audio { get; } = new ProjectAudioProperties();
         // Project.FilePath (Scripting API Summary): vazio se ainda não foi salvo.
         public string FilePath { get; internal set; } = "";
+        // Project.Length (Scripting API Summary): fim do último evento da timeline.
+        public Timecode Length
+        {
+            get
+            {
+                long max = 0;
+                foreach (var tr in Tracks)
+                {
+                    if (tr == null)
+                    {
+                        continue;
+                    }
+                    foreach (var ev in tr.Events)
+                    {
+                        if (ev == null)
+                        {
+                            continue;
+                        }
+                        long st = ev.Start?._ticks ?? 0;
+                        long ln = ev.Length?._ticks ?? 0;
+                        long end = ln > 0 && st > long.MaxValue - ln ? long.MaxValue : st + ln;
+                        if (end > max)
+                        {
+                            max = end;
+                        }
+                    }
+                }
+                return Timecode.FromTicks(max);
+            }
+        }
         public Markers Markers { get; } = new Markers();
         // Project.Regions e Project.TrackEventGroups (Groups é o nome antigo)
         public RegionList Regions { get; } = new RegionList();
@@ -3257,7 +3291,14 @@ namespace ScriptPortal.Vegas
                     r = new Renderer { _index = Renderers.Count, Name = (rf.ext ?? "").ToUpperInvariant(), FileExtension = rf.ext ?? "" };
                     Renderers.Add(r);
                 }
-                r.Templates.Add(new RenderTemplate { _format = rf.index, Name = rf.name ?? "", Renderer = r });
+                r.Templates.Add(new RenderTemplate
+                {
+                    _format = rf.index,
+                    Name = rf.name ?? "",
+                    Renderer = r,
+                    VideoStreamCount = rf.video_streams,
+                    AudioStreamCount = rf.audio_streams,
+                });
             }
             Project.Video.Height = snap.height;
             Project.Audio.SampleRate = snap.sample_rate;
@@ -3412,8 +3453,9 @@ namespace ScriptPortal.Vegas
         private delegate int RenderFn(ulong token, IntPtr req, int reqLen, IntPtr outBuf, int outCap);
 
         // Vegas.Render (Scripting API Summary): renderiza o trecho para o arquivo e
-        // espera terminar. O Neoveg renderiza o projeto como estava quando o
-        // script começou (sem as mudanças feitas antes desta chamada).
+        // espera terminar. O estado atual de Mute/Solo das trilhas existentes é
+        // aplicado antes de renderizar; demais alterações da timeline ainda
+        // refletem o projeto como estava quando o script começou.
         public RenderStatus Render(RenderArgs args)
         {
             if (args is null)
@@ -3430,12 +3472,26 @@ namespace ScriptPortal.Vegas
             }
             long start = args.UseSelection ? Ticks(Transport.SelectionStart) : Ticks(args.Start);
             long length = args.UseSelection ? Ticks(Transport.SelectionLength) : Ticks(args.Length);
+            var trackStates = new List<Dictionary<string, object>>();
+            foreach (var tr in Project.Tracks)
+            {
+                if (tr != null && tr._origIndex >= 0)
+                {
+                    trackStates.Add(new Dictionary<string, object>
+                    {
+                        ["orig"] = tr._origIndex,
+                        ["mute"] = tr.Mute,
+                        ["solo"] = tr.Solo,
+                    });
+                }
+            }
             string json = JsonSerializer.Serialize(new Dictionary<string, object>
             {
                 ["output_file"] = args.OutputFile ?? "",
                 ["start"] = start,
                 ["length"] = length,
                 ["format"] = args.RenderTemplate._format,
+                ["track_states"] = trackStates,
             });
             byte[] req = Encoding.UTF8.GetBytes(json);
             IntPtr reqPtr = Marshal.AllocHGlobal(req.Length);
@@ -4218,6 +4274,8 @@ namespace ScriptPortal.Vegas
         public int index { get; set; }
         public string name { get; set; }
         public string ext { get; set; }
+        public int video_streams { get; set; }
+        public int audio_streams { get; set; }
     }
 
     internal sealed class FxParamOut
@@ -5609,7 +5667,7 @@ const MAX_SCRIPT_IMPORTS: usize = 64;
 pub(crate) const MAX_PROBE_PATH_BYTES: usize = 32 * 1024;
 
 /// Maior pedido de render vindo do script.
-pub(crate) const MAX_RENDER_REQUEST_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_RENDER_REQUEST_BYTES: usize = 256 * 1024;
 
 /// Projeto de cada execução, como estava quando o script começou (`Vegas.Render`).
 static RENDER_RUNS: Mutex<BTreeMap<u64, Arc<neoveg_engine::model::Project>>> =
@@ -5619,13 +5677,24 @@ fn render_runs() -> MutexGuard<'static, BTreeMap<u64, Arc<neoveg_engine::model::
     RENDER_RUNS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Pedido de `Vegas.Render`: arquivo, trecho (ticks) e formato (`RenderFormat::ALL`).
+/// Estado atual de Mute/Solo de uma trilha original para `Vegas.Render`.
+#[derive(Deserialize)]
+struct ScriptRenderTrackState {
+    orig: usize,
+    mute: bool,
+    solo: bool,
+}
+
+/// Pedido de `Vegas.Render`: arquivo, trecho (ticks), formato (`RenderFormat::ALL`)
+/// e estado atual de Mute/Solo das trilhas originais.
 #[derive(Deserialize)]
 struct ScriptRenderRequest {
     output_file: String,
     start: i64,
     length: i64,
     format: usize,
+    #[serde(default)]
+    track_states: Vec<ScriptRenderTrackState>,
 }
 
 #[derive(Serialize)]
@@ -5634,9 +5703,9 @@ struct ScriptRenderReply {
     error: String,
 }
 
-/// `Vegas.Render`: renderiza o trecho do projeto (como estava no começo do
-/// script) para o arquivo pedido, com o mesmo motor do `--render`. Responde
-/// `{ok, error}` em JSON; nunca entra em pânico (§0).
+/// `Vegas.Render`: renderiza o trecho do projeto (com o estado atual de
+/// Mute/Solo das trilhas originais) para o arquivo pedido, com o mesmo motor do
+/// `--render`. Responde `{ok, error}` em JSON; nunca entra em pânico (§0).
 pub(crate) fn render_for_script(token: u64, raw: &[u8]) -> Vec<u8> {
     let reply = match render_inner(token, raw) {
         Ok(()) => ScriptRenderReply {
@@ -5655,10 +5724,25 @@ fn render_inner(token: u64, raw: &[u8]) -> Result<(), String> {
     use neoveg_engine::render::{self, RenderFormat, RenderProgress, RenderSettings};
     let req: ScriptRenderRequest =
         serde_json::from_slice(raw).map_err(|e| format!("pedido de render inválido: {e}"))?;
-    let project = render_runs()
+    let base_project = render_runs()
         .get(&token)
         .cloned()
         .ok_or("render fora de uma execução de script")?;
+    let project = if req.track_states.is_empty() {
+        base_project
+    } else {
+        if req.track_states.len() > MAX_SCRIPT_ITEMS {
+            return Err("estado de trilhas no pedido de render excede o limite".into());
+        }
+        let mut p = (*base_project).clone();
+        for st in &req.track_states {
+            if let Some(tr) = p.tracks.get_mut(st.orig) {
+                tr.mute = st.mute;
+                tr.solo = st.solo;
+            }
+        }
+        Arc::new(p)
+    };
     let format = *RenderFormat::ALL
         .get(req.format)
         .ok_or("RenderTemplate desconhecido")?;
@@ -6025,6 +6109,8 @@ fn build_snapshot_ext(
                 index,
                 name: f.name_in(lang).to_string(),
                 ext: f.ext().to_string(),
+                video_streams: i32::from(!f.is_audio_only()),
+                audio_streams: i32::from(f.has_embedded_audio()),
             })
             .collect(),
         extension_paths,
@@ -8646,5 +8732,172 @@ mod csc_rsp_tests {
                 "caminho hostil '{bad:?}' deve ser recusado"
             );
         }
+    }
+
+    fn grava_wav_pcm16(path: &Path, ms: u32, amp: i16) {
+        let n = 48 * ms;
+        let data = n * 2;
+        let mut b = Vec::with_capacity(44 + data as usize);
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        b.extend_from_slice(&1u16.to_le_bytes()); // mono
+        b.extend_from_slice(&48_000u32.to_le_bytes());
+        b.extend_from_slice(&96_000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        for i in 0..n {
+            let phase = (i as f64) * 440.0 * std::f64::consts::TAU / 48_000.0;
+            let s = (phase.sin() * f64::from(amp)).round() as i16;
+            b.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, b).expect("grava wav de teste");
+    }
+
+    fn wav_pico_pcm16(path: &Path) -> i32 {
+        let bytes = std::fs::read(path).expect("lê wav");
+        assert!(bytes.len() >= 44 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE");
+        let mut pos = 12usize;
+        while pos + 8 <= bytes.len() {
+            let tag = &bytes[pos..pos + 4];
+            let len = u32::from_le_bytes([
+                bytes[pos + 4],
+                bytes[pos + 5],
+                bytes[pos + 6],
+                bytes[pos + 7],
+            ]) as usize;
+            let start = pos + 8;
+            let end = start.saturating_add(len).min(bytes.len());
+            if tag == b"data" {
+                return bytes[start..end]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| i32::from(i16::from_le_bytes(c)).abs())
+                    .max()
+                    .unwrap_or(0);
+            }
+            pos = end + (len & 1);
+        }
+        0
+    }
+
+    /// Regressão: antes, `Vegas.Render` ignorava mudanças de `Mute`/`Solo`
+    /// feitas durante o script. Mutar a trilha no pedido precisa silenciar o
+    /// WAV renderizado, e índices hostis ou listas gigantes nunca causam pânico.
+    #[test]
+    fn render_for_script_aplica_mute_e_solo_das_trilhas() {
+        use neoveg_engine::model::{Event, Project, Track, TrackKind};
+        use neoveg_engine::render::RenderFormat;
+
+        let dir =
+            std::env::temp_dir().join(format!("neoveg_render_track_states_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let src_wav = dir.join("tom.wav");
+        grava_wav_pcm16(&src_wav, 300, 12_000);
+        let imp = media::import_file(&src_wav).expect("importa wav");
+
+        let mut p = Project::new_default();
+        let mut a1 = Track::new(TrackKind::Audio, "Voz");
+        a1.events.push(Event::new(
+            &imp.item,
+            Ticks::ZERO,
+            Ticks::from_millis_i64(250),
+        ));
+        let a2 = Track::new(TrackKind::Audio, "Vazia");
+        p.media.push(imp.item);
+        p.tracks = vec![a1, a2];
+
+        let wav_fmt = RenderFormat::ALL
+            .iter()
+            .position(|f| *f == RenderFormat::Wav)
+            .expect("formato WAV");
+        let token = 0x5EED_0001_u64 ^ u64::from(std::process::id());
+        let _guard = ProbeRun::start(token);
+        render_runs().insert(token, Arc::new(p));
+
+        let out_on = dir.join("ativo.wav");
+        let req_on = serde_json::json!({
+            "output_file": out_on.display().to_string(),
+            "start": 0,
+            "length": Ticks::from_millis_i64(200).0,
+            "format": wav_fmt,
+            "track_states": [
+                { "orig": 0, "mute": false, "solo": false },
+                { "orig": 1, "mute": true, "solo": false },
+                { "orig": 999, "mute": true, "solo": false }
+            ]
+        });
+        let rep_on: serde_json::Value =
+            serde_json::from_slice(&render_for_script(token, req_on.to_string().as_bytes()))
+                .unwrap();
+        assert_eq!(rep_on["ok"], true, "{rep_on}");
+        assert!(
+            wav_pico_pcm16(&out_on) > 1000,
+            "trilha ativa precisa ter sinal no WAV"
+        );
+
+        let out_muted = dir.join("mudo.wav");
+        let req_muted = serde_json::json!({
+            "output_file": out_muted.display().to_string(),
+            "start": 0,
+            "length": Ticks::from_millis_i64(200).0,
+            "format": wav_fmt,
+            "track_states": [
+                { "orig": 0, "mute": true, "solo": false },
+                { "orig": 1, "mute": false, "solo": false }
+            ]
+        });
+        let rep_muted: serde_json::Value =
+            serde_json::from_slice(&render_for_script(token, req_muted.to_string().as_bytes()))
+                .unwrap();
+        assert_eq!(rep_muted["ok"], true, "{rep_muted}");
+        assert_eq!(
+            wav_pico_pcm16(&out_muted),
+            0,
+            "trilha mutada antes de Render precisa sair em silêncio"
+        );
+
+        // Solo na trilha vazia também silencia a trilha 0
+        let out_solo = dir.join("solo_vazia.wav");
+        let req_solo = serde_json::json!({
+            "output_file": out_solo.display().to_string(),
+            "start": 0,
+            "length": Ticks::from_millis_i64(200).0,
+            "format": wav_fmt,
+            "track_states": [
+                { "orig": 0, "mute": false, "solo": false },
+                { "orig": 1, "mute": false, "solo": true }
+            ]
+        });
+        let rep_solo: serde_json::Value =
+            serde_json::from_slice(&render_for_script(token, req_solo.to_string().as_bytes()))
+                .unwrap();
+        assert_eq!(rep_solo["ok"], true, "{rep_solo}");
+        assert_eq!(wav_pico_pcm16(&out_solo), 0);
+
+        // Entrada hostil: lista acima de MAX_SCRIPT_ITEMS é recusada sem pânico
+        let too_many: Vec<_> = (0..=MAX_SCRIPT_ITEMS)
+            .map(|i| serde_json::json!({ "orig": i, "mute": false, "solo": false }))
+            .collect();
+        let req_bad = serde_json::json!({
+            "output_file": dir.join("nao.wav").display().to_string(),
+            "start": 0,
+            "length": Ticks::from_millis_i64(100).0,
+            "format": wav_fmt,
+            "track_states": too_many
+        });
+        let rep_bad: serde_json::Value =
+            serde_json::from_slice(&render_for_script(token, req_bad.to_string().as_bytes()))
+                .unwrap();
+        assert_eq!(rep_bad["ok"], false);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

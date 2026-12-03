@@ -3240,4 +3240,434 @@ public class EntryPoint
         assert!(ctx.session.undo.is_empty(), "nada mudou: sem Desfazer");
         assert_eq!(ctx.session.project.tracks[0].fx.len(), 1);
     }
+
+    fn grava_wav_com_tom(path: &Path, ms: u32, amp: i16) {
+        let n = 48 * ms;
+        let data = n * 2;
+        let mut b = Vec::with_capacity(44 + data as usize);
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&48_000u32.to_le_bytes());
+        b.extend_from_slice(&96_000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        for i in 0..n {
+            let phase = (i as f64) * 440.0 * std::f64::consts::TAU / 48_000.0;
+            let s = (phase.sin() * f64::from(amp)).round() as i16;
+            b.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, b).expect("grava wav");
+    }
+
+    fn pico_wav_pcm16(path: &Path) -> i32 {
+        let bytes = std::fs::read(path).expect("lê wav");
+        assert!(bytes.len() >= 44 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE");
+        let mut pos = 12usize;
+        while pos + 8 <= bytes.len() {
+            let tag = &bytes[pos..pos + 4];
+            let len = u32::from_le_bytes([
+                bytes[pos + 4],
+                bytes[pos + 5],
+                bytes[pos + 6],
+                bytes[pos + 7],
+            ]) as usize;
+            let start = pos + 8;
+            let end = start.saturating_add(len).min(bytes.len());
+            if tag == b"data" {
+                return bytes[start..end]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| i32::from(i16::from_le_bytes(c)).abs())
+                    .max()
+                    .unwrap_or(0);
+            }
+            pos = end + (len & 1);
+        }
+        0
+    }
+
+    struct RespondedorFn<F: Fn(ScriptUiRequest) -> ScriptUiReply + Send + Sync>(F);
+
+    impl<F: Fn(ScriptUiRequest) -> ScriptUiReply + Send + Sync> ScriptUi for RespondedorFn<F> {
+        fn request(&self, request: ScriptUiRequest) -> ScriptUiReply {
+            (self.0)(request)
+        }
+    }
+
+    /// `Project.Length` devolve o fim do último evento da timeline (ou zero se
+    /// vazia) e `RenderTemplate.VideoStreamCount`/`AudioStreamCount` separam
+    /// formatos só de áudio dos formatos com vídeo.
+    #[test]
+    fn script_le_project_length_e_stream_counts_de_render_template() {
+        let p = projeto_com_eventos();
+        let corpo = r#"
+        if (vegas.Project.Length != Timecode.FromSeconds(8))
+            throw new System.Exception("Project.Length esperado 8s, obtido " + vegas.Project.Length);
+        var wav = vegas.Renderers.FindByFileExtension("wav").Templates[0];
+        if (wav.VideoStreamCount != 0 || wav.AudioStreamCount != 1)
+            throw new System.Exception("WAV streams: " + wav.VideoStreamCount + "/" + wav.AudioStreamCount);
+        var avi = vegas.Renderers.FindByFileExtension("avi").Templates[0];
+        if (avi.VideoStreamCount != 1 || avi.AudioStreamCount != 1)
+            throw new System.Exception("AVI streams: " + avi.VideoStreamCount + "/" + avi.AudioStreamCount);"#;
+        let Some((ctx, r)) = roda_script("proj_len", corpo, p) else {
+            return;
+        };
+        r.unwrap();
+        assert!(ctx.session.undo.is_empty());
+    }
+
+    /// Regressão de ponta a ponta: mutar uma trilha antes de `vegas.Render`
+    /// silencia o WAV renderizado e restaurar o `Mute` deixa o projeto intacto.
+    #[test]
+    fn script_render_respeita_mute_alterado_antes_do_render() {
+        use neoveg_engine::model::{Event, Track, TrackKind};
+        use neoveg_engine::time::Ticks;
+        let Ok(env) = find_dotnet_env() else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("neoveg_render_mute_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let src = dir.join("tom.wav");
+        grava_wav_com_tom(&src, 400, 12_000);
+        let imp = neoveg_engine::media::import_file(&src).expect("importa wav");
+        let mut p = Project::new_default();
+        let mut a1 = Track::new(TrackKind::Audio, "Voz");
+        a1.events.push(Event::new(
+            &imp.item,
+            Ticks::ZERO,
+            Ticks::from_millis_i64(300),
+        ));
+        p.media.push(imp.item);
+        p.tracks = vec![a1];
+
+        let out_on = dir.join("on.wav");
+        let out_off = dir.join("off.wav");
+        let on_s = out_on.display().to_string();
+        let off_s = out_off.display().to_string();
+        let corpo = format!(
+            r#"
+        var wav = vegas.Renderers.FindByFileExtension("wav").Templates[0];
+        var len = Timecode.FromMilliseconds(250);
+        var tr = vegas.Project.Tracks[0];
+        if (vegas.Render(new RenderArgs {{ OutputFile = @"{on_s}", Start = new Timecode(), Length = len, RenderTemplate = wav }}) != RenderStatus.Complete)
+            throw new System.Exception("render on: " + vegas.LastRenderError);
+        tr.Mute = true;
+        if (vegas.Render(new RenderArgs {{ OutputFile = @"{off_s}", Start = new Timecode(), Length = len, RenderTemplate = wav }}) != RenderStatus.Complete)
+            throw new System.Exception("render off: " + vegas.LastRenderError);
+        tr.Mute = false;"#
+        );
+        let Some((ctx, r)) = roda_script("render_mute", &corpo, p) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        r.unwrap();
+        assert!(pico_wav_pcm16(&out_on) > 1000, "WAV ativo deve ter áudio");
+        assert_eq!(pico_wav_pcm16(&out_off), 0, "WAV mutado deve ser silêncio");
+        assert!(ctx.session.undo.is_empty(), "Mute restaurado não gera Undo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Os scripts de fábrica em `scripts/` existem, compilam e executam de ponta
+    /// a ponta: `AgruparEventosVideoEAudio.cs`, `RenderizarEmLote.cs` (por
+    /// região, via camada de Forms) e `RenderizarTrilhasDeAudio.cs` (isolando
+    /// cada stem com verificação real de energia PCM e restauração de Mute).
+    #[test]
+    fn scripts_de_fabrica_compilam_e_funcionam() {
+        use neoveg_engine::model::{Event, Region, Track, TrackKind};
+        use neoveg_engine::time::Ticks;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+        let mut names: Vec<String> = std::fs::read_dir(&scripts_dir)
+            .expect("pasta scripts/")
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                (p.extension().and_then(|s| s.to_str()) == Some("cs"))
+                    .then(|| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .flatten()
+            })
+            .collect();
+        names.sort();
+        for expected in [
+            "AgruparEventosVideoEAudio.cs",
+            "RenderizarEmLote.cs",
+            "RenderizarTrilhasDeAudio.cs",
+        ] {
+            assert!(
+                names.iter().any(|n| n == expected),
+                "falta {expected} em {names:?}"
+            );
+        }
+
+        let Ok(env) = find_dotnet_env() else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+
+        // 1) AgruparEventosVideoEAudio.cs: agrupa o par alinhado em 0 s e não
+        // mexe no evento de vídeo solto em 5 s; Desfazer reverte o grupo.
+        {
+            let mut ctx = ScriptContext::new(projeto_com_eventos());
+            run_cs_script(&scripts_dir.join("AgruparEventosVideoEAudio.cs"), &mut ctx).unwrap();
+            let pr = &ctx.session.project;
+            let gv = pr.tracks[0].events[0].group.expect("V1[0] agrupado");
+            assert_eq!(
+                pr.tracks[1].events[0].group,
+                Some(gv),
+                "A1[0] no mesmo grupo"
+            );
+            assert_eq!(
+                pr.tracks[0].events[1].group, None,
+                "V1[1] sem par fica solto"
+            );
+            assert_eq!(ctx.session.undo.len(), 1);
+            ctx.execute("edit.undo").unwrap();
+            assert_eq!(ctx.session.project.tracks[0].events[0].group, None);
+        }
+
+        let dir = std::env::temp_dir().join(format!("neoveg_scripts_fab_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let tone_wav = dir.join("voz.wav");
+        let silence_wav = dir.join("fundo.wav");
+        grava_wav_com_tom(&tone_wav, 600, 12_000);
+        grava_wav_com_tom(&silence_wav, 600, 0);
+        let imp_tone = neoveg_engine::media::import_file(&tone_wav).expect("importa tom");
+        let imp_sil = neoveg_engine::media::import_file(&silence_wav).expect("importa silêncio");
+
+        // 2) RenderizarEmLote.cs: escolhe "Cada região", troca o formato para
+        // WAV usando os botões Remover/Adicionar e renderiza 2 regiões.
+        {
+            let batch_out = dir.join("lote");
+            std::fs::create_dir_all(&batch_out).unwrap();
+            let mut p = Project::new_default();
+            let mut a1 = Track::new(TrackKind::Audio, "Voz");
+            a1.events.push(Event::new(
+                &imp_tone.item,
+                Ticks::ZERO,
+                Ticks::from_millis_i64(500),
+            ));
+            p.media.push(imp_tone.item.clone());
+            p.tracks = vec![a1];
+            p.regions = vec![
+                Region {
+                    id: neoveg_engine::model::new_id(),
+                    start: Ticks::ZERO,
+                    end: Ticks::from_millis_i64(200),
+                    label: "Abertura".into(),
+                },
+                Region {
+                    id: neoveg_engine::model::new_id(),
+                    start: Ticks::from_millis_i64(250),
+                    end: Ticks::from_millis_i64(450),
+                    label: "Bloco 2".into(),
+                },
+            ];
+
+            let step = AtomicUsize::new(0);
+            let batch_out_s = batch_out.display().to_string();
+            let ui = std::sync::Arc::new(RespondedorFn(move |req| match req {
+                ScriptUiRequest::Form(f) => {
+                    let round = step.fetch_add(1, Ordering::SeqCst);
+                    let mut vals: Vec<ControlValue> = f
+                        .controls
+                        .iter()
+                        .map(|c| ControlValue {
+                            id: c.id,
+                            text: c.text.clone(),
+                            checked: c.checked,
+                            selected: c.selected,
+                            value: c.value,
+                        })
+                        .collect();
+                    let mut btn_remove = None;
+                    let mut btn_add = None;
+                    let mut btn_ok = None;
+                    let mut first_tb = true;
+                    for (c, v) in f.controls.iter().zip(vals.iter_mut()) {
+                        match c.kind {
+                            Some(ControlKind::TextBox) if first_tb => {
+                                v.text = batch_out_s.clone();
+                                first_tb = false;
+                            }
+                            Some(ControlKind::RadioButton) => {
+                                v.checked = c.text.starts_with("Cada região");
+                            }
+                            Some(ControlKind::ComboBox) => {
+                                if let Some(idx) =
+                                    c.items.iter().position(|it| it.starts_with("[WAV]"))
+                                {
+                                    v.selected = idx as i32;
+                                }
+                            }
+                            Some(ControlKind::ListBox) => {
+                                v.selected = 0;
+                            }
+                            Some(ControlKind::Button) => match c.text.as_str() {
+                                "Remover" => btn_remove = Some(c.id),
+                                "Adicionar" => btn_add = Some(c.id),
+                                "Renderizar" => btn_ok = Some(c.id),
+                                _ => {}
+                            },
+                            _ => {}
+                        }
+                    }
+                    let clicked = match round {
+                        0 => btn_remove,
+                        1 => btn_add,
+                        _ => btn_ok,
+                    };
+                    ScriptUiReply::Form {
+                        closed: false,
+                        result: None,
+                        clicked,
+                        values: vals,
+                    }
+                }
+                _ => ScriptUiReply::NoUi,
+            }));
+            let opts = ScriptRunOptions {
+                ui: Some(ui),
+                force_forms_shim: true,
+            };
+            let mut ctx = ScriptContext::new(p);
+            let msgs = run_cs_script_on_session_with(
+                &scripts_dir.join("RenderizarEmLote.cs"),
+                &mut ctx.session,
+                &opts,
+            )
+            .unwrap();
+            assert!(
+                msgs.iter().any(|m| m.contains("2 arquivo(s) concluído(s)")),
+                "{msgs:?}"
+            );
+            let r1 = batch_out.join("lote_01_Abertura.wav");
+            let r2 = batch_out.join("lote_02_Bloco 2.wav");
+            assert!(r1.is_file(), "esperava {}", r1.display());
+            assert!(r2.is_file(), "esperava {}", r2.display());
+            assert!(pico_wav_pcm16(&r1) > 1000);
+            assert!(pico_wav_pcm16(&r2) > 1000);
+        }
+
+        // 3) RenderizarTrilhasDeAudio.cs: 3 trilhas (Voz com tom, Fundo em
+        // silêncio e Muda já mutada). Só Voz e Fundo são exportadas; Voz tem
+        // áudio, Fundo sai em silêncio e o Mute original é restaurado.
+        {
+            let stems_out = dir.join("stems");
+            std::fs::create_dir_all(&stems_out).unwrap();
+            let mut p = Project::new_default();
+            let mut a1 = Track::new(TrackKind::Audio, "Voz");
+            a1.events.push(Event::new(
+                &imp_tone.item,
+                Ticks::ZERO,
+                Ticks::from_millis_i64(300),
+            ));
+            let mut a2 = Track::new(TrackKind::Audio, "Fundo");
+            a2.events.push(Event::new(
+                &imp_sil.item,
+                Ticks::ZERO,
+                Ticks::from_millis_i64(300),
+            ));
+            let mut a3 = Track::new(TrackKind::Audio, "Muda");
+            a3.mute = true;
+            a3.events.push(Event::new(
+                &imp_tone.item,
+                Ticks::ZERO,
+                Ticks::from_millis_i64(300),
+            ));
+            p.media.push(imp_tone.item);
+            p.media.push(imp_sil.item);
+            p.tracks = vec![a1, a2, a3];
+
+            let stems_out_s = stems_out.display().to_string();
+            let ui = std::sync::Arc::new(RespondedorFn(move |req| match req {
+                ScriptUiRequest::Form(f) => {
+                    let mut vals: Vec<ControlValue> = f
+                        .controls
+                        .iter()
+                        .map(|c| ControlValue {
+                            id: c.id,
+                            text: c.text.clone(),
+                            checked: c.checked,
+                            selected: c.selected,
+                            value: c.value,
+                        })
+                        .collect();
+                    let mut btn_ok = None;
+                    let mut first_tb = true;
+                    for (c, v) in f.controls.iter().zip(vals.iter_mut()) {
+                        match c.kind {
+                            Some(ControlKind::TextBox) if first_tb => {
+                                v.text = stems_out_s.clone();
+                                first_tb = false;
+                            }
+                            Some(ControlKind::Button) if c.text == "Renderizar" => {
+                                btn_ok = Some(c.id);
+                            }
+                            _ => {}
+                        }
+                    }
+                    ScriptUiReply::Form {
+                        closed: false,
+                        result: None,
+                        clicked: btn_ok,
+                        values: vals,
+                    }
+                }
+                _ => ScriptUiReply::NoUi,
+            }));
+            let opts = ScriptRunOptions {
+                ui: Some(ui),
+                force_forms_shim: true,
+            };
+            let mut ctx = ScriptContext::new(p);
+            let msgs = run_cs_script_on_session_with(
+                &scripts_dir.join("RenderizarTrilhasDeAudio.cs"),
+                &mut ctx.session,
+                &opts,
+            )
+            .unwrap();
+            assert!(
+                msgs.iter().any(|m| m.contains("2 trilha(s) exportada(s)")),
+                "{msgs:?}"
+            );
+            let s1 = stems_out.join("stem_01_Voz.wav");
+            let s2 = stems_out.join("stem_02_Fundo.wav");
+            let s3 = stems_out.join("stem_03_Muda.wav");
+            assert!(s1.is_file(), "stem Voz ausente");
+            assert!(s2.is_file(), "stem Fundo ausente");
+            assert!(!s3.exists(), "trilha muda deve ser ignorada");
+            assert!(pico_wav_pcm16(&s1) > 1000, "stem Voz precisa ter sinal");
+            assert_eq!(
+                pico_wav_pcm16(&s2),
+                0,
+                "stem Fundo precisa sair isolado em silêncio"
+            );
+            assert!(!ctx.session.project.tracks[0].mute);
+            assert!(!ctx.session.project.tracks[1].mute);
+            assert!(
+                ctx.session.project.tracks[2].mute,
+                "Mute original restaurado"
+            );
+            assert!(ctx.session.undo.is_empty(), "stems não deixam Undo sujo");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
