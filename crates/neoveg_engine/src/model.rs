@@ -691,6 +691,10 @@ pub struct Project {
     /// Mapeamento de pastas de trabalho do projeto (item 14 do roadmap).
     #[serde(default, skip_serializing_if = "WorkFolders::is_empty")]
     pub work_folders: WorkFolders,
+    /// Efeitos aplicados diretamente a itens da Mídia do Projeto (`Media.Effects`,
+    /// manual do VEGAS Pro: *Media FX*, ex.: Timecode por mídia).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub media_fx: std::collections::BTreeMap<Id, Vec<FxInstance>>,
 }
 
 fn default_format_version() -> u32 {
@@ -1475,6 +1479,18 @@ impl Project {
         self.media.iter().find(|m| m.id == id)
     }
 
+    pub fn media_fx(&self, id: Id) -> &[FxInstance] {
+        self.media_fx.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn set_media_fx(&mut self, id: Id, fx: Vec<FxInstance>) {
+        if fx.is_empty() {
+            self.media_fx.remove(&id);
+        } else {
+            self.media_fx.insert(id, fx);
+        }
+    }
+
     pub fn find_event(&self, id: Id) -> Option<(usize, usize)> {
         for (ti, t) in self.tracks.iter().enumerate() {
             if let Some(ei) = t.events.iter().position(|e| e.id == id) {
@@ -1830,6 +1846,9 @@ impl Project {
         for x in &self.media {
             m = m.max(x.id);
         }
+        for f in self.media_fx.values().flatten() {
+            m = m.max(f.id);
+        }
         for n in &self.project_notes {
             m = m.max(n.id);
         }
@@ -2098,6 +2117,15 @@ impl Project {
         let mut seen_events = std::collections::HashSet::new();
         // ids de mídia do projeto: takes alternativos sem mídia são descartados
         let media_ids: std::collections::HashSet<Id> = self.media.iter().map(|m| m.id).collect();
+        self.media_fx.retain(|id, list| {
+            if !media_ids.contains(id) {
+                return false;
+            }
+            for f in list.iter_mut() {
+                sanitize_fx(f);
+            }
+            !list.is_empty()
+        });
         sanitize_tracks_slice(
             &mut self.tracks,
             &mut seen_tracks,
@@ -5184,6 +5212,8 @@ pub enum FxKind {
     MotionBlur,
     TinyPlanet,
     AutoLooks,
+    /// Sobreposição de código de tempo SMPTE (`HH:MM:SS:FF` / Drop-Frame).
+    Timecode,
     // áudio
     Gain,
     ParametricEq,
@@ -5612,7 +5642,8 @@ impl FxKind {
             | FxKind::BlackBarFill
             | FxKind::PictureInPicture
             | FxKind::CookieCutter
-            | FxKind::Crop => Some(FxCategory::Composite),
+            | FxKind::Crop
+            | FxKind::Timecode => Some(FxCategory::Composite),
             FxKind::MaskGenerator => Some(FxCategory::Key),
             FxKind::Gain
             | FxKind::ParametricEq
@@ -5630,7 +5661,7 @@ impl FxKind {
         }
     }
 
-    pub const VIDEO: [FxKind; 59] = [
+    pub const VIDEO: [FxKind; 60] = [
         FxKind::BrightnessContrast,
         FxKind::HslAdjust,
         FxKind::ColorCorrector,
@@ -5690,9 +5721,10 @@ impl FxKind {
         FxKind::MotionBlur,
         FxKind::TinyPlanet,
         FxKind::AutoLooks,
+        FxKind::Timecode,
     ];
     /// Efeitos complementares implementados em `engine::vfx_extra`.
-    pub const VIDEO_EXTRA: [FxKind; 39] = [
+    pub const VIDEO_EXTRA: [FxKind; 40] = [
         FxKind::WhiteBalance,
         FxKind::ColorBalance,
         FxKind::SaturationAdjust,
@@ -5732,6 +5764,7 @@ impl FxKind {
         FxKind::MotionBlur,
         FxKind::TinyPlanet,
         FxKind::AutoLooks,
+        FxKind::Timecode,
     ];
     pub const AUDIO: [FxKind; 11] = [
         FxKind::Gain,
@@ -5812,6 +5845,7 @@ impl FxKind {
             FxKind::MotionBlur => "MotionBlur",
             FxKind::TinyPlanet => "TinyPlanet",
             FxKind::AutoLooks => "AutoLooks",
+            FxKind::Timecode => "Timecode",
             FxKind::Gain => "Gain",
             FxKind::ParametricEq => "ParametricEq",
             FxKind::HighPass => "HighPass",
@@ -5897,6 +5931,7 @@ impl FxKind {
             FxKind::MotionBlur => "Desfoque de Movimento",
             FxKind::TinyPlanet => "Pequeno Planeta 360°",
             FxKind::AutoLooks => "Looks Automáticos",
+            FxKind::Timecode => "Timecode",
             FxKind::Gain => "Ganho",
             FxKind::ParametricEq => "EQ Paramétrico",
             FxKind::HighPass => "Passa-Altas",
@@ -6432,6 +6467,17 @@ impl FxKind {
                             0.0,
                         ),
                         p("Intensidade", 0.0, 1.0, 0.75),
+                    ]
+                }
+            }
+            FxKind::Timecode => {
+                const {
+                    &[
+                        p("Posição X (%)", 0.0, 100.0, 50.0),
+                        p("Posição Y (%)", 0.0, 100.0, 88.0),
+                        p("Escala (%)", 25.0, 400.0, 100.0),
+                        p("Fundo (%)", 0.0, 100.0, 70.0),
+                        tg("Drop-Frame", 0.0),
                     ]
                 }
             }

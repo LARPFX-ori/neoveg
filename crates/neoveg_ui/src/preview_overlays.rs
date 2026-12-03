@@ -245,6 +245,10 @@ pub fn resolve_closed_caption(
         }
     }
     // 2. Procura o marcador de comando mais recente antes/em `t` (até 5 s).
+    // Aceita tanto prefixo explícito no texto (`CC1:...`..`CC4:...`) quanto
+    // `command_type` compatível com `MarkerCommandType` (`CEA608CC1`..`CEA608CC4`,
+    // `CEA708`, `TEXT`/`CAPTION` no canal CC1). Um marcador do canal com texto
+    // vazio limpa a legenda a partir daquele ponto.
     let max_age = neoveg_engine::model::Ticks::from_secs_i64(5);
     let mut best: Option<(neoveg_engine::model::Ticks, String)> = None;
     for m in &project.markers {
@@ -254,18 +258,41 @@ pub fn resolve_closed_caption(
         if t - m.t > max_age {
             continue;
         }
-        let text = if !m.command_arg.trim().is_empty() {
-            m.command_arg.trim()
-        } else {
-            m.label.trim()
+        let arg = m.command_arg.trim();
+        let raw_text = if !arg.is_empty() { arg } else { m.label.trim() };
+        let ctype = m.command_type.trim();
+        let type_matches = match channel {
+            ClosedCaptionChannel::Cc1 => {
+                ctype.eq_ignore_ascii_case("CEA608CC1")
+                    || ctype.eq_ignore_ascii_case("CC1")
+                    || ctype.eq_ignore_ascii_case("CEA708")
+            }
+            ClosedCaptionChannel::Cc2 => {
+                ctype.eq_ignore_ascii_case("CEA608CC2") || ctype.eq_ignore_ascii_case("CC2")
+            }
+            ClosedCaptionChannel::Cc3 => {
+                ctype.eq_ignore_ascii_case("CEA608CC3") || ctype.eq_ignore_ascii_case("CC3")
+            }
+            ClosedCaptionChannel::Cc4 => {
+                ctype.eq_ignore_ascii_case("CEA608CC4") || ctype.eq_ignore_ascii_case("CC4")
+            }
+            ClosedCaptionChannel::Off => false,
         };
-        if let Some(rest) = strip_cc_prefix(text, tag) {
-            if !rest.is_empty() && best.as_ref().is_none_or(|(bt, _)| m.t >= *bt) {
-                best = Some((m.t, rest.chars().take(160).collect()));
+        let resolved = if let Some(rest) = strip_cc_prefix(raw_text, tag) {
+            Some(rest.chars().take(160).collect::<String>())
+        } else if type_matches && !has_any_cc_prefix(raw_text) {
+            // `command_arg` vazio num marcador CEA608CC* limpa a legenda ativa.
+            Some(arg.chars().take(160).collect::<String>())
+        } else {
+            None
+        };
+        if let Some(txt) = resolved {
+            if best.as_ref().is_none_or(|(bt, _)| m.t >= *bt) {
+                best = Some((m.t, txt));
             }
         }
     }
-    best.map(|(_, s)| s)
+    best.and_then(|(_, s)| (!s.is_empty()).then_some(s))
 }
 
 fn has_any_cc_prefix(s: &str) -> bool {
@@ -540,6 +567,61 @@ mod tests {
         assert_eq!(
             resolve_closed_caption(&p, t, ClosedCaptionChannel::Cc4),
             None
+        );
+    }
+
+    #[test]
+    fn legendas_fechadas_command_markers_cea608_e_limpeza() {
+        let mut p = neoveg_engine::model::Project::new_default();
+        p.markers.push(neoveg_engine::model::Marker {
+            id: 10,
+            t: neoveg_engine::model::Ticks::from_secs_i64(1),
+            label: "Fala 1".into(),
+            kind: neoveg_engine::model::MarkerKind::Command,
+            command_type: "CEA608CC1".into(),
+            command_arg: "Primeira legenda".into(),
+        });
+        p.markers.push(neoveg_engine::model::Marker {
+            id: 11,
+            t: neoveg_engine::model::Ticks::from_secs_i64(3),
+            label: String::new(),
+            kind: neoveg_engine::model::MarkerKind::Command,
+            command_type: "CEA608CC1".into(),
+            command_arg: String::new(),
+        });
+        p.markers.push(neoveg_engine::model::Marker {
+            id: 12,
+            t: neoveg_engine::model::Ticks::from_secs_i64(2),
+            label: "Canal 2".into(),
+            kind: neoveg_engine::model::MarkerKind::Command,
+            command_type: "CEA608CC2".into(),
+            command_arg: "Segundo canal".into(),
+        });
+        assert_eq!(
+            resolve_closed_caption(
+                &p,
+                neoveg_engine::model::Ticks::from_secs_i64(2),
+                ClosedCaptionChannel::Cc1
+            )
+            .as_deref(),
+            Some("Primeira legenda")
+        );
+        assert_eq!(
+            resolve_closed_caption(
+                &p,
+                neoveg_engine::model::Ticks::from_secs_i64(4),
+                ClosedCaptionChannel::Cc1
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_closed_caption(
+                &p,
+                neoveg_engine::model::Ticks::from_secs_i64(2),
+                ClosedCaptionChannel::Cc2
+            )
+            .as_deref(),
+            Some("Segundo canal")
         );
     }
 
