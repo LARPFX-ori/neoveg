@@ -902,10 +902,7 @@ mod macos_impl {
         if out.is_empty() {
             bail!("ExtAudioFile não retornou amostras");
         }
-        Ok((
-            AudioData::from_interleaved(sr, ch as usize, &out),
-            truncated,
-        ))
+        Ok((AudioData::from_interleaved(sr, ch as usize, out), truncated))
     }
 
     pub fn open_media(path: &Path) -> Result<SystemLoaded> {

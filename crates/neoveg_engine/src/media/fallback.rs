@@ -16,7 +16,7 @@
 //! nativas (`vaapi`, `videotoolbox`), permitindo validação contínua em todas
 //! as plataformas.
 
-use crate::media::audio::{AudioData, MAX_SAMPLES};
+use crate::media::audio::{reserve_samples, AudioData, MAX_SAMPLES};
 use crate::media::demux::{self, DemuxSample, DemuxTrack, TrackKind};
 use crate::media::ffv1::Ffv1Decoder;
 use crate::media::system::{SystemLoaded, SystemVideoReader};
@@ -691,7 +691,7 @@ fn decode_fallback_audio(
         if out.is_empty() {
             bail!("nenhuma amostra PCM decodificada");
         }
-        return Ok((AudioData::from_interleaved(sr, ch, &out), truncated));
+        return Ok((AudioData::from_interleaved(sr, ch, out), truncated));
     }
 
     // 2. FLAC em MKV/MP4 (`A_FLAC` / `fLaC`)
@@ -734,7 +734,7 @@ fn decode_fallback_audio(
             bail!("FLAC embutido sem amostras");
         }
         return Ok((
-            AudioData::from_interleaved(info.sample_rate, info.channels as usize, &out),
+            AudioData::from_interleaved(info.sample_rate, info.channels as usize, out),
             truncated,
         ));
     }
@@ -831,7 +831,7 @@ fn decode_fallback_audio(
             AudioData::from_interleaved(
                 ident.audio_sample_rate,
                 usize::from(ident.audio_channels).max(1),
-                &out,
+                out,
             ),
             truncated,
         ));
@@ -900,6 +900,11 @@ fn decode_fallback_audio(
                     skip_samples -= drop_n;
                     pcm = pcm.get(drop_n..).unwrap_or(&[]);
                 }
+                // sem memória para o pacote: corta o áudio aqui em vez de abortar (§0)
+                if !reserve_samples(&mut out, pcm.len()) {
+                    truncated = true;
+                    break;
+                }
                 for &v in pcm {
                     out.push(if v.is_finite() {
                         v.clamp(-4.0, 4.0)
@@ -933,7 +938,7 @@ fn decode_fallback_audio(
                 }
             }
             Ok((
-                AudioData::from_interleaved(rate, chans.max(1), &out),
+                AudioData::from_interleaved(rate, chans.max(1), out),
                 truncated,
             ))
         })
@@ -1144,7 +1149,7 @@ fn decode_adts_bytes(data: &[u8]) -> Result<(AudioData, bool)> {
         if out.is_empty() || rate == 0 {
             bail!("AAC ADTS sem amostras decodificadas");
         }
-        Ok((AudioData::from_interleaved(rate, chans, &out), truncated))
+        Ok((AudioData::from_interleaved(rate, chans, out), truncated))
     })
     .map_err(|e| anyhow!(e))?
 }

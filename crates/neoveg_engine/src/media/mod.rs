@@ -1087,7 +1087,7 @@ fn load_entry_inner(
                 let mut rd = avi::AviReader::open(&p)?;
                 let audio = match rd.read_audio()? {
                     Some((sr, ch, s)) if !s.is_empty() => {
-                        Some(Arc::new(AudioData::from_interleaved(sr, ch as usize, &s)))
+                        Some(Arc::new(AudioData::from_interleaved(sr, ch as usize, s)))
                     }
                     _ => None,
                 };

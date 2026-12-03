@@ -65,8 +65,14 @@ impl AudioData {
         a
     }
 
-    pub fn from_interleaved(sample_rate: u32, channels: usize, samples: &[f32]) -> Self {
+    /// Áudio intercalado com `channels` canais, guardado em estéreo. Estéreo
+    /// reaproveita o próprio vetor: uma gravação longa não ocupa a memória
+    /// duas vezes ao abrir.
+    pub fn from_interleaved(sample_rate: u32, channels: usize, samples: Vec<f32>) -> Self {
         let ch = channels.max(1);
+        if ch == 2 {
+            return Self::from_stereo(sample_rate, samples);
+        }
         let frames = samples.len() / ch;
         let mut data = Vec::with_capacity(frames * 2);
         for f in 0..frames {
@@ -223,11 +229,14 @@ fn finalize_audio(sr: u32, ch: usize, samples: Vec<f32>) -> Result<AudioData> {
     if samples.len() >= MAX_SAMPLES {
         crate::util::log_warn("áudio truncado: arquivo excede o limite de duração em memória");
     }
-    if ch == 2 {
-        Ok(AudioData::from_stereo(sr, samples))
-    } else {
-        Ok(AudioData::from_interleaved(sr, ch, &samples))
-    }
+    Ok(AudioData::from_interleaved(sr, ch, samples))
+}
+
+/// Abre espaço para mais `additional` amostras sem abortar o processo quando
+/// falta memória (§0): o Rust aborta numa alocação que falha, sem pânico nem
+/// `crash.log`. Tenta crescer dobrando e, se não couber, só o necessário.
+pub(crate) fn reserve_samples(buf: &mut Vec<f32>, additional: usize) -> bool {
+    buf.try_reserve(additional).is_ok() || buf.try_reserve_exact(additional).is_ok()
 }
 
 pub fn decode_file(path: &Path) -> Result<AudioData> {
@@ -478,8 +487,23 @@ mod tests {
         );
         assert_eq!(a.channel_range(WaveChannel::Mix, t(0), t(4096)), (0.0, 0.0));
         assert!(!a.mono_source);
-        let m = AudioData::from_interleaved(48_000, 1, &[0.25; 512]);
+        let m = AudioData::from_interleaved(48_000, 1, vec![0.25; 512]);
         assert!(m.mono_source);
+    }
+
+    /// Gravação longa (reunioes.neoveg): o áudio estéreo não é copiado ao
+    /// abrir, e pedir memória demais vira `false` em vez de abortar o processo.
+    #[test]
+    fn audio_longo_nao_dobra_a_memoria_nem_aborta() {
+        let v = vec![0.1_f32; 4096];
+        let ptr = v.as_ptr();
+        let a = AudioData::from_interleaved(48_000, 2, v);
+        assert_eq!(a.data.as_ptr(), ptr, "estéreo reaproveita o vetor");
+        assert!(!a.mono_source);
+        let mut buf: Vec<f32> = Vec::new();
+        assert!(reserve_samples(&mut buf, 1024));
+        assert!(buf.capacity() >= 1024);
+        assert!(!reserve_samples(&mut buf, usize::MAX / 2), "sem abortar");
     }
 
     #[test]
