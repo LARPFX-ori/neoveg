@@ -4672,6 +4672,49 @@ pub struct TransitionSpec {
     pub softness: f32,
 }
 
+/// Remapeamento de canais estéreo de um evento de áudio (manual do VEGAS Pro:
+/// menu de contexto *Canais* / `AudioEvent.Channels` na Scripting API).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AudioChannelMode {
+    /// Estéreo normal (ambos os canais sem alteração).
+    #[default]
+    Both,
+    /// Somente canal esquerdo (replica L em L e R — VEGAS: Left Only / DisableRight).
+    LeftOnly,
+    /// Somente canal direito (replica R em L e R — VEGAS: Right Only / DisableLeft).
+    RightOnly,
+    /// Combina ambos os canais em mono `(L + R) / 2` (VEGAS: Combine / Mono).
+    Combine,
+    /// Troca esquerdo e direito (VEGAS: Swap / Flip).
+    Swap,
+    /// Silencia o canal esquerdo mantendo o direito (VEGAS: MuteLeft).
+    MuteLeft,
+    /// Silencia o canal direito mantendo o esquerdo (VEGAS: MuteRight).
+    MuteRight,
+}
+
+impl AudioChannelMode {
+    #[inline]
+    pub fn apply(self, l: f32, r: f32) -> (f32, f32) {
+        match self {
+            Self::Both => (l, r),
+            Self::LeftOnly => (l, l),
+            Self::RightOnly => (r, r),
+            Self::Combine => {
+                let m = 0.5 * (l + r);
+                (m, m)
+            }
+            Self::Swap => (r, l),
+            Self::MuteLeft => (0.0, r),
+            Self::MuteRight => (l, 0.0),
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Both
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Event {
     pub id: Id,
@@ -4777,6 +4820,9 @@ pub struct Event {
     /// durante `[start, end]`, sem precisar de mídia própria.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_adjustment: bool,
+    /// Remapeamento de canais estéreo de eventos de áudio (`ChannelRemapping`).
+    #[serde(default, skip_serializing_if = "AudioChannelMode::is_default")]
+    pub audio_channels: AudioChannelMode,
 }
 
 /// Um take de um evento: a mídia, onde ela começa e o nome do take.
@@ -4833,6 +4879,7 @@ impl Event {
             blend: None,
             envelopes: vec![],
             is_adjustment: false,
+            audio_channels: AudioChannelMode::Both,
         }
     }
 
@@ -4877,6 +4924,7 @@ impl Event {
             blend: None,
             envelopes: vec![],
             is_adjustment: true,
+            audio_channels: AudioChannelMode::Both,
         }
     }
 

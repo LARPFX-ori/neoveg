@@ -6,8 +6,8 @@ use neoveg_common::error::NeovegError;
 use neoveg_engine::commands::{run_command, CommandHost, HeadlessHost};
 use neoveg_engine::media;
 use neoveg_engine::model::{
-    Curve, EnvKind, EnvPoint, Envelope, FxInstance, FxKind, Marker, MediaItem, MediaSource, Take,
-    Track, TrackKind,
+    AudioChannelMode, Curve, EnvKind, EnvPoint, Envelope, FxInstance, FxKind, Keyframe, Keyframes,
+    Marker, MediaItem, MediaSource, PanCropKey, Take, Track, TrackKind,
 };
 use neoveg_engine::session::{EditorSession, MAX_UNDO};
 use neoveg_engine::takes;
@@ -26,6 +26,22 @@ const MAX_DIAGNOSTIC_CHARS: usize = 1200;
 const MAX_SCRIPT_ITEMS: usize = 4096;
 static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_DLL: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+
+/// Quadro-chave de Pan/Crop como o script o vê (`VideoMotionKeyframe`).
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct ScriptPanCropKeySnap {
+    t: i64,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    rot: f32,
+    ratio: f32,
+    flip_h: bool,
+    flip_v: bool,
+    smoothness: f32,
+    curve: String,
+}
 
 #[derive(Serialize)]
 struct ScriptEventSnap {
@@ -46,6 +62,14 @@ struct ScriptEventSnap {
     rate_den: u64,
     /// Grupo do evento (`TrackEvent.Group`); 0 = fora de grupo.
     group: u64,
+    /// Remapeamento de canais de áudio (`AudioEvent.Channels`).
+    channels: &'static str,
+    /// Manter proporção do evento de vídeo (`VideoEvent.MaintainAspectRatio`).
+    maintain_aspect: bool,
+    /// Esticar para preencher (`VideoEvent.VideoMotion.ScaleToFill`).
+    scale_to_fill: bool,
+    /// Quadros-chave de Pan/Crop (`VideoEvent.VideoMotion.Keyframes`).
+    pan_crop: Vec<ScriptPanCropKeySnap>,
 }
 
 /// Parâmetro de efeito como o script o vê (`EffectParameter`).
@@ -473,6 +497,14 @@ struct ScriptEventOut {
     /// Grupo novo do evento: 0 = sai do grupo; > 0 = grupo existente;
     /// < 0 = grupo criado pelo script (mesmo número = mesmo grupo).
     group: Option<i64>,
+    /// Remapeamento de canais (`ChannelRemapping`) para eventos de áudio.
+    channels: Option<String>,
+    /// `VideoEvent.MaintainAspectRatio`.
+    maintain_aspect: Option<bool>,
+    /// `VideoEvent.VideoMotion.ScaleToFill`.
+    scale_to_fill: Option<bool>,
+    /// Quadros-chave de Pan/Crop (presentes apenas se `VideoMotion` mudou).
+    pan_crop: Option<Vec<ScriptPanCropKeySnap>>,
 }
 
 /// Parâmetro de efeito devolvido pelo script.
@@ -538,6 +570,10 @@ impl ScriptEventOut {
             && self.envelopes.is_none()
             && self.rate_num.is_none()
             && self.group.is_none()
+            && self.channels.is_none()
+            && self.maintain_aspect.is_none()
+            && self.scale_to_fill.is_none()
+            && self.pan_crop.is_none()
     }
 }
 
@@ -1552,6 +1588,21 @@ namespace ScriptPortal.Vegas
                 }
                 c.Envelopes.Add(ne);
             }
+            if (this is AudioEvent srcAudio && c is AudioEvent dstAudio)
+            {
+                dstAudio.Channels = srcAudio.Channels;
+            }
+            if (this is VideoEvent srcVideo && c is VideoEvent dstVideo)
+            {
+                dstVideo.MaintainAspectRatio = srcVideo.MaintainAspectRatio;
+                dstVideo.VideoMotion.ScaleToFill = srcVideo.VideoMotion.ScaleToFill;
+                dstVideo.VideoMotion.Keyframes.ClearLoaded();
+                foreach (var k in srcVideo.VideoMotion.Keyframes)
+                {
+                    dstVideo.VideoMotion.Keyframes.AddLoaded(k.CloneShifted(shift));
+                }
+                dstVideo.VideoMotion._dirty = srcVideo.VideoMotion._dirty;
+            }
             return c;
         }
 
@@ -1613,13 +1664,423 @@ namespace ScriptPortal.Vegas
         public bool IsValid() => _track != null;
     }
 
+    // ChannelRemapping (Scripting API Summary): remapeamento estéreo de eventos de áudio.
+    public enum ChannelRemapping
+    {
+        None,
+        DisableLeft,
+        DisableRight,
+        MuteLeft,
+        MuteRight,
+        Mono,
+        Swap
+    }
+
+    // VideoKeyframeType, VideoMotionVertex, VideoMotionBounds, VideoMotionKeyframe,
+    // VideoMotionKeyframes e VideoMotion (Scripting API Summary: Event Pan/Crop).
+    public enum VideoKeyframeType
+    {
+        Linear,
+        Fast,
+        Slow,
+        Smooth,
+        Sharp,
+        Hold
+    }
+
+    public struct VideoMotionVertex
+    {
+        public float X;
+        public float Y;
+
+        public VideoMotionVertex(float x, float y)
+        {
+            X = x;
+            Y = y;
+        }
+
+        public static bool operator ==(VideoMotionVertex a, VideoMotionVertex b) => a.X == b.X && a.Y == b.Y;
+        public static bool operator !=(VideoMotionVertex a, VideoMotionVertex b) => !(a == b);
+        public override bool Equals(object obj) => obj is VideoMotionVertex v && this == v;
+        public override int GetHashCode() => HashCode.Combine(X, Y);
+        public override string ToString() => string.Format("({0}, {1})", X, Y);
+    }
+
+    public sealed class VideoMotionBounds
+    {
+        public VideoMotionVertex TopLeft { get; set; }
+        public VideoMotionVertex TopRight { get; set; }
+        public VideoMotionVertex BottomRight { get; set; }
+        public VideoMotionVertex BottomLeft { get; set; }
+
+        public VideoMotionBounds(VideoMotionVertex topLeft, VideoMotionVertex topRight, VideoMotionVertex bottomRight, VideoMotionVertex bottomLeft)
+        {
+            TopLeft = topLeft;
+            TopRight = topRight;
+            BottomRight = bottomRight;
+            BottomLeft = bottomLeft;
+        }
+
+        public VideoMotionBounds(float topLeftX, float topLeftY, float topRightX, float topRightY, float bottomRightX, float bottomRightY, float bottomLeftX, float bottomLeftY)
+            : this(
+                new VideoMotionVertex(topLeftX, topLeftY),
+                new VideoMotionVertex(topRightX, topRightY),
+                new VideoMotionVertex(bottomRightX, bottomRightY),
+                new VideoMotionVertex(bottomLeftX, bottomLeftY))
+        {
+        }
+
+        public float Width
+        {
+            get
+            {
+                float dx = TopRight.X - TopLeft.X;
+                float dy = TopRight.Y - TopLeft.Y;
+                return (float)Math.Sqrt(dx * dx + dy * dy);
+            }
+        }
+
+        public float Height
+        {
+            get
+            {
+                float dx = BottomLeft.X - TopLeft.X;
+                float dy = BottomLeft.Y - TopLeft.Y;
+                return (float)Math.Sqrt(dx * dx + dy * dy);
+            }
+        }
+    }
+
+    public sealed class VideoMotionKeyframe
+    {
+        internal VideoMotion _owner;
+        private Timecode _position = new Timecode();
+        private VideoKeyframeType _type = VideoKeyframeType.Smooth;
+        internal float _cx = 0.5f;
+        internal float _cy = 0.5f;
+        internal float _size = 1.0f;
+        internal float _rotDeg = 0.0f;
+        internal float _ratio = 1.0f;
+        internal bool _flipH;
+        internal bool _flipV;
+        internal float _smoothness;
+        private readonly float _frameW;
+        private readonly float _frameH;
+
+        public VideoMotionKeyframe(Timecode position) : this(Project.s_current, position) { }
+
+        public VideoMotionKeyframe(Project project, Timecode position)
+        {
+            _position = position ?? new Timecode();
+            _frameW = project != null && project.Video.Width > 0 ? project.Video.Width : 1920f;
+            _frameH = project != null && project.Video.Height > 0 ? project.Video.Height : 1080f;
+        }
+
+        internal static VideoMotionKeyframe FromSnap(Project project, PanCropKeySnap s)
+        {
+            var kf = new VideoMotionKeyframe(project, Timecode.FromTicks(s.t))
+            {
+                _cx = float.IsFinite(s.cx) ? s.cx : 0.5f,
+                _cy = float.IsFinite(s.cy) ? s.cy : 0.5f,
+                _size = float.IsFinite(s.size) && s.size > 0f ? s.size : 1.0f,
+                _rotDeg = float.IsFinite(s.rot) ? s.rot : 0.0f,
+                _ratio = float.IsFinite(s.ratio) && s.ratio > 0f ? s.ratio : 1.0f,
+                _flipH = s.flip_h,
+                _flipV = s.flip_v,
+                _smoothness = float.IsFinite(s.smoothness) ? Math.Clamp(s.smoothness, 0f, 100f) : 0f,
+                _type = Enum.TryParse<VideoKeyframeType>(s.curve ?? "", out var t) ? t : VideoKeyframeType.Smooth,
+            };
+            return kf;
+        }
+
+        internal VideoMotionKeyframe CloneShifted(long shift)
+        {
+            return new VideoMotionKeyframe(Project.s_current, Timecode.FromTicks(Math.Max(0, (_position?._ticks ?? 0) - shift)))
+            {
+                _cx = _cx,
+                _cy = _cy,
+                _size = _size,
+                _rotDeg = _rotDeg,
+                _ratio = _ratio,
+                _flipH = _flipH,
+                _flipV = _flipV,
+                _smoothness = _smoothness,
+                _type = _type,
+            };
+        }
+
+        internal PanCropKeySnap ToSnap() => new PanCropKeySnap
+        {
+            t = _position?._ticks ?? 0,
+            cx = _cx,
+            cy = _cy,
+            size = _size,
+            rot = _rotDeg,
+            ratio = _ratio,
+            flip_h = _flipH,
+            flip_v = _flipV,
+            smoothness = _smoothness,
+            curve = _type.ToString(),
+        };
+
+        private float FrameW => _frameW > 0f ? _frameW : 1920f;
+        private float FrameH => _frameH > 0f ? _frameH : 1080f;
+
+        private void MarkDirty()
+        {
+            if (_owner != null)
+            {
+                _owner._dirty = true;
+            }
+        }
+
+        private static void CheckFinite(VideoMotionVertex v, string name)
+        {
+            if (!float.IsFinite(v.X) || !float.IsFinite(v.Y))
+            {
+                throw new ArgumentOutOfRangeException(name, "coordenada não finita");
+            }
+        }
+
+        public Timecode Position
+        {
+            get => _position;
+            set
+            {
+                _position = value ?? new Timecode();
+                MarkDirty();
+            }
+        }
+
+        public VideoKeyframeType Type
+        {
+            get => _type;
+            set
+            {
+                _type = value;
+                MarkDirty();
+            }
+        }
+
+        public float Smoothness
+        {
+            get => _smoothness;
+            set
+            {
+                if (!float.IsFinite(value))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), "Smoothness não finito");
+                }
+                _smoothness = Math.Clamp(value, 0f, 100f);
+                MarkDirty();
+            }
+        }
+
+        // Em radianos, como na VEGAS Pro Scripting API Summary.
+        public double Rotation
+        {
+            get => _rotDeg * Math.PI / 180.0;
+            set
+            {
+                if (!double.IsFinite(value))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), "Rotation não finito");
+                }
+                _rotDeg = (float)(value * 180.0 / Math.PI);
+                MarkDirty();
+            }
+        }
+
+        public VideoMotionVertex Center
+        {
+            get => new VideoMotionVertex(_cx * FrameW, _cy * FrameH);
+            set
+            {
+                CheckFinite(value, nameof(value));
+                _cx = value.X / FrameW;
+                _cy = value.Y / FrameH;
+                MarkDirty();
+            }
+        }
+
+        private VideoMotionVertex Corner(float sx, float sy)
+        {
+            float hw = FrameW * _size * 0.5f;
+            float hh = FrameH * _size * _ratio * 0.5f;
+            float lx = sx * hw;
+            float ly = sy * hh;
+            double rad = _rotDeg * Math.PI / 180.0;
+            float sn = (float)Math.Sin(rad);
+            float cs = (float)Math.Cos(rad);
+            return new VideoMotionVertex(
+                _cx * FrameW + lx * cs - ly * sn,
+                _cy * FrameH + lx * sn + ly * cs);
+        }
+
+        public VideoMotionVertex TopLeft => Corner(-1f, -1f);
+        public VideoMotionVertex TopRight => Corner(1f, -1f);
+        public VideoMotionVertex BottomRight => Corner(1f, 1f);
+        public VideoMotionVertex BottomLeft => Corner(-1f, 1f);
+
+        public VideoMotionBounds Bounds
+        {
+            get => new VideoMotionBounds(TopLeft, TopRight, BottomRight, BottomLeft);
+            set
+            {
+                if (value == null)
+                {
+                    throw new ArgumentNullException(nameof(value));
+                }
+                CheckFinite(value.TopLeft, nameof(value));
+                CheckFinite(value.TopRight, nameof(value));
+                CheckFinite(value.BottomRight, nameof(value));
+                CheckFinite(value.BottomLeft, nameof(value));
+                float exX = value.TopRight.X - value.TopLeft.X;
+                float exY = value.TopRight.Y - value.TopLeft.Y;
+                float eyX = value.BottomLeft.X - value.TopLeft.X;
+                float eyY = value.BottomLeft.Y - value.TopLeft.Y;
+                float w = (float)Math.Sqrt(exX * exX + exY * exY);
+                float h = (float)Math.Sqrt(eyX * eyX + eyY * eyY);
+                if (!float.IsFinite(w) || !float.IsFinite(h) || w <= 0f || h <= 0f)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), "Bounds com largura ou altura inválida");
+                }
+                float cxPx = (value.TopLeft.X + value.TopRight.X + value.BottomRight.X + value.BottomLeft.X) * 0.25f;
+                float cyPx = (value.TopLeft.Y + value.TopRight.Y + value.BottomRight.Y + value.BottomLeft.Y) * 0.25f;
+                _cx = cxPx / FrameW;
+                _cy = cyPx / FrameH;
+                _size = Math.Clamp(w / FrameW, 0.001f, 10.0f);
+                _ratio = Math.Clamp(h / (FrameH * _size), 0.01f, 100.0f);
+                _rotDeg = (float)(Math.Atan2(exY, exX) * 180.0 / Math.PI);
+                MarkDirty();
+            }
+        }
+
+        public void MoveBy(VideoMotionVertex delta)
+        {
+            CheckFinite(delta, nameof(delta));
+            _cx += delta.X / FrameW;
+            _cy += delta.Y / FrameH;
+            MarkDirty();
+        }
+
+        public void ScaleBy(VideoMotionVertex factor)
+        {
+            CheckFinite(factor, nameof(factor));
+            if (factor.X <= 0f || factor.Y <= 0f)
+            {
+                throw new ArgumentOutOfRangeException(nameof(factor), "ScaleBy exige fatores positivos");
+            }
+            float newSize = Math.Clamp(_size * factor.X, 0.001f, 10.0f);
+            float newHNorm = _size * _ratio * factor.Y;
+            _size = newSize;
+            _ratio = Math.Clamp(newHNorm / newSize, 0.01f, 100.0f);
+            MarkDirty();
+        }
+
+        public void RotateBy(double deltaRadians)
+        {
+            if (!double.IsFinite(deltaRadians))
+            {
+                throw new ArgumentOutOfRangeException(nameof(deltaRadians), "RotateBy exige ângulo finito");
+            }
+            _rotDeg += (float)(deltaRadians * 180.0 / Math.PI);
+            MarkDirty();
+        }
+
+        public bool IsValid() => _owner != null && _owner.Keyframes.Contains(this);
+    }
+
+    public sealed class VideoMotionKeyframes : Collection<VideoMotionKeyframe>
+    {
+        private readonly VideoMotion _owner;
+
+        internal VideoMotionKeyframes(VideoMotion owner)
+        {
+            _owner = owner;
+        }
+
+        internal void AddLoaded(VideoMotionKeyframe item)
+        {
+            item._owner = _owner;
+            base.InsertItem(Count, item);
+        }
+
+        internal void ClearLoaded()
+        {
+            foreach (var k in this)
+            {
+                k._owner = null;
+            }
+            base.ClearItems();
+        }
+
+        protected override void InsertItem(int index, VideoMotionKeyframe item)
+        {
+            if (item is null)
+            {
+                throw new ArgumentNullException(nameof(item));
+            }
+            item._owner = _owner;
+            _owner._dirty = true;
+            base.InsertItem(index, item);
+        }
+
+        protected override void SetItem(int index, VideoMotionKeyframe item)
+        {
+            if (item is null)
+            {
+                throw new ArgumentNullException(nameof(item));
+            }
+            this[index]._owner = null;
+            item._owner = _owner;
+            _owner._dirty = true;
+            base.SetItem(index, item);
+        }
+
+        protected override void RemoveItem(int index)
+        {
+            this[index]._owner = null;
+            _owner._dirty = true;
+            base.RemoveItem(index);
+        }
+
+        protected override void ClearItems()
+        {
+            foreach (var k in this)
+            {
+                k._owner = null;
+            }
+            _owner._dirty = true;
+            base.ClearItems();
+        }
+    }
+
+    public sealed class VideoMotion
+    {
+        internal bool _dirty;
+        public bool ScaleToFill { get; set; } = true;
+        public VideoMotionKeyframes Keyframes { get; }
+
+        internal VideoMotion()
+        {
+            Keyframes = new VideoMotionKeyframes(this);
+        }
+    }
+
     public sealed class VideoEvent : TrackEvent
     {
         public static bool operator ==(VideoEvent a, VideoEvent b) => ReferenceEquals(a, b);
         public static bool operator !=(VideoEvent a, VideoEvent b) => !ReferenceEquals(a, b);
         public override bool Equals(object obj) => ReferenceEquals(this, obj);
         public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
-        internal VideoEvent() { }
+        internal VideoEvent()
+        {
+            VideoMotion = new VideoMotion();
+            VideoMotion.Keyframes.AddLoaded(new VideoMotionKeyframe(Project.s_current, new Timecode()));
+        }
+        public bool MaintainAspectRatio { get; set; } = true;
+        public VideoMotion VideoMotion { get; }
         public override bool IsAudio() => false;
         public override bool IsVideo() => true;
     }
@@ -1631,6 +2092,7 @@ namespace ScriptPortal.Vegas
         public override bool Equals(object obj) => ReferenceEquals(this, obj);
         public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         internal AudioEvent() { }
+        public ChannelRemapping Channels { get; set; } = ChannelRemapping.None;
         public override bool IsAudio() => true;
         public override bool IsVideo() => false;
     }
@@ -3365,6 +3827,24 @@ namespace ScriptPortal.Vegas
                         ev.Selected = selected.Contains(e.id);
                         ev.FadeIn.Length = Timecode.FromTicks(e.fade_in);
                         ev.FadeOut.Length = Timecode.FromTicks(e.fade_out);
+                        if (ev is AudioEvent ae && Enum.TryParse<ChannelRemapping>(e.channels ?? "None", out var ch))
+                        {
+                            ae.Channels = ch;
+                        }
+                        if (ev is VideoEvent ve)
+                        {
+                            ve.MaintainAspectRatio = e.maintain_aspect;
+                            ve.VideoMotion.ScaleToFill = e.scale_to_fill;
+                            if (e.pan_crop != null && e.pan_crop.Count > 0)
+                            {
+                                ve.VideoMotion.Keyframes.ClearLoaded();
+                                foreach (var ks in e.pan_crop)
+                                {
+                                    ve.VideoMotion.Keyframes.AddLoaded(VideoMotionKeyframe.FromSnap(Project, ks));
+                                }
+                            }
+                            ve.VideoMotion._dirty = false;
+                        }
                         var kind = t.is_video ? MediaType.Video : MediaType.Audio;
                         foreach (var ts in e.takes ?? new List<TakeSnap>())
                         {
@@ -3848,12 +4328,23 @@ namespace ScriptPortal.Vegas
                     long fi = Ticks(ev.FadeIn.Length), fo = Ticks(ev.FadeOut.Length);
                     var takesNow = TakesOut(ev);
                     int activeNow = ev.Takes.IndexOf(ev.ActiveTake);
+                    List<PanCropKeySnap> PanCropOut(VideoEvent ve)
+                    {
+                        var list = new List<PanCropKeySnap>();
+                        foreach (var kf in ve.VideoMotion.Keyframes)
+                        {
+                            list.Add(kf.ToSnap());
+                        }
+                        return list;
+                    }
                     if (ev._isNew && ev._copyOf != 0)
                     {
                         // cópia (Split/Copy) de um evento do projeto: o Neoveg clona a
                         // origem; efeitos e envelopes só vão se o script os mudou
                         var fxCopy = FxOutList(ev.Effects);
                         var envCopy = EnvOutList(ev.Envelopes);
+                        var aeCopy = ev as AudioEvent;
+                        var veCopy = ev as VideoEvent;
                         evOut.Add(new EventOut
                         {
                             is_new = true,
@@ -3873,13 +4364,19 @@ namespace ScriptPortal.Vegas
                             rate_den = ev._rateDen,
                             group = GroupKey(ev) != 0 ? GroupKey(ev) : (long?)null,
                             effects = SameFx(fxCopy, ShiftFx(ev._snap?.effects, ev._shift)) ? null : fxCopy,
-                            envelopes = SameEnv(envCopy, ShiftEnv(ev._snap?.envelopes, ev._shift)) ? null : envCopy
+                            envelopes = SameEnv(envCopy, ShiftEnv(ev._snap?.envelopes, ev._shift)) ? null : envCopy,
+                            channels = aeCopy != null ? aeCopy.Channels.ToString() : null,
+                            maintain_aspect = veCopy != null ? veCopy.MaintainAspectRatio : (bool?)null,
+                            scale_to_fill = veCopy != null ? veCopy.VideoMotion.ScaleToFill : (bool?)null,
+                            pan_crop = veCopy != null && veCopy.VideoMotion._dirty ? PanCropOut(veCopy) : null
                         });
                         continue;
                     }
                     if (ev._isNew)
                     {
                         // evento criado pelo script: vai inteiro, sem id
+                        var aeNew = ev as AudioEvent;
+                        var veNew = ev as VideoEvent;
                         evOut.Add(new EventOut
                         {
                             is_new = true,
@@ -3895,7 +4392,11 @@ namespace ScriptPortal.Vegas
                             active_take = activeNow,
                             effects = ev.Effects.Count > 0 ? FxOutList(ev.Effects) : null,
                             envelopes = ev.Envelopes.Count > 0 ? EnvOutList(ev.Envelopes) : null,
-                            group = GroupKey(ev) != 0 ? GroupKey(ev) : (long?)null
+                            group = GroupKey(ev) != 0 ? GroupKey(ev) : (long?)null,
+                            channels = aeNew != null && aeNew.Channels != ChannelRemapping.None ? aeNew.Channels.ToString() : null,
+                            maintain_aspect = veNew != null && !veNew.MaintainAspectRatio ? false : (bool?)null,
+                            scale_to_fill = veNew != null && !veNew.VideoMotion.ScaleToFill ? false : (bool?)null,
+                            pan_crop = veNew != null && veNew.VideoMotion._dirty ? PanCropOut(veNew) : null
                         });
                         continue;
                     }
@@ -3915,6 +4416,9 @@ namespace ScriptPortal.Vegas
                     bool takesChanged = !SameTakes(takesNow, oe.takes) || activeNow != oe.active_take;
                     var fxNow = FxOutList(ev.Effects);
                     var envNow = EnvOutList(ev.Envelopes);
+                    var aeCur = ev as AudioEvent;
+                    var veCur = ev as VideoEvent;
+                    string chNow = aeCur?.Channels.ToString();
                     evOut.Add(new EventOut
                     {
                         id = ev._id,
@@ -3931,7 +4435,11 @@ namespace ScriptPortal.Vegas
                         envelopes = SameEnv(envNow, oe.envelopes) ? null : envNow,
                         rate_num = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateNum : (ulong?)null,
                         rate_den = ev._rateNum != oe.rate_num || ev._rateDen != oe.rate_den ? ev._rateDen : (ulong?)null,
-                        group = GroupKey(ev) != (long)oe.group ? GroupKey(ev) : (long?)null
+                        group = GroupKey(ev) != (long)oe.group ? GroupKey(ev) : (long?)null,
+                        channels = aeCur != null && chNow != (oe.channels ?? "None") ? chNow : null,
+                        maintain_aspect = veCur != null && veCur.MaintainAspectRatio != oe.maintain_aspect ? veCur.MaintainAspectRatio : (bool?)null,
+                        scale_to_fill = veCur != null && veCur.VideoMotion.ScaleToFill != oe.scale_to_fill ? veCur.VideoMotion.ScaleToFill : (bool?)null,
+                        pan_crop = veCur != null && veCur.VideoMotion._dirty ? PanCropOut(veCur) : null
                     });
                 }
                 if (cur._origIndex >= 0)
@@ -4173,6 +4681,20 @@ namespace ScriptPortal.Vegas
         public bool is_ofx { get; set; }
     }
 
+    internal sealed class PanCropKeySnap
+    {
+        public long t { get; set; }
+        public float cx { get; set; } = 0.5f;
+        public float cy { get; set; } = 0.5f;
+        public float size { get; set; } = 1.0f;
+        public float rot { get; set; }
+        public float ratio { get; set; } = 1.0f;
+        public bool flip_h { get; set; }
+        public bool flip_v { get; set; }
+        public float smoothness { get; set; }
+        public string curve { get; set; }
+    }
+
     internal sealed class EventSnap
     {
         public ulong id { get; set; }
@@ -4190,6 +4712,10 @@ namespace ScriptPortal.Vegas
         public ulong rate_num { get; set; } = 1;
         public ulong rate_den { get; set; } = 1;
         public ulong group { get; set; }
+        public string channels { get; set; }
+        public bool maintain_aspect { get; set; } = true;
+        public bool scale_to_fill { get; set; } = true;
+        public List<PanCropKeySnap> pan_crop { get; set; }
     }
 
     internal sealed class TrackSnap
@@ -4323,6 +4849,10 @@ namespace ScriptPortal.Vegas
         public ulong? rate_num { get; set; }
         public ulong? rate_den { get; set; }
         public long? group { get; set; }
+        public string channels { get; set; }
+        public bool? maintain_aspect { get; set; }
+        public bool? scale_to_fill { get; set; }
+        public List<PanCropKeySnap> pan_crop { get; set; }
     }
 
     internal sealed class TrackOut
@@ -5989,6 +6519,10 @@ fn build_snapshot_ext(
                     active_take: takes::active_index(e),
                     effects: fx_snaps(&e.fx, lang),
                     envelopes: e.envelopes.iter().map(env_snap).collect(),
+                    channels: audio_channel_mode_name(e.audio_channels),
+                    maintain_aspect: e.maintain_aspect,
+                    scale_to_fill: e.pan_crop_stretch_to_fill,
+                    pan_crop: pan_crop_snaps(&e.pan_crop),
                 })
                 .collect(),
             effects: fx_snaps(&t.fx, lang),
@@ -6258,6 +6792,127 @@ fn curve_from_name(name: &str) -> Result<Curve, NeovegError> {
             )))
         }
     })
+}
+
+fn audio_channel_mode_name(m: AudioChannelMode) -> &'static str {
+    match m {
+        AudioChannelMode::Both => "None",
+        AudioChannelMode::LeftOnly => "DisableRight",
+        AudioChannelMode::RightOnly => "DisableLeft",
+        AudioChannelMode::Combine => "Mono",
+        AudioChannelMode::Swap => "Swap",
+        AudioChannelMode::MuteLeft => "MuteLeft",
+        AudioChannelMode::MuteRight => "MuteRight",
+    }
+}
+
+fn audio_channel_mode_from_name(name: &str) -> Result<AudioChannelMode, NeovegError> {
+    Ok(match name.trim() {
+        "None" | "Both" => AudioChannelMode::Both,
+        "DisableRight" | "LeftOnly" => AudioChannelMode::LeftOnly,
+        "DisableLeft" | "RightOnly" => AudioChannelMode::RightOnly,
+        "Mono" | "Combine" => AudioChannelMode::Combine,
+        "Swap" => AudioChannelMode::Swap,
+        "MuteLeft" => AudioChannelMode::MuteLeft,
+        "MuteRight" => AudioChannelMode::MuteRight,
+        other => {
+            return Err(bad(format!(
+                "remapeamento de canais inválido: '{}'",
+                truncate_str(other, 32)
+            )))
+        }
+    })
+}
+
+fn video_curve_name(c: Curve) -> &'static str {
+    match c {
+        Curve::Linear => "Linear",
+        Curve::Fast => "Fast",
+        Curve::Slow => "Slow",
+        Curve::Smooth => "Smooth",
+        Curve::Sharp => "Sharp",
+        Curve::Hold => "Hold",
+    }
+}
+
+fn video_curve_from_name(name: &str) -> Result<Curve, NeovegError> {
+    Ok(match name.trim() {
+        "Linear" => Curve::Linear,
+        "Fast" => Curve::Fast,
+        "Slow" => Curve::Slow,
+        "Smooth" | "" => Curve::Smooth,
+        "Sharp" => Curve::Sharp,
+        "Hold" | "None" => Curve::Hold,
+        other => {
+            return Err(bad(format!(
+                "tipo de quadro-chave de vídeo inválido: '{}'",
+                truncate_str(other, 32)
+            )))
+        }
+    })
+}
+
+fn pan_crop_snaps(kf: &Keyframes<PanCropKey>) -> Vec<ScriptPanCropKeySnap> {
+    kf.keys
+        .iter()
+        .map(|k| ScriptPanCropKeySnap {
+            t: k.t.0,
+            cx: k.value.cx,
+            cy: k.value.cy,
+            size: k.value.size,
+            rot: k.value.rot,
+            ratio: k.value.ratio_safe(),
+            flip_h: k.value.flip_h,
+            flip_v: k.value.flip_v,
+            smoothness: k.value.smoothness_safe(),
+            curve: video_curve_name(k.curve).to_string(),
+        })
+        .collect()
+}
+
+fn script_pan_crop(raw: &[ScriptPanCropKeySnap]) -> Result<Keyframes<PanCropKey>, NeovegError> {
+    if raw.is_empty() {
+        return Err(bad("Pan/Crop sem quadros-chave"));
+    }
+    if raw.len() > MAX_SCRIPT_PARAM_KEYS {
+        return Err(bad(format!(
+            "mais de {MAX_SCRIPT_PARAM_KEYS} quadros-chave de Pan/Crop"
+        )));
+    }
+    let mut keys = Vec::with_capacity(raw.len());
+    for k in raw {
+        let t = script_ticks(k.t, "tempo do quadro-chave de Pan/Crop")?;
+        if !k.cx.is_finite()
+            || !k.cy.is_finite()
+            || !k.size.is_finite()
+            || !k.rot.is_finite()
+            || !k.ratio.is_finite()
+            || !k.smoothness.is_finite()
+        {
+            return Err(bad("valor não finito em quadro-chave de Pan/Crop"));
+        }
+        if k.size <= 0.0 || k.ratio <= 0.0 {
+            return Err(bad("tamanho ou proporção inválida no Pan/Crop"));
+        }
+        let curve = video_curve_from_name(&k.curve)?;
+        keys.push(Keyframe {
+            t,
+            value: PanCropKey {
+                cx: k.cx,
+                cy: k.cy,
+                size: k.size.clamp(0.001, 10.0),
+                rot: k.rot,
+                ratio: k.ratio.clamp(0.01, 100.0),
+                flip_h: k.flip_h,
+                flip_v: k.flip_v,
+                smoothness: k.smoothness.clamp(0.0, 100.0),
+            },
+            curve,
+            ease: None,
+        });
+    }
+    keys.sort_by_key(|k| k.t);
+    Ok(Keyframes { keys })
 }
 
 fn env_snap(e: &Envelope) -> ScriptEnvSnap {
@@ -6925,6 +7580,18 @@ fn apply_event_changes(
     if let Some(g) = o.group {
         ev.group = (g != 0).then_some(g as u64);
     }
+    if let Some(ch) = &o.channels {
+        ev.audio_channels = audio_channel_mode_from_name(ch)?;
+    }
+    if let Some(ma) = o.maintain_aspect {
+        ev.maintain_aspect = ma;
+    }
+    if let Some(sf) = o.scale_to_fill {
+        ev.pan_crop_stretch_to_fill = sf;
+    }
+    if let Some(pc) = &o.pan_crop {
+        ev.pan_crop = script_pan_crop(pc)?;
+    }
     Ok(())
 }
 
@@ -7073,6 +7740,10 @@ fn new_script_event(
         rate_num: eo.rate_num,
         rate_den: eo.rate_den,
         group: eo.group,
+        channels: eo.channels.clone(),
+        maintain_aspect: eo.maintain_aspect,
+        scale_to_fill: eo.scale_to_fill,
+        pan_crop: eo.pan_crop.clone(),
         ..Default::default()
     };
     apply_event_changes(&mut ev, &o)?;
@@ -8620,6 +9291,10 @@ mod efeitos_envelopes_tests {
             rate_num: 1,
             rate_den: 1,
             group: 0,
+            channels: "None",
+            maintain_aspect: true,
+            scale_to_fill: true,
+            pan_crop: vec![],
         };
         assert_eq!(snap.envelopes.len(), 1);
         assert_eq!(snap.envelopes[0].kind, "Volume");
@@ -8899,5 +9574,100 @@ mod csc_rsp_tests {
         assert_eq!(rep_bad["ok"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canais_de_audio_e_pan_crop_validam_entradas_hostis() {
+        for mode in [
+            AudioChannelMode::Both,
+            AudioChannelMode::LeftOnly,
+            AudioChannelMode::RightOnly,
+            AudioChannelMode::Combine,
+            AudioChannelMode::Swap,
+            AudioChannelMode::MuteLeft,
+            AudioChannelMode::MuteRight,
+        ] {
+            let name = audio_channel_mode_name(mode);
+            assert_eq!(audio_channel_mode_from_name(name).ok(), Some(mode));
+        }
+        assert!(audio_channel_mode_from_name("Invalido").is_err());
+
+        let valid = vec![
+            ScriptPanCropKeySnap {
+                t: Ticks::from_secs_i64(2).0,
+                cx: 0.4,
+                cy: 0.6,
+                size: 0.75,
+                rot: 15.0,
+                ratio: 1.0,
+                flip_h: true,
+                flip_v: false,
+                smoothness: 50.0,
+                curve: "Hold".into(),
+            },
+            ScriptPanCropKeySnap {
+                t: 0,
+                cx: 0.5,
+                cy: 0.5,
+                size: 1.0,
+                rot: 0.0,
+                ratio: 1.0,
+                flip_h: false,
+                flip_v: false,
+                smoothness: 0.0,
+                curve: "Linear".into(),
+            },
+        ];
+        let kf = script_pan_crop(&valid).expect("Pan/Crop válido");
+        assert_eq!(kf.keys.len(), 2);
+        assert_eq!(kf.keys[0].t, Ticks::ZERO, "ordenado por tempo");
+        assert_eq!(kf.keys[1].curve, Curve::Hold);
+        assert!(kf.keys[1].value.flip_h);
+        assert_eq!(pan_crop_snaps(&kf).len(), 2);
+
+        // Entradas hostis recusadas sem pânico (§0.4)
+        assert!(script_pan_crop(&[]).is_err());
+        let base = ScriptPanCropKeySnap {
+            t: 0,
+            cx: 0.5,
+            cy: 0.5,
+            size: 1.0,
+            rot: 0.0,
+            ratio: 1.0,
+            flip_h: false,
+            flip_v: false,
+            smoothness: 0.0,
+            curve: "Smooth".into(),
+        };
+        for bad in [
+            ScriptPanCropKeySnap {
+                t: -1,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                cx: f32::NAN,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                rot: f32::INFINITY,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                size: 0.0,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                ratio: -1.0,
+                ..base.clone()
+            },
+            ScriptPanCropKeySnap {
+                curve: "Desconhecida".into(),
+                ..base.clone()
+            },
+        ] {
+            assert!(script_pan_crop(&[bad]).is_err());
+        }
+        let too_many: Vec<_> = (0..=MAX_SCRIPT_PARAM_KEYS).map(|_| base.clone()).collect();
+        assert!(script_pan_crop(&too_many).is_err());
     }
 }

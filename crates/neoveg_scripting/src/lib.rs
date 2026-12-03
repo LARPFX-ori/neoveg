@@ -3403,6 +3403,8 @@ public class EntryPoint
         names.sort();
         for expected in [
             "AgruparEventosVideoEAudio.cs",
+            "EstereoParaMono.cs",
+            "RemoverLetterbox.cs",
             "RenderizarEmLote.cs",
             "RenderizarTrilhasDeAudio.cs",
         ] {
@@ -3669,5 +3671,231 @@ public class EntryPoint
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `AudioEvent.Channels` (`ChannelRemapping`) e `VideoEvent.VideoMotion` /
+    /// `MaintainAspectRatio`: leitura não gera passo de Desfazer; mutações são
+    /// aplicadas com precisão e entradas hostis falham atomicamente (§0.4).
+    #[test]
+    fn script_configura_canais_de_audio_e_video_motion() {
+        use neoveg_engine::model::{AudioChannelMode, Curve};
+        use neoveg_engine::time::Ticks;
+
+        // Só leitura não gera Undo
+        let p = projeto_com_eventos();
+        let corpo_le = r#"
+        var ve = (VideoEvent)vegas.Project.Tracks[0].Events[0];
+        var b = ve.VideoMotion.Keyframes[0].Bounds;
+        var ae = (AudioEvent)vegas.Project.Tracks[1].Events[0];
+        vegas.ShowMessage(b.Width + "|" + ae.Channels);"#;
+        let Some((ctx_le, r_le)) = roda_script("le_motion", corpo_le, p) else {
+            return;
+        };
+        r_le.unwrap();
+        assert!(ctx_le.session.undo.is_empty(), "só leitura não gera Undo");
+
+        // Mutação de canais e Pan/Crop + segundo quadro-chave
+        let mut p = projeto_com_eventos();
+        p.settings.width = 1920;
+        p.settings.height = 1080;
+        let corpo_ed = r#"
+        var ve = (VideoEvent)vegas.Project.Tracks[0].Events[0];
+        ve.MaintainAspectRatio = false;
+        ve.VideoMotion.ScaleToFill = false;
+        var k0 = ve.VideoMotion.Keyframes[0];
+        k0.ScaleBy(new VideoMotionVertex(0.5f, 0.5f));
+        k0.MoveBy(new VideoMotionVertex(192f, -108f));
+        k0.RotateBy(System.Math.PI / 2.0);
+        k0.Type = VideoKeyframeType.Hold;
+        k0.Smoothness = 40f;
+        var k1 = new VideoMotionKeyframe(vegas.Project, Timecode.FromSeconds(2));
+        ve.VideoMotion.Keyframes.Add(k1);
+        var ae = (AudioEvent)vegas.Project.Tracks[1].Events[0];
+        ae.Channels = ChannelRemapping.Swap;"#;
+        let Some((ctx, r)) = roda_script("ed_motion", corpo_ed, p) else {
+            return;
+        };
+        r.unwrap();
+        let pr = &ctx.session.project;
+        let ve = &pr.tracks[0].events[0];
+        assert!(!ve.maintain_aspect);
+        assert!(!ve.pan_crop_stretch_to_fill);
+        assert_eq!(ve.pan_crop.keys.len(), 2);
+        let k0 = &ve.pan_crop.keys[0];
+        assert!((k0.value.size - 0.5).abs() < 1e-4, "size={}", k0.value.size);
+        assert!((k0.value.cx - 0.6).abs() < 1e-4, "cx={}", k0.value.cx);
+        assert!((k0.value.cy - 0.4).abs() < 1e-4, "cy={}", k0.value.cy);
+        assert!((k0.value.rot - 90.0).abs() < 1e-3, "rot={}", k0.value.rot);
+        assert!((k0.value.smoothness - 40.0).abs() < 1e-3);
+        assert_eq!(k0.curve, Curve::Hold);
+        assert_eq!(ve.pan_crop.keys[1].t, Ticks::from_secs_i64(2));
+        assert_eq!(
+            pr.tracks[1].events[0].audio_channels,
+            AudioChannelMode::Swap
+        );
+        assert_eq!(ctx.session.undo.len(), 1);
+
+        // Entrada hostil (ScaleBy com 0) recusa atomicamente sem tocar no projeto
+        let corpo_bad = r#"
+        var ve = (VideoEvent)vegas.Project.Tracks[0].Events[0];
+        ve.MaintainAspectRatio = false;
+        ve.VideoMotion.Keyframes[0].ScaleBy(new VideoMotionVertex(0f, 1f));"#;
+        let Some((ctx_bad, r_bad)) = roda_script("bad_motion", corpo_bad, projeto_com_eventos())
+        else {
+            return;
+        };
+        assert!(r_bad.is_err());
+        assert!(ctx_bad.session.project.tracks[0].events[0].maintain_aspect);
+        assert!(ctx_bad.session.undo.is_empty());
+    }
+
+    /// Scripts de fábrica `EstereoParaMono.cs` e `RemoverLetterbox.cs` compilam
+    /// e executam de ponta a ponta, incluindo separação real no Mixer e
+    /// idempotência no remoção de letterbox/pillarbox.
+    #[test]
+    fn scripts_de_fabrica_estereo_para_mono_e_remover_letterbox() {
+        use neoveg_engine::engine::audio::Mixer;
+        use neoveg_engine::media::AudioData;
+        use neoveg_engine::model::{
+            AudioChannelMode, Event, MediaItem, MediaSource, Track, TrackKind,
+        };
+        use neoveg_engine::time::Ticks;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let Ok(env) = find_dotnet_env() else {
+            return;
+        };
+        if !env.has_sdk {
+            return;
+        }
+        let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+
+        // 1) EstereoParaMono.cs: divide evento estéreo (L=0.8, R=0.0) em duas
+        // trilhas mono pareadas e agrupadas; Mixer prova canal L ativo e R mudo.
+        {
+            let sr = 48_000u32;
+            let mut p = Project::new_default();
+            let mid = neoveg_engine::model::new_id();
+            let m = MediaItem {
+                id: mid,
+                name: "entrevista.wav".into(),
+                source: MediaSource::File {
+                    path: "entrevista.wav".into(),
+                },
+                duration: Some(Ticks::from_secs_i64(4)),
+                has_video: false,
+                has_audio: true,
+                width: 0,
+                height: 0,
+                fps: None,
+                info: String::new(),
+                proxy_path: None,
+            };
+            let mut a1 = Track::new(TrackKind::Audio, "Voz");
+            a1.events
+                .push(Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(2)));
+            p.media = vec![m];
+            p.tracks = vec![a1];
+
+            let mut ctx = ScriptContext::new(p);
+            run_cs_script(&scripts_dir.join("EstereoParaMono.cs"), &mut ctx).unwrap();
+            let pr = &ctx.session.project;
+            assert_eq!(pr.tracks.len(), 2, "criou trilha direita logo abaixo");
+            assert_eq!(pr.tracks[1].name, "Voz (Dir)");
+            let ev_l = &pr.tracks[0].events[0];
+            let ev_r = &pr.tracks[1].events[0];
+            assert_eq!(ev_l.audio_channels, AudioChannelMode::LeftOnly);
+            assert_eq!(ev_r.audio_channels, AudioChannelMode::RightOnly);
+            assert!(ev_l.group.is_some() && ev_l.group == ev_r.group);
+
+            let mut samples = Vec::with_capacity(sr as usize * 2 * 2);
+            for _ in 0..(sr as usize * 2) {
+                samples.push(0.8_f32); // L
+                samples.push(0.0_f32); // R
+            }
+            let mut audio_map = HashMap::new();
+            audio_map.insert(mid, Arc::new(AudioData::from_stereo(sr, samples)));
+
+            // Isolando apenas a trilha direita, o áudio sai em silêncio (R=0)
+            let mut p_right = pr.clone();
+            p_right.tracks[0].mute = true;
+            let mut out_r = vec![0.0_f32; 16 * 2];
+            Mixer::new(sr).process(&p_right, &audio_map, 0, &mut out_r);
+            assert!(out_r.iter().all(|v| v.abs() < 1e-5), "canal direito mudo");
+
+            // Isolando apenas a trilha esquerda, ambos L e R tocam 0.8 (mono)
+            let mut p_left = pr.clone();
+            p_left.tracks[1].mute = true;
+            let mut out_l = vec![0.0_f32; 16 * 2];
+            Mixer::new(sr).process(&p_left, &audio_map, 0, &mut out_l);
+            assert!((out_l[0] - 0.8).abs() < 1e-4 && (out_l[1] - 0.8).abs() < 1e-4);
+
+            ctx.execute("edit.undo").unwrap();
+            assert_eq!(ctx.session.project.tracks.len(), 1);
+            assert_eq!(
+                ctx.session.project.tracks[0].events[0].audio_channels,
+                AudioChannelMode::Both
+            );
+        }
+
+        // 2) RemoverLetterbox.cs: 4:3 (pillarbox), 2.4:1 (letterbox) e 16:9
+        // (intacto) em projeto 1920x1080 + prova de idempotência na 2ª execução.
+        {
+            let mk_vid = |name: &str, w: u32, h: u32| MediaItem {
+                id: neoveg_engine::model::new_id(),
+                name: name.into(),
+                source: MediaSource::File { path: name.into() },
+                duration: Some(Ticks::from_secs_i64(10)),
+                has_video: true,
+                has_audio: false,
+                width: w,
+                height: h,
+                fps: None,
+                info: String::new(),
+                proxy_path: None,
+            };
+            let m43 = mk_vid("clip43.mp4", 1440, 1080);
+            let m24 = mk_vid("clip24.mp4", 1920, 800);
+            let m169 = mk_vid("clip169.mp4", 1920, 1080);
+
+            let mut p = Project::new_default();
+            p.settings.width = 1920;
+            p.settings.height = 1080;
+            let mut v1 = Track::new(TrackKind::Video, "V1");
+            v1.events = vec![
+                Event::new(&m43, Ticks::ZERO, Ticks::from_secs_i64(2)),
+                Event::new(&m24, Ticks::from_secs_i64(2), Ticks::from_secs_i64(2)),
+                Event::new(&m169, Ticks::from_secs_i64(4), Ticks::from_secs_i64(2)),
+            ];
+            p.media = vec![m43, m24, m169];
+            p.tracks = vec![v1];
+
+            let mut ctx = ScriptContext::new(p);
+            run_cs_script(&scripts_dir.join("RemoverLetterbox.cs"), &mut ctx).unwrap();
+            let evs = &ctx.session.project.tracks[0].events;
+            let s43 = evs[0].pan_crop.keys[0].value.size;
+            let s24 = evs[1].pan_crop.keys[0].value.size;
+            let s169 = evs[2].pan_crop.keys[0].value.size;
+            assert!(
+                (s43 - 0.75).abs() < 1e-4,
+                "4:3 em 16:9 -> 0.75, obtido {s43}"
+            );
+            assert!(
+                (s24 - (800.0 / 1080.0)).abs() < 1e-4,
+                "2.4:1 em 16:9 -> 800/1080, obtido {s24}"
+            );
+            assert!((s169 - 1.0).abs() < 1e-4, "16:9 intacto, obtido {s169}");
+
+            // Idempotência: rodar de novo mantém 0.75 (não dá zoom duplo)
+            run_cs_script(&scripts_dir.join("RemoverLetterbox.cs"), &mut ctx).unwrap();
+            let s43_again = ctx.session.project.tracks[0].events[0].pan_crop.keys[0]
+                .value
+                .size;
+            assert!(
+                (s43_again - 0.75).abs() < 1e-4,
+                "segunda execução deve ser idempotente, obtido {s43_again}"
+            );
+        }
     }
 }
