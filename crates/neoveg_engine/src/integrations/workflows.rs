@@ -268,23 +268,9 @@ pub fn export_event_audio_bwf(
         let max_samples = 48_000 * 600; // cap 10 min por evento para exportação rápida
         let count = len_samples.min(max_samples);
 
-        let mut pcm = Vec::with_capacity(count * out_ch as usize);
-        for i in 0..count {
-            let s_idx = (start_sample as usize).saturating_add(i);
-            let frame_off = s_idx.saturating_mul(2);
-            if frame_off + 1 < entry_audio.data.len() {
-                if out_ch == 1 {
-                    pcm.push(entry_audio.data[frame_off]);
-                } else {
-                    pcm.push(entry_audio.data[frame_off]);
-                    pcm.push(entry_audio.data[frame_off + 1]);
-                }
-            } else if out_ch == 1 {
-                pcm.push(0.0);
-            } else {
-                pcm.push(0.0);
-                pcm.push(0.0);
-            }
+        let mut pcm = entry_audio.read_vec(start_sample as usize, count);
+        if out_ch == 1 {
+            pcm = pcm.iter().step_by(2).copied().collect();
         }
         return write_bwf_wav(
             out_path,

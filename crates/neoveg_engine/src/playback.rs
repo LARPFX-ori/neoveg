@@ -450,7 +450,7 @@ fn mix_into(buf: &mut [f32], frames: usize, shared: &Arc<Mutex<Shared>>) {
                         trim.pos = wrap_loop_pos(trim.pos, start_s, end_s);
                     }
                 } else {
-                    let audio_dur = (audio.data.len() / 2) as i64;
+                    let audio_dur = audio.frames() as i64;
                     let dur_in_device_sr =
                         (audio_dur as f64 * sr as f64 / (audio.sample_rate.max(1) as f64)) as i64;
                     if spd >= 0.0 && trim.pos >= dur_in_device_sr {

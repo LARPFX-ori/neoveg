@@ -410,23 +410,24 @@ impl EventResampler {
         while self.fifo.len() < need_frames * 2 {
             let in_n = self.resampler.input_frames_next().max(1);
             self.in_buf.resize(in_n * 2, 0.0);
-            for k in 0..in_n {
-                let idx = self.in_pos.saturating_add((k as i64).saturating_mul(dir));
-                let valid = if src_frames == 0 {
-                    None
-                } else if e.looped {
-                    Some(idx.rem_euclid(src_frames as i64) as usize)
-                } else if idx >= 0 && (idx as usize) < src_frames {
-                    Some(idx as usize)
-                } else {
-                    None
-                };
-                if let Some(f) = valid {
-                    self.in_buf[k * 2] = a.data[f * 2];
-                    self.in_buf[k * 2 + 1] = a.data[f * 2 + 1];
-                } else {
-                    self.in_buf[k * 2] = 0.0;
-                    self.in_buf[k * 2 + 1] = 0.0;
+            // para frente e sem laço: um bloco contíguo (o caso comum)
+            if dir == 1 && !e.looped && self.in_pos >= 0 {
+                a.read_frames(self.in_pos as usize, &mut self.in_buf);
+            } else {
+                for k in 0..in_n {
+                    let idx = self.in_pos.saturating_add((k as i64).saturating_mul(dir));
+                    let valid = if src_frames == 0 {
+                        None
+                    } else if e.looped {
+                        Some(idx.rem_euclid(src_frames as i64) as usize)
+                    } else if idx >= 0 && (idx as usize) < src_frames {
+                        Some(idx as usize)
+                    } else {
+                        None
+                    };
+                    let (l, r) = valid.map_or((0.0, 0.0), |f| a.frame(f));
+                    self.in_buf[k * 2] = l;
+                    self.in_buf[k * 2 + 1] = r;
                 }
             }
             self.in_pos = self
@@ -487,9 +488,7 @@ fn sample_audio_frac(a: &AudioData, fpos: f64, looped: bool) -> (f32, f32) {
         } else {
             idx as usize
         };
-        let l = a.data.get(fi * 2).copied().unwrap_or(0.0);
-        let r = a.data.get(fi * 2 + 1).copied().unwrap_or(0.0);
-        (l, r)
+        a.frame(fi)
     };
     let (l0, r0) = at(i0);
     let (l1, r1) = at(i0 + 1);

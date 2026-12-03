@@ -7438,8 +7438,8 @@ pub(crate) fn process_take_through_input_bus(
         .entry
         .audio
         .ok_or_else(|| "a gravação não tem áudio".to_string())?;
-    let out =
-        neoveg_engine::engine::audio::render_input_bus_take(bus, &audio.data, audio.sample_rate);
+    let stereo = audio.read_vec(0, audio.frames());
+    let out = neoveg_engine::engine::audio::render_input_bus_take(bus, &stereo, audio.sample_rate);
     let safe: String = bus
         .name
         .chars()
