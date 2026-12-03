@@ -6,6 +6,10 @@
 //! com um cache pequeno por arquivo e leitura antecipada numa thread à parte,
 //! para a mixagem (que roda no callback de áudio) raramente esperar o disco.
 //!
+//! No disco, cada amostra ocupa 16 bits com 6 dB de folga acima de 0 dBFS
+//! (`DISK_SCALE`): metade do espaço do f32, com ruído de quantização perto de
+//! −90 dBFS, abaixo do que AAC e MP3 entregam. A mixagem continua em f32.
+//!
 //! O arquivo some sozinho quando o processo fecha, mesmo num travamento: no
 //! Windows é aberto com `FILE_FLAG_DELETE_ON_CLOSE`; no Unix é apagado logo
 //! depois de criado e vive só enquanto está aberto.
@@ -20,9 +24,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-/// Quadros estéreo por pedaço lido do disco (512 KiB em f32).
+/// Quadros estéreo por pedaço lido do disco (256 KiB em 16 bits).
 pub(crate) const CHUNK_FRAMES: usize = 1 << 16;
-/// Pedaços guardados por arquivo (~12 MiB).
+/// Pedaços guardados por arquivo (~12 MiB em f32 na memória).
 const CACHE_CHUNKS: usize = 24;
 /// Pedaços pedidos à frente da leitura atual.
 const PREFETCH_AHEAD: usize = 2;
@@ -30,6 +34,25 @@ const PREFETCH_AHEAD: usize = 2;
 const WRITE_SAMPLES: usize = 1 << 20;
 /// Acima disto (~5,8 min estéreo a 48 kHz, 128 MiB) o áudio vai para o disco.
 pub(crate) const SPILL_SAMPLES: usize = 32 << 20;
+/// Amostra no disco = `round(v * DISK_SCALE)` em i16: cobre ±2,0 (+6 dBFS).
+const DISK_SCALE: f32 = 16384.0;
+/// Bytes por quadro estéreo no disco.
+const DISK_FRAME_BYTES: usize = 4;
+/// No disco, o áudio pode durar o mesmo que a timeline (48 h, `MAX_SECONDS`);
+/// na memória o limite é o `cap` do sink (2 h).
+const DISK_MAX_SECONDS: usize = crate::model::MAX_SECONDS as usize;
+
+fn to_disk(v: f32) -> [u8; 2] {
+    let q = (v * DISK_SCALE)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32);
+    // NaN vira 0 (`as` satura e leva NaN a 0)
+    (q as i16).to_le_bytes()
+}
+
+fn from_disk(b: [u8; 2]) -> f32 {
+    f32::from(i16::from_le_bytes(b)) / DISK_SCALE
+}
 
 /// Picos (mistura e L/R) por bloco, como em `AudioData`.
 pub(crate) type Peaks = (Vec<(f32, f32)>, Vec<[(f32, f32); 2]>);
@@ -118,13 +141,14 @@ impl DiskPcm {
         if n == 0 {
             return None;
         }
-        let mut bytes = vec![0u8; n * 8];
-        read_at(&self.file, &mut bytes, (start as u64).checked_mul(8)?).ok()?;
+        let mut bytes = vec![0u8; n * DISK_FRAME_BYTES];
+        let off = (start as u64).checked_mul(DISK_FRAME_BYTES as u64)?;
+        read_at(&self.file, &mut bytes, off).ok()?;
         let data: Arc<[f32]> = bytes
-            .as_chunks::<4>()
+            .as_chunks::<2>()
             .0
             .iter()
-            .map(|b| f32::from_le_bytes(*b))
+            .map(|b| from_disk(*b))
             .collect();
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if !cache.iter().any(|(idx, _)| *idx == k) {
@@ -321,7 +345,7 @@ impl Spill {
     fn write(&mut self, samples: &[f32]) -> bool {
         for part in samples.chunks(WRITE_SAMPLES) {
             self.bytes.clear();
-            self.bytes.extend(part.iter().flat_map(|v| v.to_le_bytes()));
+            self.bytes.extend(part.iter().flat_map(|v| to_disk(*v)));
             if self.file.write_all(&self.bytes).is_err() {
                 return false;
             }
@@ -395,7 +419,14 @@ impl StereoSink {
     }
 
     fn emit(&mut self, l: f32, r: f32) {
-        if self.frames.saturating_mul(2) >= self.cap {
+        let cap = if self.spill.is_some() {
+            (self.sample_rate as usize)
+                .saturating_mul(DISK_MAX_SECONDS)
+                .saturating_mul(2)
+        } else {
+            self.cap
+        };
+        if self.frames.saturating_mul(2) >= cap {
             self.truncated = true;
             return;
         }
@@ -505,8 +536,13 @@ mod tests {
     use super::*;
     use crate::media::AudioData;
 
+    /// Valor do quadro `i`, exato em 16 bits no disco.
+    fn val(i: usize) -> f32 {
+        (i % 30_000) as f32 / DISK_SCALE
+    }
+
     fn ramp(frames: usize) -> Vec<f32> {
-        (0..frames).flat_map(|i| [i as f32, -(i as f32)]).collect()
+        (0..frames).flat_map(|i| [val(i), -val(i)]).collect()
     }
 
     fn sink_to_disk(frames: usize) -> AudioData {
@@ -574,7 +610,7 @@ mod tests {
         let (a, _) = s.finish().expect("áudio");
         assert_eq!(
             (a.frames(), a.frame(989), a.frame(990)),
-            (990, (989.0, -989.0), (0.0, 0.0))
+            (990, (val(989), -val(989)), (0.0, 0.0))
         );
         assert_eq!(a.peaks.len(), 990usize.div_ceil(PEAK_BLOCK));
         // nada chegou
@@ -607,10 +643,10 @@ mod tests {
         .join()
         .expect("thread");
         assert_eq!(first.0, (0.0, 0.0), "fora do cache: silêncio, sem esperar");
-        assert_eq!(first.1, (f as f32, -(f as f32)), "chega em segundo plano");
+        assert_eq!(first.1, (val(f), -val(f)), "chega em segundo plano");
         // fora do callback, um pedaço novo é lido na hora
         let g = CHUNK_FRAMES + 3;
-        assert_eq!(a.frame(g), (g as f32, -(g as f32)));
+        assert_eq!(a.frame(g), (val(g), -val(g)));
         // aquecer antes de tocar: o callback já encontra o pedaço
         let b = Arc::new(sink_to_disk(CHUNK_FRAMES * 4));
         b.warm(CHUNK_FRAMES * 2 + 1);
@@ -621,8 +657,29 @@ mod tests {
         })
         .join()
         .expect("thread");
-        let w = (CHUNK_FRAMES * 2 + 1) as f32;
+        let w = val(CHUNK_FRAMES * 2 + 1);
         assert_eq!(v, (w, -w));
+    }
+
+    /// 16 bits com +6 dB de folga: o que cabe volta exato ou a menos de meio
+    /// passo; acima de +6 dBFS satura, NaN vira silêncio.
+    #[test]
+    fn disco_guarda_16_bits_com_folga_e_limite_de_48_h() {
+        for v in [0.0, 0.5, -1.0, 1.0, 1.5, -1.999, 1e-4, -3e-5] {
+            assert!((from_disk(to_disk(v)) - v).abs() <= 0.5 / DISK_SCALE, "{v}");
+        }
+        assert_eq!(from_disk(to_disk(10.0)), f32::from(i16::MAX) / DISK_SCALE);
+        assert_eq!(from_disk(to_disk(-10.0)), -2.0);
+        assert_eq!(from_disk(to_disk(f32::NAN)), 0.0);
+        // na memória vale o limite do sink; no disco, 48 h
+        let mut s = StereoSink::new(10, 2, 20, 8);
+        assert!(
+            s.push(&ramp(50)),
+            "no disco o limite de 20 amostras não vale"
+        );
+        let (a, cut) = s.finish().expect("áudio");
+        assert!(!cut && a.is_on_disk());
+        assert_eq!(a.frames(), 50);
     }
 
     #[test]
@@ -633,7 +690,7 @@ mod tests {
                 let a = a.clone();
                 std::thread::spawn(move || {
                     for f in (t..a.frames()).step_by(7919) {
-                        assert_eq!(a.frame(f), (f as f32, -(f as f32)));
+                        assert_eq!(a.frame(f), (val(f), -val(f)));
                     }
                 })
             })
