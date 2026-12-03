@@ -706,35 +706,6 @@ fn truncate_str(s: &str, max_bytes: usize) -> String {
     format!("{}...", &s[..end])
 }
 
-/// Projeto dos scripts. `ImplicitUsings` fica desligado, como no .NET
-/// Framework dos scripts do VEGAS: com ele, `System.Threading` entra sozinho e
-/// um script com `using System.Windows.Forms;` e `Timer` não compila (CS0104,
-/// `System.Windows.Forms.Timer` × `System.Threading.Timer`). Com o WinForms
-/// ele também importaria `System.Windows.Forms` sem o script pedir, o que só
-/// funciona no Windows.
-fn cs_project_xml(tfm: &str, winforms: bool, assembly: &str) -> String {
-    // System.Windows.Forms real no Windows (com o runtime WindowsDesktop)
-    let winforms = if winforms {
-        "\n    <UseWindowsForms>true</UseWindowsForms>"
-    } else {
-        ""
-    };
-    format!(
-        r#"<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>{tfm}</TargetFramework>
-    <OutputType>Library</OutputType>
-    <AssemblyName>{assembly}</AssemblyName>
-    <ImplicitUsings>disable</ImplicitUsings>
-    <Nullable>disable</Nullable>
-    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
-    <UseSharedCompilation>false</UseSharedCompilation>{winforms}
-  </PropertyGroup>
-</Project>
-"#
-    )
-}
-
 const SCRIPT_PORTAL_VEGAS_CS: &str = r#"using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -6544,20 +6515,159 @@ fn assembly_name(with_user_source: bool) -> &'static str {
     }
 }
 
+/// Envolve um caminho para arquivo de resposta (`@csc.rsp`) do Roslyn,
+/// rejeitando quebras de linha ou aspas que quebrariam a análise (§0.4).
+fn rsp_path(path: &Path) -> Result<String, NeovegError> {
+    let s = path.to_str().ok_or_else(|| {
+        NeovegError::InvalidInput(format!(
+            "caminho não UTF-8 para o compilador: {}",
+            path.display()
+        ))
+    })?;
+    if s.contains('"') || s.contains('\n') || s.contains('\r') || s.contains('\0') {
+        return Err(NeovegError::InvalidInput(format!(
+            "caminho contém caractere inválido para o compilador: {s}"
+        )));
+    }
+    Ok(format!("\"{s}\""))
+}
+
+/// Referências gerenciadas do runtime `.NET 10` (e `WindowsDesktop`, no
+/// Windows) para passar diretamente ao Roslyn `csc.dll` sem MSBuild nem SDK.
+fn framework_reference_dlls(env: &DotnetEnv) -> Result<Vec<PathBuf>, NeovegError> {
+    let mut dirs = vec![env
+        .dotnet_root
+        .join("shared")
+        .join("Microsoft.NETCore.App")
+        .join(&env.framework_version)];
+    if let Some(wd) = &env.windows_desktop_version {
+        dirs.push(
+            env.dotnet_root
+                .join("shared")
+                .join("Microsoft.WindowsDesktop.App")
+                .join(wd),
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut refs = Vec::new();
+    for dir in dirs {
+        let entries = std::fs::read_dir(&dir).map_err(|e| {
+            NeovegError::Io(format!(
+                "erro ao listar assemblies do runtime em '{}': {e}",
+                dir.display()
+            ))
+        })?;
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("dll"))
+            })
+            .collect();
+        found.sort();
+        for p in found {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            if validate_managed_dll_header(&p).is_ok() {
+                refs.push(p);
+            }
+        }
+    }
+    if refs.is_empty() {
+        return Err(NeovegError::Unsupported(
+            "nenhum assembly gerenciado encontrado no runtime .NET 10 para compilar C#".into(),
+        ));
+    }
+    Ok(refs)
+}
+
+/// Compila arquivos `.cs` diretamente com o compilador C# Roslyn (`csc.dll`),
+/// usando apenas o runtime .NET 10 (sem `dotnet build`, MSBuild ou rede).
+fn invoke_csc(
+    env: &DotnetEnv,
+    rsp_file: &Path,
+    out_dll: &Path,
+    sources: &[PathBuf],
+    extra_refs: &[PathBuf],
+    context: &str,
+) -> Result<(), NeovegError> {
+    let (Some(cli), Some(csc)) = (env.dotnet_cli.as_deref(), env.csc.as_deref()) else {
+        return Err(NeovegError::Unsupported(
+            "compilador C# (Roslyn csc.dll) não encontrado: falta a pasta dotnet/roslyn do Neoveg e não há .NET 10 SDK instalado; use '--command <id>' ou um assembly compilado (.dll)".into(),
+        ));
+    };
+    let mut rsp = String::with_capacity(8192);
+    rsp.push_str(
+        "-nologo\n-utf8output\n-target:library\n-optimize+\n-nullable:disable\n-nostdlib+\n",
+    );
+    rsp.push_str("-out:");
+    rsp.push_str(&rsp_path(out_dll)?);
+    rsp.push('\n');
+    for r in framework_reference_dlls(env)? {
+        rsp.push_str("-r:");
+        rsp.push_str(&rsp_path(&r)?);
+        rsp.push('\n');
+    }
+    for r in extra_refs {
+        rsp.push_str("-r:");
+        rsp.push_str(&rsp_path(r)?);
+        rsp.push('\n');
+    }
+    for s in sources {
+        rsp.push_str(&rsp_path(s)?);
+        rsp.push('\n');
+    }
+    std::fs::write(rsp_file, rsp.as_bytes())
+        .map_err(|e| NeovegError::Io(format!("erro ao gravar arquivo de compilação C#: {e}")))?;
+
+    let mut cmd = Command::new(cli);
+    cmd.arg(csc)
+        .arg(format!("@{}", rsp_file.display()))
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_MULTILEVEL_LOOKUP", "0");
+    if let Some(cli_root) = cli.parent() {
+        if cli_root.join("host").is_dir() {
+            cmd.env("DOTNET_ROOT", cli_root);
+        }
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| NeovegError::Io(format!("falha ao invocar compilador C# (csc.dll): {e}")))?;
+
+    if !output.status.success() || !out_dll.is_file() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let raw = match (stderr.trim().is_empty(), stdout.trim().is_empty()) {
+            (true, _) => stdout.trim().to_string(),
+            (false, true) => stderr.trim().to_string(),
+            (false, false) => format!("{}\n{}", stderr.trim(), stdout.trim()),
+        };
+        let diag = truncate_str(&raw, MAX_DIAGNOSTIC_CHARS);
+        return Err(NeovegError::InvalidInput(format!(
+            "erro ao compilar {context}: {diag}"
+        )));
+    }
+    Ok(())
+}
+
 fn compile_cs_project(
     env: &DotnetEnv,
     source_or_none: Option<&str>,
     stage_dir: &Path,
 ) -> Result<PathBuf, NeovegError> {
-    if !env.has_sdk {
+    if !env.has_sdk || env.csc.is_none() {
         return Err(NeovegError::Unsupported(
-            "runtime .NET (hostfxr) encontrado, mas o .NET SDK é necessário para compilar scripts '.cs'; use '--command <id>' ou um assembly compilado (.dll)".into(),
+            "compilador C# (Roslyn csc.dll) não encontrado: falta a pasta dotnet/roslyn do Neoveg e não há .NET 10 SDK instalado; use '--command <id>' ou um assembly compilado (.dll)".into(),
         ));
     }
-    let cli = env
-        .dotnet_cli
-        .as_deref()
-        .unwrap_or_else(|| Path::new("dotnet"));
     let src_dir = stage_dir.join("src");
     let out_dir = stage_dir.join("out");
     std::fs::create_dir_all(&src_dir)
@@ -6565,70 +6675,35 @@ fn compile_cs_project(
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| NeovegError::Io(format!("erro ao criar pasta de saída do script: {e}")))?;
 
-    std::fs::write(
-        src_dir.join("NeovegScript.csproj"),
-        cs_project_xml(
-            &env.tfm,
-            env.use_winforms(),
-            assembly_name(source_or_none.is_some()),
-        ),
-    )
-    .map_err(|e| NeovegError::Io(format!("erro ao gravar .csproj: {e}")))?;
-    std::fs::write(src_dir.join("ScriptPortalVegas.cs"), SCRIPT_PORTAL_VEGAS_CS)
+    let mut sources = Vec::new();
+    let bridge_src = src_dir.join("ScriptPortalVegas.cs");
+    std::fs::write(&bridge_src, SCRIPT_PORTAL_VEGAS_CS)
         .map_err(|e| NeovegError::Io(format!("erro ao gravar ScriptPortalVegas.cs: {e}")))?;
+    sources.push(bridge_src);
     // sem o WinForms real (Linux, macOS), a camada de Forms própria
     if !env.use_winforms() {
-        std::fs::write(
-            src_dir.join("WinFormsNeoveg.cs"),
-            crate::winforms_shim::WINFORMS_SHIM_CS,
-        )
-        .map_err(|e| NeovegError::Io(format!("erro ao gravar WinFormsNeoveg.cs: {e}")))?;
+        let wf_src = src_dir.join("WinFormsNeoveg.cs");
+        std::fs::write(&wf_src, crate::winforms_shim::WINFORMS_SHIM_CS)
+            .map_err(|e| NeovegError::Io(format!("erro ao gravar WinFormsNeoveg.cs: {e}")))?;
+        sources.push(wf_src);
     }
     if let Some(source) = source_or_none {
         let source = rewrite_sony_vegas_namespace(source);
-        std::fs::write(src_dir.join("UserScript.cs"), source.as_bytes())
+        let user_src = src_dir.join("UserScript.cs");
+        std::fs::write(&user_src, source.as_bytes())
             .map_err(|e| NeovegError::Io(format!("erro ao preparar UserScript.cs: {e}")))?;
-    }
-
-    let output = Command::new(cli)
-        .arg("build")
-        .arg(src_dir.join("NeovegScript.csproj"))
-        .arg("-c")
-        .arg("Release")
-        .arg("--nologo")
-        .arg("-v")
-        .arg("minimal")
-        .arg("-nodeReuse:false")
-        .arg("-p:UseSharedCompilation=false")
-        .arg("-o")
-        .arg(&out_dir)
-        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
-        .env("DOTNET_NOLOGO", "1")
-        .output()
-        .map_err(|e| NeovegError::Io(format!("falha ao invocar 'dotnet build': {e}")))?;
-
-    if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let diag = truncate_str(
-            if stderr.trim().is_empty() {
-                stdout.trim()
-            } else {
-                stderr.trim()
-            },
-            MAX_DIAGNOSTIC_CHARS,
-        );
-        return Err(NeovegError::InvalidInput(format!(
-            "erro ao compilar script C#: {diag}"
-        )));
+        sources.push(user_src);
     }
 
     let dll_path = out_dir.join(format!("{}.dll", assembly_name(source_or_none.is_some())));
-    if !dll_path.is_file() {
-        return Err(NeovegError::Internal(
-            "compilação .NET concluiu sem gerar o assembly do script".into(),
-        ));
-    }
+    invoke_csc(
+        env,
+        &src_dir.join("csc.rsp"),
+        &dll_path,
+        &sources,
+        &[],
+        "script C#",
+    )?;
     Ok(dll_path)
 }
 
@@ -7552,14 +7627,16 @@ fn source_extension_assembly(id: &str) -> String {
 /// pelo conteúdo dos fontes e da API: só compila de novo quando algo muda.
 pub fn build_source_extension(id: &str, manifest: &Path) -> Result<PathBuf, NeovegError> {
     let env = dotnet_host::find_dotnet_env()?;
-    if !env.has_sdk {
+    if !env.has_sdk || env.csc.is_none() {
         return Err(NeovegError::Unsupported(
-            "o .NET SDK é necessário para compilar extensões em código-fonte".into(),
+            "o compilador C# (Roslyn csc.dll) é necessário para compilar extensões em código-fonte"
+                .into(),
         ));
     }
     let sources = source_extension_files(manifest)?;
     let asm = source_extension_assembly(id);
     let mut key = Vec::new();
+    key.extend_from_slice(b"csc-v1:");
     key.extend_from_slice(SCRIPT_PORTAL_VEGAS_CS.as_bytes());
     key.extend_from_slice(env.tfm.as_bytes());
     key.push(u8::from(env.use_winforms()));
@@ -7581,7 +7658,8 @@ pub fn build_source_extension(id: &str, manifest: &Path) -> Result<PathBuf, Neov
     let stage = std::env::temp_dir()
         .join("neoveg_extsrc")
         .join(format!("{asm}_{}", hash.get(..16).unwrap_or(&hash)));
-    let dll = stage.join("out").join(format!("{asm}.dll"));
+    let out_dir = stage.join("out");
+    let dll = out_dir.join(format!("{asm}.dll"));
     if dll.is_file() {
         return Ok(dll);
     }
@@ -7589,50 +7667,26 @@ pub fn build_source_extension(id: &str, manifest: &Path) -> Result<PathBuf, Neov
     let src_dir = stage.join("src");
     std::fs::create_dir_all(&src_dir)
         .map_err(|e| NeovegError::Io(format!("erro ao criar pasta da extensão: {e}")))?;
-    let project = cs_project_xml(&env.tfm, env.use_winforms(), &asm).replace(
-        "</Project>",
-        &format!(
-            "  <ItemGroup>\n    <Reference Include=\"ScriptPortal.Vegas\">\n      <HintPath>{}</HintPath>\n      <Private>false</Private>\n    </Reference>\n  </ItemGroup>\n</Project>",
-            bridge.display()
-        ),
-    );
-    std::fs::write(src_dir.join(format!("{asm}.csproj")), project)
-        .map_err(|e| NeovegError::Io(format!("erro ao gravar .csproj: {e}")))?;
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| NeovegError::Io(format!("erro ao criar saída da extensão: {e}")))?;
+    let mut cs_files = Vec::with_capacity(texts.len());
     for (i, text) in texts.iter().enumerate() {
-        std::fs::write(
-            src_dir.join(format!("Fonte{i}.cs")),
-            rewrite_sony_vegas_namespace(text).as_bytes(),
-        )
-        .map_err(|e| NeovegError::Io(format!("erro ao preparar a extensão: {e}")))?;
+        let p = src_dir.join(format!("Fonte{i}.cs"));
+        std::fs::write(&p, rewrite_sony_vegas_namespace(text).as_bytes())
+            .map_err(|e| NeovegError::Io(format!("erro ao preparar a extensão: {e}")))?;
+        cs_files.push(p);
     }
-    let cli = env
-        .dotnet_cli
-        .as_deref()
-        .unwrap_or_else(|| Path::new("dotnet"));
-    let output = Command::new(cli)
-        .arg("build")
-        .arg(src_dir.join(format!("{asm}.csproj")))
-        .arg("-c")
-        .arg("Release")
-        .arg("--nologo")
-        .arg("-v")
-        .arg("minimal")
-        .arg("-nodeReuse:false")
-        .arg("-p:UseSharedCompilation=false")
-        .arg("-o")
-        .arg(stage.join("out"))
-        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
-        .env("DOTNET_NOLOGO", "1")
-        .output()
-        .map_err(|e| NeovegError::Io(format!("falha ao invocar 'dotnet build': {e}")))?;
-    if !output.status.success() || !dll.is_file() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let diag = truncate_str(stdout.trim(), MAX_DIAGNOSTIC_CHARS);
+    if let Err(err) = invoke_csc(
+        &env,
+        &src_dir.join("csc.rsp"),
+        &dll,
+        &cs_files,
+        &[bridge],
+        &format!("a extensão {id}"),
+    ) {
         // sem cache de uma compilação que falhou
         let _ = std::fs::remove_dir_all(&stage);
-        return Err(NeovegError::InvalidInput(format!(
-            "erro ao compilar a extensão {id}: {diag}"
-        )));
+        return Err(err);
     }
     Ok(dll)
 }
@@ -8573,5 +8627,24 @@ mod efeitos_envelopes_tests {
         let s = env_snap(&e);
         assert_eq!(s.kind, "Composite");
         assert_eq!(s.points.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod csc_rsp_tests {
+    use super::*;
+
+    #[test]
+    fn rsp_path_protege_espacos_e_recusa_caracteres_hostis() {
+        assert_eq!(
+            rsp_path(Path::new("C:/Program Files/dotnet/csc.dll")).ok(),
+            Some("\"C:/Program Files/dotnet/csc.dll\"".to_string())
+        );
+        for bad in ["a\"b.cs", "a\nb.cs", "a\rb.cs", "a\0b.cs"] {
+            assert!(
+                rsp_path(Path::new(bad)).is_err(),
+                "caminho hostil '{bad:?}' deve ser recusado"
+            );
+        }
     }
 }

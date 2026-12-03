@@ -272,6 +272,40 @@ def copy_dotnet_runtime(out_dir: Path, copied_pairs: list[tuple[Path, Path]]) ->
             shutil.copy2(src, dst)
             copied_pairs.append((src, dst))
     print(f".NET {DOTNET_MAJOR} embutido de {src_root}: " + ", ".join(str(r) for _, r in parts))
+    copy_csharp_compiler(src_root, dst_root, copied_pairs)
+
+
+def copy_csharp_compiler(src_root: Path, dst_root: Path, copied_pairs: list[tuple[Path, Path]]) -> None:
+    """Compilador C# (Roslyn, MIT) para scripts e extensões `.cs`: o `csc.dll`
+    de um SDK .NET 10 e o executor `dotnet`, em `dist/dotnet`. Sem MSBuild e sem
+    rede; ninguém precisa instalar o .NET SDK."""
+    muxer = src_root / ("dotnet.exe" if sys.platform == "win32" else "dotnet")
+    sdk = _highest_major_dir(src_root / "sdk", DOTNET_MAJOR)
+    bincore = sdk / "Roslyn" / "bincore" if sdk else None
+    if not muxer.is_file() or bincore is None or not (bincore / "csc.dll").is_file():
+        print(
+            f"Aviso: SDK .NET {DOTNET_MAJOR} não encontrado; o pacote sai sem o compilador C# "
+            "(scripts .cs dependem de um SDK instalado)."
+        )
+        return
+    wanted = {
+        "csc.dll",
+        "csc.deps.json",
+        "csc.runtimeconfig.json",
+        "Microsoft.CodeAnalysis.dll",
+        "Microsoft.CodeAnalysis.CSharp.dll",
+        "Microsoft.CodeAnalysis.resources.dll",
+        "Microsoft.CodeAnalysis.CSharp.resources.dll",
+    }
+    pairs: list[tuple[Path, Path]] = [(muxer, dst_root / muxer.name)]
+    for src in sorted(bincore.rglob("*")):
+        if src.is_file() and src.name in wanted:
+            pairs.append((src, dst_root / "roslyn" / src.relative_to(bincore)))
+    for src, dst in pairs:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        copied_pairs.append((src, dst))
+    print(f"Compilador C# embutido de {bincore}")
 
 
 def build_and_package(repo_root: Path, out_dir: Path, skip_build: bool) -> Path:
