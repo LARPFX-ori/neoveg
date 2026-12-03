@@ -484,6 +484,7 @@ pub struct App {
     /// ela abre sem a tela de abertura (0 = nada a fazer).
     pub(crate) window_fit_frames: u8,
     pub(crate) welcome: crate::welcome::WelcomeState,
+    pub(crate) welcome_banners: crate::welcome::WelcomeBannerCache,
     pub(crate) welcome_open: bool,
     pub(crate) pending_welcome_after_splash: bool,
     pub(crate) integrations: crate::integrations_ui::IntegrationsState,
@@ -1169,6 +1170,7 @@ impl App {
             startup_window: false,
             window_fit_frames: 0,
             welcome: crate::welcome::WelcomeState::default(),
+            welcome_banners: crate::welcome::WelcomeBannerCache::default(),
             welcome_open,
             pending_welcome_after_splash,
             integrations: crate::integrations_ui::IntegrationsState::default(),
