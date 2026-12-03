@@ -1440,8 +1440,9 @@ impl Mixer {
                         } else {
                             0.0
                         };
-                        ev_buf[i * 2] *= k;
-                        ev_buf[i * 2 + 1] *= k;
+                        let (l, r) = e.audio_channels.apply(ev_buf[i * 2], ev_buf[i * 2 + 1]);
+                        ev_buf[i * 2] = l * k;
+                        ev_buf[i * 2 + 1] = r * k;
                     }
                 }
                 if ev_has_instrument {
@@ -2552,5 +2553,49 @@ mod tests {
             "sobreposição sem crossfade esperado ~1.0, obtido {}",
             buf_off[0]
         );
+    }
+
+    #[test]
+    fn audio_channel_mode_remapeia_canais_no_mixer() {
+        use crate::model::AudioChannelMode;
+        let sr = 48_000;
+        let mut p = Project::new_default();
+        let mid = new_id();
+        let m = test_audio_item(mid, 2);
+        let ev = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(2));
+        p.media.push(m);
+        let mut samples = Vec::with_capacity(sr as usize * 2 * 2);
+        for _ in 0..(sr as usize * 2) {
+            samples.push(0.8_f32); // L
+            samples.push(-0.4_f32); // R
+        }
+        let mut audio_map = HashMap::new();
+        audio_map.insert(mid, Arc::new(AudioData::from_stereo(sr, samples)));
+        let at_idx = p
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Audio)
+            .expect("trilha de áudio");
+        p.tracks[at_idx].events.push(ev);
+
+        for (mode, exp_l, exp_r) in [
+            (AudioChannelMode::Both, 0.8_f32, -0.4_f32),
+            (AudioChannelMode::LeftOnly, 0.8_f32, 0.8_f32),
+            (AudioChannelMode::RightOnly, -0.4_f32, -0.4_f32),
+            (AudioChannelMode::Combine, 0.2_f32, 0.2_f32),
+            (AudioChannelMode::Swap, -0.4_f32, 0.8_f32),
+            (AudioChannelMode::MuteLeft, 0.0_f32, -0.4_f32),
+            (AudioChannelMode::MuteRight, 0.8_f32, 0.0_f32),
+        ] {
+            p.tracks[at_idx].events[0].audio_channels = mode;
+            let mut out = vec![0.0_f32; 16 * 2];
+            Mixer::new(sr).process(&p, &audio_map, 0, &mut out);
+            assert!(
+                (out[0] - exp_l).abs() < 1e-4 && (out[1] - exp_r).abs() < 1e-4,
+                "{mode:?}: esperado ({exp_l}, {exp_r}), obtido ({}, {})",
+                out[0],
+                out[1]
+            );
+        }
     }
 }
