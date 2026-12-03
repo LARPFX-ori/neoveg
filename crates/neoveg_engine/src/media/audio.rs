@@ -73,6 +73,7 @@ impl AudioData {
         if ch == 2 {
             return Self::from_stereo(sample_rate, samples);
         }
+        // shortcut: mono/multicanal ainda aloca o estéreo sem try_reserve; tornar falível se gravações longas não estéreo aparecerem
         let frames = samples.len() / ch;
         let mut data = Vec::with_capacity(frames * 2);
         for f in 0..frames {
@@ -234,9 +235,32 @@ fn finalize_audio(sr: u32, ch: usize, samples: Vec<f32>) -> Result<AudioData> {
 
 /// Abre espaço para mais `additional` amostras sem abortar o processo quando
 /// falta memória (§0): o Rust aborta numa alocação que falha, sem pânico nem
-/// `crash.log`. Tenta crescer dobrando e, se não couber, só o necessário.
+/// `crash.log`. Tenta dobrar e, se não couber, cresce 25% (nunca um pacote só,
+/// que recopiaria o áudio inteiro a cada pacote).
 pub(crate) fn reserve_samples(buf: &mut Vec<f32>, additional: usize) -> bool {
-    buf.try_reserve(additional).is_ok() || buf.try_reserve_exact(additional).is_ok()
+    buf.try_reserve(additional).is_ok()
+        || buf.try_reserve_exact(additional.max(buf.len() / 4)).is_ok()
+}
+
+/// Reserva de uma vez o áudio inteiro pela duração do contêiner (+1 s de
+/// folga, até `cap`), para que uma gravação longa não cresça dobrando, com o
+/// bloco antigo e o novo juntos na memória. Sem memória, não reserva e o
+/// crescimento por pacote (`reserve_samples`) corta o áudio.
+pub(crate) fn presize_samples(
+    buf: &mut Vec<f32>,
+    duration: Option<crate::model::Ticks>,
+    rate: u32,
+    channels: usize,
+    cap: usize,
+) {
+    let Some(d) = duration.filter(|d| d.0 > 0) else {
+        return;
+    };
+    let frames = usize::try_from(d.to_samples_round(rate))
+        .unwrap_or(0)
+        .saturating_add(rate as usize);
+    let want = frames.saturating_mul(channels.max(1)).min(cap);
+    let _ = buf.try_reserve_exact(want.saturating_sub(buf.len()));
 }
 
 pub fn decode_file(path: &Path) -> Result<AudioData> {
@@ -491,8 +515,9 @@ mod tests {
         assert!(m.mono_source);
     }
 
-    /// Gravação longa (reunioes.neoveg): o áudio estéreo não é copiado ao
-    /// abrir, e pedir memória demais vira `false` em vez de abortar o processo.
+    /// Gravação longa (~1 h): o áudio estéreo não é copiado ao abrir, a
+    /// reserva pela duração é exata e um pedido impossível vira `false` em vez
+    /// de abortar o processo.
     #[test]
     fn audio_longo_nao_dobra_a_memoria_nem_aborta() {
         let v = vec![0.1_f32; 4096];
@@ -504,6 +529,20 @@ mod tests {
         assert!(reserve_samples(&mut buf, 1024));
         assert!(buf.capacity() >= 1024);
         assert!(!reserve_samples(&mut buf, usize::MAX / 2), "sem abortar");
+
+        let um_s = Some(crate::model::Ticks(crate::model::TICKS_PER_SEC));
+        let mut v: Vec<f32> = Vec::new();
+        presize_samples(&mut v, um_s, 48_000, 2, usize::MAX);
+        assert!(
+            (4 * 48_000..4 * 48_000 + 64).contains(&v.capacity()),
+            "1 s + 1 s de folga"
+        );
+        let mut v: Vec<f32> = Vec::new();
+        presize_samples(&mut v, um_s, 48_000, 2, 1000);
+        assert!(v.capacity() < 2000, "respeita o limite");
+        let mut v: Vec<f32> = Vec::new();
+        presize_samples(&mut v, None, 48_000, 2, usize::MAX);
+        assert_eq!(v.capacity(), 0, "sem duração, não reserva");
     }
 
     #[test]

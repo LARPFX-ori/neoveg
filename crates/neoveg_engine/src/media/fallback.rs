@@ -16,7 +16,7 @@
 //! nativas (`vaapi`, `videotoolbox`), permitindo validação contínua em todas
 //! as plataformas.
 
-use crate::media::audio::{reserve_samples, AudioData, MAX_SAMPLES};
+use crate::media::audio::{presize_samples, reserve_samples, AudioData, MAX_SAMPLES};
 use crate::media::demux::{self, DemuxSample, DemuxTrack, TrackKind};
 use crate::media::ffv1::Ffv1Decoder;
 use crate::media::system::{SystemLoaded, SystemVideoReader};
@@ -884,6 +884,7 @@ fn decode_fallback_audio(
                 let spec = *decoded.spec();
                 if rate == 0 {
                     (rate, chans) = (spec.rate, spec.channels.count().max(1));
+                    presize_samples(&mut out, target_dur, rate, chans, MAX_SAMPLES);
                     if delay_ticks > Ticks::ZERO && rate > 0 {
                         // limita atraso inicial (priming) a 10 s contra cabeçalhos hostis (§0.4)
                         let max_priming = (rate as usize).saturating_mul(10);
