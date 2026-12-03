@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
@@ -40,6 +40,8 @@ pub(crate) struct DiskPcm {
     file: File,
     frames: usize,
     cache: Mutex<VecDeque<(usize, Arc<[f32]>)>>,
+    /// Último pedaço lido: a leitura antecipada só é pedida ao mudar de pedaço.
+    last: AtomicUsize,
     me: Weak<DiskPcm>,
 }
 
@@ -50,12 +52,13 @@ impl DiskPcm {
 
     /// Pedaço `k` (do cache ou do disco); `None` se o disco falhar.
     fn chunk(&self, k: usize) -> Option<Arc<[f32]>> {
-        if let Some(c) = self.cached(k) {
+        let c = match self.cached(k) {
+            Some(c) => c,
+            None => self.load(k)?,
+        };
+        if self.last.swap(k, Ordering::Relaxed) != k {
             self.prefetch(k);
-            return Some(c);
         }
-        let c = self.load(k)?;
-        self.prefetch(k);
         Some(c)
     }
 
@@ -91,13 +94,15 @@ impl DiskPcm {
         Some(data)
     }
 
-    /// Pede os próximos pedaços à thread de leitura antecipada, sem esperar.
+    /// Pede os pedaços vizinhos (os próximos e o anterior, para tocar de
+    /// trás para a frente) à thread de leitura antecipada, sem esperar.
     fn prefetch(&self, k: usize) {
         let Some(tx) = prefetcher() else {
             return;
         };
         let last = self.frames.saturating_sub(1) / CHUNK_FRAMES;
-        for next in (k + 1..=k + PREFETCH_AHEAD).filter(|n| *n <= last) {
+        let around = (k + 1..=k + PREFETCH_AHEAD).chain(k.checked_sub(1));
+        for next in around.filter(|n| *n <= last) {
             let present = self
                 .cache
                 .lock()
@@ -261,6 +266,8 @@ impl PeakAcc {
 /// Áudio já no disco.
 struct Spill {
     file: File,
+    /// Bytes reaproveitados a cada escrita (até `WRITE_SAMPLES` amostras).
+    bytes: Vec<u8>,
     /// Amostras esperando a próxima escrita.
     pending: Vec<f32>,
     /// Quadros que chegaram ao arquivo com sucesso.
@@ -269,14 +276,18 @@ struct Spill {
 }
 
 impl Spill {
-    /// Grava amostras estéreo no fim do arquivo; `false` se o disco falhar.
+    /// Grava amostras estéreo no fim do arquivo, em partes de até
+    /// `WRITE_SAMPLES`; `false` se o disco falhar.
     fn write(&mut self, samples: &[f32]) -> bool {
-        let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let ok = self.file.write_all(&bytes).is_ok();
-        if ok {
-            self.on_disk += samples.len() / 2;
+        for part in samples.chunks(WRITE_SAMPLES) {
+            self.bytes.clear();
+            self.bytes.extend(part.iter().flat_map(|v| v.to_le_bytes()));
+            if self.file.write_all(&self.bytes).is_err() {
+                return false;
+            }
+            self.on_disk += part.len() / 2;
         }
-        ok
+        true
     }
 
     fn write_pending(&mut self) -> bool {
@@ -386,6 +397,7 @@ impl StereoSink {
         }
         let mut sp = Spill {
             file,
+            bytes: Vec::new(),
             pending: Vec::new(),
             on_disk: 0,
             peaks,
@@ -433,6 +445,7 @@ impl StereoSink {
                     file: sp.file,
                     frames,
                     cache: Mutex::new(VecDeque::new()),
+                    last: AtomicUsize::new(usize::MAX),
                     me: me.clone(),
                 });
                 super::AudioData::from_disk(self.sample_rate, disk, (peaks, peaks_lr))

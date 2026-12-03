@@ -510,6 +510,61 @@ struct WsolaShifter {
     hann: Vec<f32>,
     cand: Vec<f32>,
     nat: Vec<f32>,
+    win: SrcWindow,
+}
+
+/// Maior trecho lido de uma vez por grão (quadros); acima disso, lê direto.
+const SRC_WINDOW_MAX: i64 = 1 << 17;
+
+/// Trecho da fonte lido de uma vez por grão: o WSOLA lê centenas de amostras
+/// por quadro de saída, e com o áudio no disco cada `frame()` passa pela trava
+/// do cache, dentro do callback de áudio.
+#[derive(Default)]
+struct SrcWindow {
+    start: i64,
+    buf: Vec<f32>,
+}
+
+impl SrcWindow {
+    /// Lê os quadros de `lo` a `hi` (com folga para a interpolação).
+    fn fill(&mut self, a: &AudioData, lo: f64, hi: f64, looped: bool) {
+        self.buf.clear();
+        if looped || !lo.is_finite() || !hi.is_finite() {
+            return;
+        }
+        let lo = (lo.floor() as i64).saturating_sub(1);
+        let hi = (hi.ceil() as i64).saturating_add(2);
+        let n = hi.saturating_sub(lo);
+        if n <= 0 || n > SRC_WINDOW_MAX {
+            return;
+        }
+        self.start = lo;
+        self.buf.resize(n as usize * 2, 0.0);
+        // quadros antes do início ficam em zero
+        let skip = lo.saturating_neg().clamp(0, n) as usize;
+        if let Some(dst) = self.buf.get_mut(skip * 2..) {
+            a.read_frames(lo.max(0) as usize, dst);
+        }
+    }
+
+    /// O mesmo que `sample_audio_frac`, lido do trecho quando ele cobre `fpos`.
+    fn sample(&self, a: &AudioData, fpos: f64, looped: bool) -> (f32, f32) {
+        if !looped && fpos.is_finite() {
+            if fpos < 0.0 {
+                return (0.0, 0.0);
+            }
+            let i0 = fpos.floor() as i64;
+            let k = i0.saturating_sub(self.start);
+            if k >= 0 {
+                let k = k as usize * 2;
+                if let Some(&[l0, r0, l1, r1]) = self.buf.get(k..k + 4) {
+                    let frac = (fpos - i0 as f64) as f32;
+                    return (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac);
+                }
+            }
+        }
+        sample_audio_frac(a, fpos, looped)
+    }
 }
 
 impl WsolaShifter {
@@ -533,6 +588,7 @@ impl WsolaShifter {
             hann,
             cand: vec![0.0; WSOLA_WIN * 2],
             nat: vec![0.0; WSOLA_HOP * 2],
+            win: SrcWindow::default(),
         }
     }
 
@@ -597,6 +653,9 @@ impl WsolaShifter {
         let p_step = self.pitch_factor * (self.src_sr as f64 / sr.max(1) as f64) * dir;
         while self.fifo.len() < need_frames * 2 {
             let nom_src = Self::source_frame_at(self.hop_timeline_pos, e, a, dur, sr);
+            // tudo o que este grão lê: busca (±WSOLA_SEARCH) mais a janela
+            let reach = ((WSOLA_SEARCH as usize + WSOLA_WIN) as f64) * p_step.abs();
+            self.win.fill(a, nom_src - reach, nom_src + reach, e.looped);
             let mut best_delta = 0isize;
             if self.has_prev {
                 let mut best_score = f32::NEG_INFINITY;
@@ -611,7 +670,7 @@ impl WsolaShifter {
                         let mut dot = 0.0_f32;
                         let mut cand_norm = 0.0_f32;
                         for i in (0..WSOLA_HOP).step_by(2) {
-                            let (l, r) = sample_audio_frac(a, base + (i as f64) * p_step, e.looped);
+                            let (l, r) = self.win.sample(a, base + (i as f64) * p_step, e.looped);
                             let cm = 0.5 * (l + r);
                             let pm =
                                 0.5 * (self.prev_nat_next[i * 2] + self.prev_nat_next[i * 2 + 1]);
@@ -643,7 +702,9 @@ impl WsolaShifter {
             }
             let chosen_base = nom_src + (best_delta as f64) * p_step;
             for i in 0..WSOLA_WIN {
-                let (l, r) = sample_audio_frac(a, chosen_base + (i as f64) * p_step, e.looped);
+                let (l, r) = self
+                    .win
+                    .sample(a, chosen_base + (i as f64) * p_step, e.looped);
                 self.cand[i * 2] = l;
                 self.cand[i * 2 + 1] = r;
             }
@@ -660,7 +721,8 @@ impl WsolaShifter {
 
                 // Guarda continuação natural deste grão escolhida como referência para o próximo hop.
                 let (nl, nr) =
-                    sample_audio_frac(a, chosen_base + ((WSOLA_HOP + i) as f64) * p_step, e.looped);
+                    self.win
+                        .sample(a, chosen_base + ((WSOLA_HOP + i) as f64) * p_step, e.looped);
                 self.nat[i * 2] = nl;
                 self.nat[i * 2 + 1] = nr;
             }
@@ -1898,6 +1960,46 @@ mod rms_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A janela lida de uma vez pelo WSOLA devolve o mesmo que ler direto,
+    /// inclusive antes do início, entre quadros, no fim e fora da janela.
+    #[test]
+    fn janela_do_wsola_le_igual_a_leitura_direta() {
+        let pcm: Vec<f32> = (0..1000)
+            .flat_map(|i| [i as f32, -(i as f32) * 0.5])
+            .collect();
+        let a = AudioData::from_stereo(48_000, pcm);
+        let mut w = SrcWindow::default();
+        w.fill(&a, -20.0, 1100.0, false);
+        for p in [
+            -30.0, -1.5, -0.2, 0.0, 0.25, 499.75, 998.5, 999.0, 999.6, 1000.0, 1050.0, 5000.0,
+        ] {
+            assert_eq!(
+                w.sample(&a, p, false),
+                sample_audio_frac(&a, p, false),
+                "posição {p}"
+            );
+        }
+        // trecho pequeno: fora dele lê direto; em laço nunca usa o trecho
+        w.fill(&a, 100.0, 110.0, false);
+        for p in [50.5, 105.5, 300.25] {
+            assert_eq!(
+                w.sample(&a, p, false),
+                sample_audio_frac(&a, p, false),
+                "posição {p}"
+            );
+        }
+        w.fill(&a, 0.0, 10.0, true);
+        assert_eq!(
+            w.sample(&a, 1500.5, true),
+            sample_audio_frac(&a, 1500.5, true)
+        );
+        // trecho grande demais ou inválido: não lê nada
+        w.fill(&a, 0.0, 1e12, false);
+        assert!(w.buf.is_empty());
+        w.fill(&a, f64::NAN, 10.0, false);
+        assert!(w.buf.is_empty());
+    }
 
     fn test_audio_item(mid: Id, dur_secs: i64) -> MediaItem {
         MediaItem {
