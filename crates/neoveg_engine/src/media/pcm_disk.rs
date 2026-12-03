@@ -11,6 +11,7 @@
 //! depois de criado e vive só enquanto está aberto.
 
 use super::audio::{reserve_samples, PEAK_BLOCK};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -35,6 +36,18 @@ pub(crate) type Peaks = (Vec<(f32, f32)>, Vec<[(f32, f32); 2]>);
 /// Pedido de leitura antecipada: arquivo e pedaço.
 type Prefetch = (Weak<DiskPcm>, usize);
 
+thread_local! {
+    /// Esta thread toca áudio em tempo real e nunca espera o disco.
+    static REALTIME: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marca a thread atual como a do callback de áudio: um pedaço fora do cache
+/// vira silêncio e é pedido em segundo plano, em vez de esperar o disco.
+/// Renderização e análise rodam em outras threads e sempre leem tudo.
+pub(crate) fn mark_realtime_thread() {
+    REALTIME.with(|r| r.set(true));
+}
+
 /// Áudio estéreo f32 num arquivo temporário, lido sob demanda.
 pub(crate) struct DiskPcm {
     file: File,
@@ -52,14 +65,41 @@ impl DiskPcm {
 
     /// Pedaço `k` (do cache ou do disco); `None` se o disco falhar.
     fn chunk(&self, k: usize) -> Option<Arc<[f32]>> {
+        let changed = self.last.swap(k, Ordering::Relaxed) != k;
         let c = match self.cached(k) {
             Some(c) => c,
+            None if REALTIME.with(Cell::get) => {
+                if changed {
+                    self.request(k);
+                    self.prefetch(k);
+                }
+                return None;
+            }
             None => self.load(k)?,
         };
-        if self.last.swap(k, Ordering::Relaxed) != k {
+        if changed {
             self.prefetch(k);
         }
         Some(c)
+    }
+
+    /// Lê agora os pedaços em volta do quadro `f`, fora do callback de áudio
+    /// (antes de começar a tocar), para o primeiro bloco não sair em silêncio.
+    pub(crate) fn warm(&self, f: usize) {
+        let k = f / CHUNK_FRAMES;
+        for c in [k, k + 1] {
+            if c * CHUNK_FRAMES < self.frames && self.cached(c).is_none() {
+                self.load(c);
+            }
+        }
+    }
+
+    /// Pede o pedaço `k` à thread de leitura antecipada, sem esperar.
+    fn request(&self, k: usize) {
+        if let Some(tx) = prefetcher() {
+            // fila cheia: o pedaço é pedido de novo quando a leitura voltar a ele
+            let _ = tx.try_send((self.me.clone(), k));
+        }
     }
 
     fn cached(&self, k: usize) -> Option<Arc<[f32]>> {
@@ -541,6 +581,48 @@ mod tests {
         assert!(StereoSink::new(48_000, 2, usize::MAX, 64)
             .finish()
             .is_none());
+    }
+
+    /// No callback de áudio, um pedaço fora do cache vira silêncio na hora e
+    /// chega em segundo plano; fora dele (renderização), a leitura é completa.
+    #[test]
+    fn callback_de_audio_nunca_espera_o_disco() {
+        let a = Arc::new(sink_to_disk(CHUNK_FRAMES * 4));
+        let f = CHUNK_FRAMES * 3 + 7;
+        let rt = a.clone();
+        let first = std::thread::spawn(move || {
+            mark_realtime_thread();
+            let first = rt.frame(f);
+            // a thread de leitura antecipada traz o pedaço logo depois
+            let mut later = (0.0, 0.0);
+            for _ in 0..400 {
+                later = rt.frame(f);
+                if later != (0.0, 0.0) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            (first, later)
+        })
+        .join()
+        .expect("thread");
+        assert_eq!(first.0, (0.0, 0.0), "fora do cache: silêncio, sem esperar");
+        assert_eq!(first.1, (f as f32, -(f as f32)), "chega em segundo plano");
+        // fora do callback, um pedaço novo é lido na hora
+        let g = CHUNK_FRAMES + 3;
+        assert_eq!(a.frame(g), (g as f32, -(g as f32)));
+        // aquecer antes de tocar: o callback já encontra o pedaço
+        let b = Arc::new(sink_to_disk(CHUNK_FRAMES * 4));
+        b.warm(CHUNK_FRAMES * 2 + 1);
+        let rt = b.clone();
+        let v = std::thread::spawn(move || {
+            mark_realtime_thread();
+            rt.frame(CHUNK_FRAMES * 2 + 1)
+        })
+        .join()
+        .expect("thread");
+        let w = (CHUNK_FRAMES * 2 + 1) as f32;
+        assert_eq!(v, (w, -w));
     }
 
     #[test]

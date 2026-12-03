@@ -1669,6 +1669,7 @@ impl App {
             }
         }
         self.play_start = self.cursor;
+        self.warm_audio_at(start);
         let mut s = self
             .audio
             .shared
@@ -1691,10 +1692,29 @@ impl App {
         self.shuttle = rate;
     }
 
+    /// Traz do disco o áudio sob `t` antes de tocar, para o primeiro bloco não
+    /// sair em silêncio; lê fora da trava que o callback de áudio usa.
+    fn warm_audio_at(&self, t: Ticks) {
+        let list = {
+            let s = self
+                .audio
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            neoveg_engine::playback::audio_to_warm(&s.project, &s.audio, t)
+        };
+        for (a, f) in list {
+            a.warm(f);
+        }
+    }
+
     pub fn shuttle_play(&mut self, speed: f64) {
         self.sync_snapshot();
         let sr = self.audio.sr;
         let playing = self.is_playing();
+        if !playing {
+            self.warm_audio_at(self.cursor);
+        }
         let mut s = self
             .audio
             .shared

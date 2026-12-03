@@ -87,6 +87,14 @@ impl AudioData {
         matches!(self.pcm, Pcm::Disk(_))
     }
 
+    /// Traz do disco o trecho em volta do quadro `f` antes de tocar (não faz
+    /// nada com o áudio na memória). Não chamar no callback de áudio.
+    pub fn warm(&self, f: usize) {
+        if let Pcm::Disk(d) = &self.pcm {
+            d.warm(f);
+        }
+    }
+
     /// Constrói dados de áudio + eventos MIDI a partir de um clipe SMF decodificado.
     pub fn from_midi(clip: crate::midi::MidiClip, sample_rate: u32) -> Self {
         let sr = sample_rate.clamp(8000, 192_000);
