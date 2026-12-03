@@ -15,7 +15,7 @@ use std::path::Path;
 /// fora da memória.
 pub struct AudioData {
     pub sample_rate: u32,
-    pcm: Vec<f32>,
+    pcm: Pcm,
     /// Picos (mín, máx) mono por bloco de `PEAK_BLOCK` amostras, para desenhar
     /// a forma de onda.
     pub peaks: Vec<(f32, f32)>,
@@ -26,6 +26,13 @@ pub struct AudioData {
     pub mono_source: bool,
     /// Clipe MIDI original (`.mid`/`.midi`) para acionar instrumentos VST3.
     pub midi: Option<std::sync::Arc<crate::midi::MidiClip>>,
+}
+
+/// Onde moram as amostras estéreo.
+enum Pcm {
+    Mem(Vec<f32>),
+    /// Gravação longa num arquivo temporário (`pcm_disk`).
+    Disk(std::sync::Arc<super::pcm_disk::DiskPcm>),
 }
 
 /// Canal desenhado na forma de onda.
@@ -49,7 +56,7 @@ impl AudioData {
         data.truncate(data.len() & !1);
         let mut a = AudioData {
             sample_rate,
-            pcm: data,
+            pcm: Pcm::Mem(data),
             peaks: vec![],
             peaks_lr: vec![],
             mono_source: false,
@@ -57,6 +64,27 @@ impl AudioData {
         };
         a.compute_peaks();
         a
+    }
+
+    /// Áudio já gravado no disco, com os picos calculados ao decodificar.
+    pub(crate) fn from_disk(
+        sample_rate: u32,
+        disk: std::sync::Arc<super::pcm_disk::DiskPcm>,
+        (peaks, peaks_lr): super::pcm_disk::Peaks,
+    ) -> Self {
+        AudioData {
+            sample_rate: sample_rate.max(1),
+            pcm: Pcm::Disk(disk),
+            peaks,
+            peaks_lr,
+            mono_source: false,
+            midi: None,
+        }
+    }
+
+    /// As amostras estão num arquivo temporário, não na memória.
+    pub fn is_on_disk(&self) -> bool {
+        matches!(self.pcm, Pcm::Disk(_))
     }
 
     /// Constrói dados de áudio + eventos MIDI a partir de um clipe SMF decodificado.
@@ -91,10 +119,13 @@ impl AudioData {
     }
 
     fn compute_peaks(&mut self) {
-        let frames = self.frames();
+        let Pcm::Mem(pcm) = &self.pcm else {
+            return;
+        };
+        let frames = pcm.len() / 2;
         let mut peaks = Vec::with_capacity(frames / PEAK_BLOCK + 1);
         let mut peaks_lr = Vec::with_capacity(frames / PEAK_BLOCK + 1);
-        for block in self.pcm.chunks(PEAK_BLOCK * 2) {
+        for block in pcm.chunks(PEAK_BLOCK * 2) {
             let (mut lo, mut hi) = (0f32, 0f32);
             let mut lr = [(0f32, 0f32); 2];
             let (frames, _) = block.as_chunks::<2>();
@@ -113,16 +144,20 @@ impl AudioData {
     }
 
     pub fn frames(&self) -> usize {
-        self.pcm.len() / 2
+        match &self.pcm {
+            Pcm::Mem(v) => v.len() / 2,
+            Pcm::Disk(d) => d.frames(),
+        }
     }
 
     /// Quadro estéreo (L, R) `f`; (0, 0) fora do áudio.
     #[inline]
     pub fn frame(&self, f: usize) -> (f32, f32) {
-        match self
-            .pcm
-            .get(f.saturating_mul(2)..f.saturating_mul(2).saturating_add(2))
-        {
+        let v = match &self.pcm {
+            Pcm::Mem(v) => v,
+            Pcm::Disk(d) => return d.frame(f),
+        };
+        match v.get(f.saturating_mul(2)..f.saturating_mul(2).saturating_add(2)) {
             Some(&[l, r]) => (l, r),
             _ => (0.0, 0.0),
         }
@@ -131,7 +166,11 @@ impl AudioData {
     /// Copia `out.len() / 2` quadros estéreo a partir do quadro `start`; o que
     /// passa do fim fica em zero. Devolve quantos quadros vieram do áudio.
     pub fn read_frames(&self, start: usize, out: &mut [f32]) -> usize {
-        let src = self.pcm.get(start.saturating_mul(2)..).unwrap_or(&[]);
+        let v = match &self.pcm {
+            Pcm::Mem(v) => v,
+            Pcm::Disk(d) => return d.read_frames(start, out),
+        };
+        let src = v.get(start.saturating_mul(2)..).unwrap_or(&[]);
         let n = (out.len() / 2).min(src.len() / 2);
         let (head, tail) = out.split_at_mut(n * 2);
         head.copy_from_slice(src.get(..n * 2).unwrap_or(&[]));
@@ -155,11 +194,14 @@ impl AudioData {
         block_frames: usize,
     ) -> impl Iterator<Item = Cow<'_, [f32]>> + '_ {
         let end = end.min(self.frames());
-        self.pcm
-            .get(start.saturating_mul(2)..end.saturating_mul(2))
-            .unwrap_or(&[])
-            .chunks(block_frames.max(1).saturating_mul(2))
-            .map(Cow::Borrowed)
+        let step = block_frames.max(1);
+        (start..end).step_by(step).map(move |s| {
+            let n = step.min(end - s);
+            match &self.pcm {
+                Pcm::Mem(v) => Cow::Borrowed(v.get(s * 2..(s + n) * 2).unwrap_or(&[])),
+                Pcm::Disk(_) => Cow::Owned(self.read_vec(s, n)),
+            }
+        })
     }
 
     pub fn duration(&self) -> crate::time::Ticks {
@@ -284,27 +326,6 @@ fn finalize_audio(sr: u32, ch: usize, samples: Vec<f32>) -> Result<AudioData> {
 pub(crate) fn reserve_samples(buf: &mut Vec<f32>, additional: usize) -> bool {
     buf.try_reserve(additional).is_ok()
         || buf.try_reserve_exact(additional.max(buf.len() / 4)).is_ok()
-}
-
-/// Reserva de uma vez o áudio inteiro pela duração do contêiner (+1 s de
-/// folga, até `cap`), para que uma gravação longa não cresça dobrando, com o
-/// bloco antigo e o novo juntos na memória. Sem memória, não reserva e o
-/// crescimento por pacote (`reserve_samples`) corta o áudio.
-pub(crate) fn presize_samples(
-    buf: &mut Vec<f32>,
-    duration: Option<crate::model::Ticks>,
-    rate: u32,
-    channels: usize,
-    cap: usize,
-) {
-    let Some(d) = duration.filter(|d| d.0 > 0) else {
-        return;
-    };
-    let frames = usize::try_from(d.to_samples_round(rate))
-        .unwrap_or(0)
-        .saturating_add(rate as usize);
-    let want = frames.saturating_mul(channels.max(1)).min(cap);
-    let _ = buf.try_reserve_exact(want.saturating_sub(buf.len()));
 }
 
 pub fn decode_file(path: &Path) -> Result<AudioData> {
@@ -559,34 +580,22 @@ mod tests {
         assert!(m.mono_source);
     }
 
-    /// Gravação longa (~1 h): o áudio estéreo não é copiado ao abrir, a
-    /// reserva pela duração é exata e um pedido impossível vira `false` em vez
-    /// de abortar o processo.
+    /// O áudio estéreo não é copiado ao abrir, e um pedido impossível vira
+    /// `false` em vez de abortar o processo.
     #[test]
     fn audio_longo_nao_dobra_a_memoria_nem_aborta() {
         let v = vec![0.1_f32; 4096];
         let ptr = v.as_ptr();
         let a = AudioData::from_interleaved(48_000, 2, v);
-        assert_eq!(a.pcm.as_ptr(), ptr, "estéreo reaproveita o vetor");
+        let Pcm::Mem(pcm) = &a.pcm else {
+            panic!("curto: fica na memória")
+        };
+        assert_eq!(pcm.as_ptr(), ptr, "estéreo reaproveita o vetor");
         assert!(!a.mono_source);
         let mut buf: Vec<f32> = Vec::new();
         assert!(reserve_samples(&mut buf, 1024));
         assert!(buf.capacity() >= 1024);
         assert!(!reserve_samples(&mut buf, usize::MAX / 2), "sem abortar");
-
-        let um_s = Some(crate::model::Ticks(crate::model::TICKS_PER_SEC));
-        let mut v: Vec<f32> = Vec::new();
-        presize_samples(&mut v, um_s, 48_000, 2, usize::MAX);
-        assert!(
-            (4 * 48_000..4 * 48_000 + 64).contains(&v.capacity()),
-            "1 s + 1 s de folga"
-        );
-        let mut v: Vec<f32> = Vec::new();
-        presize_samples(&mut v, um_s, 48_000, 2, 1000);
-        assert!(v.capacity() < 2000, "respeita o limite");
-        let mut v: Vec<f32> = Vec::new();
-        presize_samples(&mut v, None, 48_000, 2, usize::MAX);
-        assert_eq!(v.capacity(), 0, "sem duração, não reserva");
     }
 
     #[test]
