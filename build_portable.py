@@ -193,6 +193,87 @@ def verify_copied_files(copied_pairs: list[tuple[Path, Path]]) -> None:
             raise SystemExit(f"ERRO: SHA-256 divergente ao verificar {dst}.")
 
 
+# .NET dos scripts e extensões: fixo na versão 10 (igual a DOTNET_MAJOR em
+# crates/neoveg_scripting/src/dotnet_host.rs).
+DOTNET_MAJOR = 10
+
+
+def _dotnet_version_key(name: str) -> tuple[int, ...] | None:
+    try:
+        return tuple(int(x) for x in name.split("-")[0].split("."))
+    except ValueError:
+        return None
+
+
+def _highest_major_dir(parent: Path, major: int) -> Path | None:
+    best: tuple[tuple[int, ...], Path] | None = None
+    if not parent.is_dir():
+        return None
+    for d in parent.iterdir():
+        key = _dotnet_version_key(d.name) if d.is_dir() else None
+        if key and key[0] == major and "-" not in d.name and (best is None or key > best[0]):
+            best = (key, d)
+    return best[1] if best else None
+
+
+def find_dotnet_runtime_root() -> Path | None:
+    """Instalação do .NET nesta máquina com o runtime .NET 10."""
+    cands = [os.environ.get(v) for v in ("DOTNET_ROOT", "DOTNET_ROOT_X64")]
+    if sys.platform == "win32":
+        cands += [os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "dotnet")]
+    elif sys.platform == "darwin":
+        cands += ["/usr/local/share/dotnet"]
+    else:
+        cands += ["/usr/share/dotnet", "/usr/lib/dotnet", "/usr/lib64/dotnet", "/opt/dotnet"]
+    cands += [str(Path.home() / ".dotnet")]
+    for c in cands:
+        if c and _highest_major_dir(Path(c) / "shared" / "Microsoft.NETCore.App", DOTNET_MAJOR):
+            return Path(c)
+    return None
+
+
+def copy_dotnet_runtime(out_dir: Path, copied_pairs: list[tuple[Path, Path]]) -> None:
+    """Copia o runtime .NET 10 para dist/dotnet: o Neoveg roda scripts e
+    extensões com ele, sem depender do .NET instalado (MIT, com os avisos de
+    terceiros). Sem .NET 10 na máquina de build, avisa e segue sem ele."""
+    src_root = find_dotnet_runtime_root()
+    if src_root is None:
+        print(f"Aviso: runtime .NET {DOTNET_MAJOR} não encontrado; o pacote sai sem a pasta dotnet.")
+        return
+    parts: list[tuple[Path, Path]] = []
+    fxr = _highest_major_dir(src_root / "host" / "fxr", DOTNET_MAJOR)
+    if fxr is None:
+        # um hostfxr mais novo também carrega o .NET 10
+        fxr_dirs = sorted(
+            (d for d in (src_root / "host" / "fxr").iterdir() if _dotnet_version_key(d.name)),
+            key=lambda d: _dotnet_version_key(d.name) or (),
+        )
+        fxr = fxr_dirs[-1] if fxr_dirs else None
+    if fxr is None:
+        print("Aviso: hostfxr não encontrado; o pacote sai sem a pasta dotnet.")
+        return
+    parts.append((fxr, Path("host") / "fxr" / fxr.name))
+    for fw in ("Microsoft.NETCore.App", "Microsoft.WindowsDesktop.App"):
+        d = _highest_major_dir(src_root / "shared" / fw, DOTNET_MAJOR)
+        if d is not None:
+            parts.append((d, Path("shared") / fw / d.name))
+    dst_root = out_dir / "dotnet"
+    for src_dir, rel in parts:
+        for src in sorted(src_dir.rglob("*")):
+            if src.is_file():
+                dst = dst_root / rel / src.relative_to(src_dir)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                copied_pairs.append((src, dst))
+    for doc in ("LICENSE.txt", "ThirdPartyNotices.txt"):
+        src = src_root / doc
+        if src.is_file():
+            dst = dst_root / doc
+            shutil.copy2(src, dst)
+            copied_pairs.append((src, dst))
+    print(f".NET {DOTNET_MAJOR} embutido de {src_root}: " + ", ".join(str(r) for _, r in parts))
+
+
 def build_and_package(repo_root: Path, out_dir: Path, skip_build: bool) -> Path:
     env = sanitized_env()
     if not skip_build:
@@ -264,6 +345,8 @@ def build_and_package(repo_root: Path, out_dir: Path, skip_build: bool) -> Path:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
                 copied_pairs.append((src, dst))
+
+    copy_dotnet_runtime(out_dir, copied_pairs)
 
     # Pastas criadas em tempo de execução ao lado do executável portátil.
     for runtime_dir in ("logs", "autosave", "layouts"):
