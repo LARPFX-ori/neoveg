@@ -21,6 +21,8 @@ pub struct DotnetEnv {
     pub dotnet_root: PathBuf,
     pub hostfxr_path: PathBuf,
     pub dotnet_cli: Option<PathBuf>,
+    /// Compilador C# (Roslyn `csc.dll`), rodado por `dotnet_cli`.
+    pub csc: Option<PathBuf>,
     pub tfm: String,
     pub framework_version: String,
     pub has_sdk: bool,
@@ -232,11 +234,22 @@ fn candidate_dotnet_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// `dotnet` de uma instalação com um SDK capaz de compilar para o .NET 10.
-fn sdk_with_cli(root: &Path) -> Option<PathBuf> {
-    highest_versioned_subdir_where(&root.join("sdk"), |v| v.major >= DOTNET_MAJOR)?;
+/// Compilador C# de uma instalação: o `dotnet` (executor) e o `csc.dll` do
+/// Roslyn. O Neoveg traz o dele em `dotnet/roslyn`; num SDK (.NET 10 ou mais
+/// novo) fica em `sdk/<versão>/Roslyn/bincore`.
+fn compiler_in(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let cli = root.join(dotnet_exe_name());
-    cli.is_file().then_some(cli)
+    if !cli.is_file() {
+        return None;
+    }
+    let own = root.join("roslyn").join("csc.dll");
+    if own.is_file() {
+        return Some((cli, own));
+    }
+    let (_, _, sdk) =
+        highest_versioned_subdir_where(&root.join("sdk"), |v| v.major >= DOTNET_MAJOR)?;
+    let csc = sdk.join("Roslyn").join("bincore").join("csc.dll");
+    csc.is_file().then_some((cli, csc))
 }
 
 /// Descobre uma instalação válida do runtime `.NET Core` (`hostfxr`) sem iniciar o host.
@@ -256,18 +269,16 @@ pub fn find_dotnet_env() -> Result<DotnetEnv, NeovegError> {
         else {
             continue;
         };
-        // o SDK compila os scripts .cs para o .NET 10; pode estar em outra
-        // instalação (o .NET embutido no Neoveg só traz o runtime)
-        let (dotnet_cli, has_sdk) = match sdk_with_cli(&root) {
-            Some(cli) => (Some(cli), true),
-            None => match candidate_dotnet_roots()
+        // Compilador C# (Roslyn `csc.dll`): prefere o embutido na mesma pasta
+        // `dotnet/roslyn`, ou cai no SDK .NET 10+ de outra instalação.
+        let (dotnet_cli, csc, has_sdk) = match compiler_in(&root).or_else(|| {
+            candidate_dotnet_roots()
                 .into_iter()
                 .filter(|r| *r != root)
-                .find_map(|r| sdk_with_cli(&r))
-            {
-                Some(cli) => (Some(cli), true),
-                None => (None, false),
-            },
+                .find_map(|r| compiler_in(&r))
+        }) {
+            Some((cli, csc_path)) => (Some(cli), Some(csc_path), true),
+            None => (None, None, false),
         };
         // WinForms só existe no Windows; o runtime WindowsDesktop precisa ter a
         // mesma versão principal do .NET escolhido
@@ -287,6 +298,7 @@ pub fn find_dotnet_env() -> Result<DotnetEnv, NeovegError> {
             dotnet_root: root,
             hostfxr_path,
             dotnet_cli,
+            csc,
             tfm,
             framework_version,
             has_sdk,
@@ -630,6 +642,38 @@ mod tests {
         std::fs::remove_dir_all(dir.join("10.0.1")).unwrap();
         std::fs::remove_dir_all(dir.join("10.0.15")).unwrap();
         assert!(highest_versioned_subdir_where(&dir, |v| v.major == DOTNET_MAJOR).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O compilador Roslyn embutido (`dotnet/roslyn/csc.dll`) tem precedência
+    /// sobre o SDK instalado; sem ele, cai para o `csc.dll` do SDK .NET 10+.
+    #[test]
+    fn escolhe_compilador_proprio_antes_do_sdk() {
+        let dir = std::env::temp_dir().join(format!("neoveg_csc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sdk_csc = dir
+            .join("sdk")
+            .join("10.0.401")
+            .join("Roslyn")
+            .join("bincore")
+            .join("csc.dll");
+        let own_csc = dir.join("roslyn").join("csc.dll");
+        std::fs::create_dir_all(sdk_csc.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(own_csc.parent().unwrap()).unwrap();
+        std::fs::write(dir.join(dotnet_exe_name()), b"exe").unwrap();
+        std::fs::write(&sdk_csc, b"sdk").unwrap();
+        std::fs::write(&own_csc, b"own").unwrap();
+
+        let (cli, csc) = compiler_in(&dir).expect("deve achar compilador próprio");
+        assert_eq!(cli, dir.join(dotnet_exe_name()));
+        assert_eq!(csc, own_csc);
+
+        std::fs::remove_file(&own_csc).unwrap();
+        let (_, csc2) = compiler_in(&dir).expect("deve cair para o csc do SDK");
+        assert_eq!(csc2, sdk_csc);
+
+        std::fs::remove_file(&sdk_csc).unwrap();
+        assert!(compiler_in(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
