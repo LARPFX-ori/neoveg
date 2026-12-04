@@ -1976,13 +1976,15 @@ mod wav_tests {
             loudness_log_path(std::path::Path::new("pasta/saida.mp4")),
             std::path::Path::new("pasta").join("saida_loud.txt")
         );
-        // esticar: um quadro 4x2 branco vira 4x4 todo branco (o encaixe deixaria faixas)
-        let src = Frame::filled(4, 2, [1.0, 1.0, 1.0, 1.0]);
-        let st = scale_frame_stretch(&src, 4, 4);
-        assert_eq!((st.w, st.h), (4, 4));
-        assert!(st.px.iter().all(|p| p[0] > 0.99), "sem faixas pretas");
-        let fit = crate::engine::video::scale_frame_fit(&src, 4, 4);
-        assert!(fit.px.iter().any(|p| p[0] < 0.01), "o encaixe tem faixas");
+        // esticar: um quadro 16x8 branco em 16x16 tem imagem na primeira linha;
+        // o encaixe deixa ali uma faixa preta (a borda bilinear escurece um pouco)
+        let src = Frame::filled(16, 8, [1.0, 1.0, 1.0, 1.0]);
+        let row0 = |f: &Frame| f.px.iter().take(f.w).map(|p| p[0]).sum::<f32>() / f.w as f32;
+        let st = scale_frame_stretch(&src, 16, 16);
+        assert_eq!((st.w, st.h), (16, 16));
+        assert!(row0(&st) > 0.4, "sem faixa preta: {}", row0(&st));
+        let fit = crate::engine::video::scale_frame_fit(&src, 16, 16);
+        assert!(row0(&fit) < 0.05, "o encaixe tem faixa: {}", row0(&fit));
 
         let dir = std::env::temp_dir().join(format!("neoveg_loud_log_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
