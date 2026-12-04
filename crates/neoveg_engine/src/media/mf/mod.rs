@@ -567,7 +567,8 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
 
     // Limites defensivos contra fluxos hostis sem progresso (§0.4 / §0.5).
     const MAX_EMPTY_AUDIO_READS: usize = 256;
-    const MAX_AUDIO_PACKETS: usize = 2_000_000;
+    // ~1024 quadros por pacote: cobre as 48 h que o áudio no disco aceita
+    const MAX_AUDIO_PACKETS: usize = 10_000_000;
     let mut empty_reads = 0usize;
 
     for _ in 0..MAX_AUDIO_PACKETS {

@@ -324,6 +324,15 @@ fn finalize_audio(sr: u32, ch: usize, samples: Vec<f32>) -> Result<AudioData> {
     if samples.len() >= MAX_SAMPLES {
         crate::util::log_warn("áudio truncado: arquivo excede o limite de duração em memória");
     }
+    // longo (AU, CAF, W64, VOC, 8SVX, QOA, WAV em ADPCM...): vai para o disco
+    // e a memória da decodificação é liberada ao abrir (§3.6)
+    let stereo = samples.len() / ch.max(1) * 2;
+    if stereo >= super::pcm_disk::SPILL_SAMPLES {
+        let mut sink = sink_for(sr, ch)?;
+        sink.push(&samples);
+        drop(samples);
+        return finish_sink(sink);
+    }
     Ok(AudioData::from_interleaved(sr, ch, samples))
 }
 
