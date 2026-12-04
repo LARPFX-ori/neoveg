@@ -408,6 +408,12 @@ fn decode_aac_or_m4a(path: &Path) -> Result<AudioData> {
 }
 
 fn decode_wav_aiff(path: &Path) -> Result<AudioData> {
+    // longo: lido direto do arquivo original, sem cópia (§3.6)
+    match super::pcm_disk::open_source(path, super::pcm_disk::SPILL_SAMPLES) {
+        Ok(Some(a)) => return Ok(a),
+        Ok(None) => {}
+        Err(e) => crate::util::log_warn(&format!("WAV/AIFF não lido direto do arquivo: {e}")),
+    }
     let len = std::fs::metadata(path)?.len();
     if len > MAX_FILE_BYTES {
         bail!("arquivo de áudio grande demais ({len} bytes)");
