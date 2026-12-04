@@ -847,15 +847,20 @@ fn kittest_neoveg_encoder_fluxo_completo() {
     assert!(harness.state().detached_tabs.contains(&DockTab::Encoder));
     assert_ne!(harness.state().dock_tab, DockTab::Encoder);
     assert_eq!(harness.state().encoder.state.items.len(), 1);
-    assert!(harness.query_all_by_label("Neoveg Encoder").count() >= 1);
-    assert!(harness.query_all_by_label("Fila de Codificação").count() >= 1);
-    assert!(
-        harness
-            .query_all_by_label("Navegador de Predefinições")
-            .count()
-            >= 1
-    );
-    assert!(harness.query_all_by_label("Pastas Monitoradas").count() >= 1);
+    // os quatro painéis do arranjo do AME, com a barra de menus
+    for label in [
+        "Fila",
+        "Codificação",
+        "Navegador de predefinições",
+        "Pasta monitorada",
+        "Arquivo",
+        "Janela",
+    ] {
+        assert!(
+            harness.query_all_by_label(label).count() >= 1,
+            "painel ou menu '{label}' do Neoveg Encoder"
+        );
+    }
 
     // Abre Configurações de Exportação e valida alternância para Alto Contraste AAA
     harness.get_by_label("Configurações...").click();

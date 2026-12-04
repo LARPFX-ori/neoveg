@@ -274,7 +274,8 @@ impl EncoderPanelState {
                         if let Some(st) = started {
                             let el = st.elapsed().as_secs_f64();
                             out.elapsed_secs = el;
-                            out.eta_secs = if frac > 0.02 {
+                            // a 0,5% a estimativa já é útil numa codificação longa
+                            out.eta_secs = if frac > 0.005 {
                                 Some(((el / frac as f64) - el).max(0.0))
                             } else {
                                 None
@@ -365,6 +366,99 @@ fn status_color(st: JobStatus, theme: &ThemeColors) -> Color32 {
     }
 }
 
+/// Ação sobre o item ou a saída selecionada na Fila.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueueAct {
+    AddOutput,
+    Settings,
+    Interpret,
+    Duplicate,
+    Skip,
+    Reset,
+    Up,
+    Down,
+    Remove,
+    ClearDone,
+}
+
+/// Menu "Mais" e botão direito da Fila (o que não cabe na faixa de ícones).
+fn queue_more_menu(ui: &mut egui::Ui, lang: Language) -> Option<QueueAct> {
+    let items = [
+        (QueueAct::Settings, "Configurações de exportação..."),
+        (QueueAct::Interpret, "Interpretar..."),
+        (QueueAct::Duplicate, "Duplicar"),
+        (QueueAct::Skip, "Ignorar"),
+        (QueueAct::Reset, "Redefinir status"),
+        (QueueAct::Up, "Mover para cima"),
+        (QueueAct::Down, "Mover para baixo"),
+        (QueueAct::Remove, "Remover"),
+        (QueueAct::ClearDone, "Limpar concluídos"),
+    ];
+    let mut picked = None;
+    for (a, label) in items {
+        if matches!(a, QueueAct::Up | QueueAct::Remove | QueueAct::ClearDone) {
+            ui.separator();
+        }
+        if ui.button(tr(lang, label)).clicked() {
+            picked = Some(a);
+            ui.close_menu();
+        }
+    }
+    picked
+}
+
+/// Moldura de um painel do Encoder.
+fn encoder_panel_frame(ui: &mut egui::Ui, theme: &ThemeColors, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0_f32, theme.border))
+        .corner_radius(3.0)
+        .inner_margin(egui::Margin::same(4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+    ui.add_space(4.0);
+}
+
+/// Faixa de título do painel, como as abas do AME: nome à esquerda e
+/// controles à direita (adicionados da direita para a esquerda).
+fn panel_header(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    title: &str,
+    right: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::new()
+        .fill(theme.widget_bg)
+        .inner_margin(egui::Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+            });
+        });
+}
+
+/// Porcentagem do progresso; abaixo de 10% com uma casa (0,4% não aparece
+/// como 0% numa codificação longa), com a vírgula onde o idioma usa.
+fn progress_text(frac: f32, lang: Language) -> String {
+    let p = if frac.is_finite() {
+        frac.clamp(0.0, 1.0) * 100.0
+    } else {
+        0.0
+    };
+    let s = if p < 10.0 {
+        format!("{p:.1}%")
+    } else {
+        format!("{p:.0}%")
+    };
+    if matches!(lang, Language::En | Language::Ja) {
+        s
+    } else {
+        s.replace('.', ",")
+    }
+}
+
 fn format_eta(secs: Option<f64>) -> String {
     match secs {
         Some(s) if s.is_finite() && s >= 0.0 => {
@@ -403,224 +497,240 @@ impl App {
         self.set_status(tr(lang, "Timeline enviada para a fila do Neoveg Encoder"));
     }
 
+    /// Adiciona arquivos de mídia à fila (Arquivo → Adicionar origem...).
+    fn encoder_add_files(&mut self) {
+        let lang = self.lang();
+        let exts = media_filter_extensions();
+        let Some(files) = rfd::FileDialog::new()
+            .add_filter(tr(lang, "Mídia e Sequências"), &exts)
+            .pick_files()
+        else {
+            return;
+        };
+        let mut n = 0usize;
+        for p in files {
+            if let Ok(id) = self.encoder.state.add_media_file(p, &self.encoder.catalog) {
+                self.encoder.selected_item = Some(id);
+                n += 1;
+            }
+        }
+        self.encoder.persist_dirty = true;
+        if n > 0 {
+            let n_s = n.to_string();
+            self.set_status(tr_args(
+                lang,
+                "{n} arquivo(s) adicionado(s) ao Neoveg Encoder",
+                &[("n", &n_s)],
+            ));
+        }
+    }
+
+    /// Adiciona uma sequência de imagens à fila.
+    fn encoder_add_sequence(&mut self) {
+        let lang = self.lang();
+        let Some(first) = rfd::FileDialog::new()
+            .add_filter(tr(lang, "Quadros de imagem"), IMAGE_EXTS)
+            .pick_file()
+        else {
+            return;
+        };
+        let fps = self.encoder.state.prefs.undefined_media_fps;
+        match self
+            .encoder
+            .state
+            .add_image_sequence(first, fps, &self.encoder.catalog)
+        {
+            Ok(id) => {
+                self.encoder.selected_item = Some(id);
+                self.encoder.persist_dirty = true;
+            }
+            Err(e) => {
+                let err_s = e.to_string();
+                self.set_status(tr_args(lang, "Erro na sequência: {e}", &[("e", &err_s)]));
+            }
+        }
+    }
+
+    fn encoder_open_log(&mut self, errors: bool) {
+        let lang = self.lang();
+        let (ok_log, err_log) = encoder_log_paths();
+        if errors {
+            let txt = std::fs::read_to_string(&err_log)
+                .unwrap_or_else(|_| tr(lang, "(Nenhum erro registrado.)").to_string());
+            self.encoder.log_modal = Some(("Registro de Erros do Encoder", err_log, txt));
+        } else {
+            let txt = std::fs::read_to_string(&ok_log)
+                .unwrap_or_else(|_| tr(lang, "(Nenhuma entrada registrada ainda.)").to_string());
+            self.encoder.log_modal = Some(("Registro de Codificação", ok_log, txt));
+        }
+    }
+
+    /// Janela do Neoveg Encoder no arranjo do Adobe Media Encoder (manual:
+    /// painéis Codificação, Fila, Navegador de predefinições e Pasta
+    /// monitorada), com os comandos gerais numa barra de menus.
     pub(crate) fn encoder_tab(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang();
         let theme = self.theme.clone();
         let running = self.encoder.runtime.is_running();
         let paused = self.encoder.runtime.is_paused();
 
-        // Barra superior do estúdio Neoveg Encoder (estilo VEGAS Pro)
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(tr(lang, "Neoveg Encoder"))
-                    .strong()
-                    .color(theme.accent),
-            );
-            ui.separator();
-
-            if icons::small_icon_button(
-                ui,
-                Icon::ImportMedia,
-                Some(tr(lang, "+ Arquivo...")),
-                false,
-                &theme,
-            )
-            .clicked()
-            {
-                let exts = media_filter_extensions();
-                if let Some(files) = rfd::FileDialog::new()
-                    .add_filter(tr(lang, "Mídia e Sequências"), &exts)
-                    .pick_files()
+        let mut add_files = false;
+        let mut add_seq = false;
+        egui::menu::bar(ui, |ui| {
+            ui.menu_button(tr(lang, "Arquivo"), |ui| {
+                if ui.button(tr(lang, "Adicionar origem...")).clicked() {
+                    add_files = true;
+                    ui.close_menu();
+                }
+                if ui
+                    .button(tr(lang, "Adicionar sequência de imagens..."))
+                    .clicked()
                 {
-                    let mut n = 0usize;
-                    for p in files {
-                        if let Ok(id) = self.encoder.state.add_media_file(p, &self.encoder.catalog)
-                        {
-                            self.encoder.selected_item = Some(id);
-                            n += 1;
-                        }
-                    }
+                    add_seq = true;
+                    ui.close_menu();
+                }
+                if ui
+                    .button(tr(lang, "Adicionar timeline atual"))
+                    .on_hover_text(tr(
+                        lang,
+                        "Adiciona a timeline do projeto à fila de codificação",
+                    ))
+                    .clicked()
+                {
+                    self.send_timeline_to_encoder();
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button(tr(lang, "Salvar fila")).clicked() {
+                    self.encoder.save_to_disk();
+                    self.set_status(tr(lang, "Fila do Neoveg Encoder salva"));
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button(tr(lang, "Mostrar registro")).clicked() {
+                    self.encoder_open_log(false);
+                    ui.close_menu();
+                }
+                if ui.button(tr(lang, "Mostrar erros")).clicked() {
+                    self.encoder_open_log(true);
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button(tr(lang, "Editar"), |ui| {
+                if ui.button(tr(lang, "Limpar concluídos")).clicked() {
+                    self.encoder.state.clear_completed();
                     self.encoder.persist_dirty = true;
-                    if n > 0 {
-                        let n_s = n.to_string();
-                        self.set_status(tr_args(
-                            lang,
-                            "{n} arquivo(s) adicionado(s) ao Neoveg Encoder",
-                            &[("n", &n_s)],
-                        ));
-                    }
+                    ui.close_menu();
                 }
-            }
-            if icons::small_icon_button(
-                ui,
-                Icon::OpenFolder,
-                Some(tr(lang, "+ Sequência...")),
-                false,
-                &theme,
-            )
-            .clicked()
-            {
-                if let Some(first) = rfd::FileDialog::new()
-                    .add_filter(tr(lang, "Quadros de imagem"), IMAGE_EXTS)
-                    .pick_file()
-                {
-                    let fps = self.encoder.state.prefs.undefined_media_fps;
-                    match self
-                        .encoder
-                        .state
-                        .add_image_sequence(first, fps, &self.encoder.catalog)
-                    {
-                        Ok(id) => {
-                            self.encoder.selected_item = Some(id);
-                            self.encoder.persist_dirty = true;
-                        }
-                        Err(e) => {
-                            let err_s = e.to_string();
-                            self.set_status(tr_args(
-                                lang,
-                                "Erro na sequência: {e}",
-                                &[("e", &err_s)],
-                            ));
-                        }
-                    }
+                ui.separator();
+                if ui.button(tr(lang, "Preferências...")).clicked() {
+                    self.encoder.prefs_open = true;
+                    ui.close_menu();
                 }
-            }
-            if ui
-                .small_button(tr(lang, "+ Timeline Atual"))
-                .on_hover_text(tr(
-                    lang,
-                    "Adiciona a timeline do projeto à fila de codificação",
-                ))
-                .clicked()
-            {
-                self.send_timeline_to_encoder();
-            }
-
-            ui.separator();
-            let play_label = tr(
-                lang,
-                if running && paused {
-                    "Retomar Fila"
-                } else if running {
-                    "Codificando..."
+            });
+            ui.menu_button(tr(lang, "Fila"), |ui| {
+                let start_lbl = if running && paused {
+                    "Retomar fila"
                 } else {
-                    "Iniciar Fila"
-                },
-            );
-            if icons::small_icon_button(
-                ui,
-                Icon::Play,
-                Some(play_label),
-                running && !paused,
-                &theme,
-            )
-            .clicked()
-            {
-                self.encoder.start_queue(&self.media);
-            }
-            if icons::small_icon_button(ui, Icon::Pause, Some(tr(lang, "Pausar")), paused, &theme)
-                .clicked()
-                && running
-            {
-                self.encoder.runtime.toggle_pause();
-            }
-            if icons::small_icon_button(ui, Icon::Stop, Some(tr(lang, "Parar Fila")), false, &theme)
-                .clicked()
-                && running
-            {
-                self.encoder.runtime.stop_queue();
-            }
-            if running && ui.small_button(tr(lang, "Parar Atual")).clicked() {
-                self.encoder.runtime.stop_current();
-            }
-
-            ui.separator();
-            for sv in EncoderSubView::ALL {
-                ui.selectable_value(&mut self.encoder.sub_view, sv, sv.name_in(lang));
-            }
-
-            ui.separator();
-            if icons::small_icon_button(
-                ui,
-                Icon::SaveDisk,
-                Some(tr(lang, "Salvar Fila")),
-                false,
-                &theme,
-            )
-            .clicked()
-            {
-                self.encoder.save_to_disk();
-                self.set_status(tr(lang, "Fila do Neoveg Encoder salva"));
-            }
-            if ui.small_button(tr(lang, "Preferências...")).clicked() {
-                self.encoder.prefs_open = true;
-            }
-            if ui.small_button(tr(lang, "Registro")).clicked() {
-                let (ok_log, _) = encoder_log_paths();
-                let txt = std::fs::read_to_string(&ok_log).unwrap_or_else(|_| {
-                    tr(lang, "(Nenhuma entrada registrada ainda.)").to_string()
-                });
-                self.encoder.log_modal = Some(("Registro de Codificação", ok_log, txt));
-            }
-            if ui.small_button(tr(lang, "Erros")).clicked() {
-                let (_, err_log) = encoder_log_paths();
-                let txt = std::fs::read_to_string(&err_log)
-                    .unwrap_or_else(|_| tr(lang, "(Nenhum erro registrado.)").to_string());
-                self.encoder.log_modal = Some(("Registro de Erros do Encoder", err_log, txt));
-            }
+                    "Iniciar fila"
+                };
+                if ui
+                    .add_enabled(!running || paused, egui::Button::new(tr(lang, start_lbl)))
+                    .clicked()
+                {
+                    if running {
+                        self.encoder.runtime.toggle_pause();
+                    } else {
+                        self.encoder.start_queue(&self.media);
+                    }
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(running && !paused, egui::Button::new(tr(lang, "Pausar")))
+                    .clicked()
+                {
+                    self.encoder.runtime.toggle_pause();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(running, egui::Button::new(tr(lang, "Parar item atual")))
+                    .clicked()
+                {
+                    self.encoder.runtime.stop_current();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(running, egui::Button::new(tr(lang, "Parar fila")))
+                    .clicked()
+                {
+                    self.encoder.runtime.stop_queue();
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button(tr(lang, "Janela"), |ui| {
+                for sv in EncoderSubView::ALL {
+                    if ui
+                        .radio_value(&mut self.encoder.sub_view, sv, sv.name_in(lang))
+                        .clicked()
+                    {
+                        ui.close_menu();
+                    }
+                }
+            });
         });
-        ui.separator();
+        if add_files {
+            self.encoder_add_files();
+        }
+        if add_seq {
+            self.encoder_add_sequence();
+        }
+        ui.add_space(2.0);
 
         let avail = ui.available_size();
         match self.encoder.sub_view {
             EncoderSubView::AllPanels => {
                 if avail.x < 720.0 {
-                    // Em janelas estreitas empilha para preservar legibilidade.
+                    // janela estreita: empilha para continuar legível
                     self.encoder_queue_section(ui, &theme, 160.0);
-                    ui.separator();
                     self.encoder_live_section(ui, &theme);
-                    ui.separator();
                     self.encoder_presets_section(ui, &theme, 150.0);
-                    ui.separator();
                     self.encoder_watch_section(ui, &theme);
                 } else {
+                    // como no AME: predefinições e pastas à esquerda, fila e
+                    // codificação à direita
                     ui.columns(2, |cols| {
-                        self.encoder_queue_section(
+                        self.encoder_presets_section(
                             &mut cols[0],
                             &theme,
-                            (avail.y * 0.50).max(120.0),
+                            (avail.y * 0.55).max(140.0),
                         );
-                        cols[0].separator();
                         self.encoder_watch_section(&mut cols[0], &theme);
-
-                        self.encoder_live_section(&mut cols[1], &theme);
-                        cols[1].separator();
-                        self.encoder_presets_section(
+                        self.encoder_queue_section(
                             &mut cols[1],
                             &theme,
-                            (avail.y * 0.48).max(120.0),
+                            (avail.y * 0.50).max(140.0),
                         );
+                        self.encoder_live_section(&mut cols[1], &theme);
                     });
                 }
             }
             EncoderSubView::QueueAndLive => {
                 if avail.x < 680.0 {
                     self.encoder_queue_section(ui, &theme, (avail.y * 0.55).max(120.0));
-                    ui.separator();
                     self.encoder_live_section(ui, &theme);
                 } else {
                     ui.columns(2, |cols| {
                         self.encoder_queue_section(
                             &mut cols[0],
                             &theme,
-                            (avail.y - 24.0).max(120.0),
+                            (avail.y - 48.0).max(120.0),
                         );
                         self.encoder_live_section(&mut cols[1], &theme);
                     });
                 }
             }
             EncoderSubView::Presets => {
-                self.encoder_presets_section(ui, &theme, (avail.y - 24.0).max(150.0));
+                self.encoder_presets_section(ui, &theme, (avail.y - 48.0).max(150.0));
             }
             EncoderSubView::WatchFolders => {
                 self.encoder_watch_section(ui, &theme);
@@ -630,91 +740,10 @@ impl App {
 
     fn encoder_queue_section(&mut self, ui: &mut egui::Ui, theme: &ThemeColors, max_h: f32) {
         let lang = self.lang();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(tr(lang, "Fila de Codificação")).strong());
-            let sel_item = self.encoder.selected_item;
-            let sel_out = self.encoder.selected_output;
-            ui.add_enabled_ui(sel_item.is_some(), |ui| {
-                if ui.small_button(tr(lang, "+ Saída")).clicked() {
-                    if let Some(iid) = sel_item {
-                        let pid = self
-                            .encoder
-                            .selected_preset
-                            .as_deref()
-                            .unwrap_or("sys.web_1080p_hq");
-                        let preset = self
-                            .encoder
-                            .catalog
-                            .resolve(pid)
-                            .cloned()
-                            .unwrap_or_else(|| system_presets()[0].clone());
-                        if let Some(oid) = self.encoder.state.add_output(iid, &preset) {
-                            self.encoder.selected_output = Some(oid);
-                            self.encoder.persist_dirty = true;
-                        }
-                    }
-                }
-                if ui.small_button(tr(lang, "Configurações...")).clicked() {
-                    if let (Some(iid), Some(oid)) = (sel_item, sel_out) {
-                        self.open_export_settings_modal(iid, oid);
-                    }
-                }
-                if ui.small_button(tr(lang, "Interpretar...")).clicked() {
-                    self.encoder.interpret_item_id = sel_item;
-                }
-                if ui.small_button(tr(lang, "Duplicar")).clicked() {
-                    if let Some(iid) = sel_item {
-                        if let Some(oid) = sel_out {
-                            self.encoder.selected_output =
-                                self.encoder.state.duplicate_output(iid, oid);
-                        } else {
-                            self.encoder.selected_item = self.encoder.state.duplicate_item(iid);
-                        }
-                        self.encoder.persist_dirty = true;
-                    }
-                }
-                if ui.small_button(tr(lang, "Ignorar")).clicked() {
-                    if let Some(iid) = sel_item {
-                        self.encoder.state.set_skipped(iid, sel_out, true);
-                        self.encoder.persist_dirty = true;
-                    }
-                }
-                if ui.small_button(tr(lang, "Redefinir")).clicked() {
-                    if let Some(iid) = sel_item {
-                        self.encoder.state.reset_status(iid, sel_out);
-                        self.encoder.persist_dirty = true;
-                    }
-                }
-                if ui.small_button("↑").clicked() {
-                    if let Some(iid) = sel_item {
-                        self.encoder.state.move_item(iid, -1);
-                        self.encoder.persist_dirty = true;
-                    }
-                }
-                if ui.small_button("↓").clicked() {
-                    if let Some(iid) = sel_item {
-                        self.encoder.state.move_item(iid, 1);
-                        self.encoder.persist_dirty = true;
-                    }
-                }
-                if ui.small_button(tr(lang, "Remover")).clicked() {
-                    if let Some(iid) = sel_item {
-                        if let Some(oid) = sel_out {
-                            self.encoder.state.remove_output(iid, oid);
-                            self.encoder.selected_output = None;
-                        } else {
-                            self.encoder.state.remove_item(iid);
-                            self.encoder.selected_item = None;
-                        }
-                        self.encoder.persist_dirty = true;
-                    }
-                }
-            });
-            if ui.small_button(tr(lang, "Limpar Concluídos")).clicked() {
-                self.encoder.state.clear_completed();
-                self.encoder.persist_dirty = true;
-            }
-        });
+        let running = self.encoder.runtime.is_running();
+        let paused = self.encoder.runtime.is_paused();
+        let mut add_files = false;
+        let mut act: Option<QueueAct> = None;
 
         let mut open_settings_req: Option<(u64, u64)> = None;
         let mut pick_path_req: Option<(u64, u64, PathBuf)> = None;
@@ -723,160 +752,267 @@ impl App {
         let mut reset_req: Option<(u64, u64)> = None;
         let mut open_log_req = false;
 
-        egui::ScrollArea::vertical()
-            .id_salt("encoder_queue_scroll")
-            .max_height(max_h)
-            .show(ui, |ui| {
-                if self.encoder.state.items.is_empty() {
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "Fila vazia. Clique em '+ Arquivo...', '+ Timeline Atual' ou adicione uma Pasta Monitorada.",
-                        ))
-                        .weak(),
-                    );
-                    return;
+        encoder_panel_frame(ui, theme, |ui| {
+            panel_header(ui, theme, tr(lang, "Fila"), |ui| {
+                // da direita para a esquerda: parar, pausar, iniciar (como no AME)
+                if icons::small_icon_button(ui, Icon::Stop, None, false, theme)
+                    .on_hover_text(tr(lang, "Parar fila"))
+                    .clicked()
+                    && running
+                {
+                    self.encoder.runtime.stop_queue();
                 }
-                let all_presets: Vec<EncoderPreset> =
-                    self.encoder.catalog.all_presets().cloned().collect();
-                for item in &mut self.encoder.state.items {
-                    let is_item_sel = self.encoder.selected_item == Some(item.id);
-                    let agg = item.aggregate_status();
-                    ui.horizontal(|ui| {
-                        let arrow = if item.expanded { "▼" } else { "▶" };
-                        if ui.small_button(arrow).clicked() {
-                            item.expanded = !item.expanded;
-                        }
-                        let src_disp = item.source.display_name();
-                        let out_count = item.outputs.len().to_string();
-                        if ui
-                            .selectable_label(
-                                is_item_sel && self.encoder.selected_output.is_none(),
-                                tr_args(
-                                    lang,
-                                    "{src} ({n} saída(s))",
-                                    &[("src", &src_disp), ("n", &out_count)],
-                                ),
-                            )
-                            .clicked()
-                        {
-                            self.encoder.selected_item = Some(item.id);
-                            self.encoder.selected_output =
-                                item.outputs.first().map(|o| o.id);
-                        }
-                        ui.label(
-                            RichText::new(agg.name_in(lang))
-                                .small()
-                                .color(status_color(agg, theme)),
-                        );
-                    });
-
-                    if !item.expanded {
-                        continue;
+                if icons::small_icon_button(ui, Icon::Pause, None, paused, theme)
+                    .on_hover_text(tr(lang, "Pausar"))
+                    .clicked()
+                    && running
+                {
+                    self.encoder.runtime.toggle_pause();
+                }
+                let start_hint = tr(
+                    lang,
+                    if running && paused {
+                        "Retomar fila"
+                    } else if running {
+                        "Codificando..."
+                    } else {
+                        "Iniciar fila"
+                    },
+                );
+                if icons::small_icon_button(ui, Icon::Play, None, running && !paused, theme)
+                    .on_hover_text(start_hint)
+                    .clicked()
+                {
+                    if running && paused {
+                        self.encoder.runtime.toggle_pause();
+                    } else if !running {
+                        self.encoder.start_queue(&self.media);
                     }
-                    ui.indent(("enc_item", item.id), |ui| {
-                        for out in &item.outputs {
-                            let is_out_sel = self.encoder.selected_item == Some(item.id)
-                                && self.encoder.selected_output == Some(out.id);
-                            let busy = out.status == JobStatus::Encoding;
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.selectable_label(is_out_sel, tr(lang, "Saída")).clicked() {
-                                    self.encoder.selected_item = Some(item.id);
-                                    self.encoder.selected_output = Some(out.id);
-                                }
-                                ui.add_enabled_ui(!busy, |ui| {
-                                    let mut cur_fmt = out.format;
-                                    egui::ComboBox::from_id_salt(("enc_fmt", out.id))
-                                        .width(145.0)
-                                        .selected_text(cur_fmt.name_in(lang))
-                                        .show_ui(ui, |ui| {
-                                            for f in RenderFormat::ALL {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut cur_fmt,
-                                                        f,
-                                                        f.name_in(lang),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    format_change_req =
-                                                        Some((item.id, out.id, f));
-                                                }
-                                            }
-                                        });
-                                    let sel_pre_lbl =
-                                        output_preset_label(&self.encoder.catalog, out, lang);
-                                    egui::ComboBox::from_id_salt(("enc_pre", out.id))
-                                        .width(165.0)
-                                        .selected_text(sel_pre_lbl)
-                                        .show_ui(ui, |ui| {
-                                            for pr in &all_presets {
-                                                if ui
-                                                    .selectable_label(
-                                                        out.preset_id == pr.id,
-                                                        preset_display_name(pr, lang),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    preset_change_req =
-                                                        Some((item.id, out.id, pr.id.clone()));
-                                                }
-                                            }
-                                        });
-                                });
-
-                                let fname = out
-                                    .output_path
-                                    .file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| out.output_path.display().to_string());
-                                if ui
-                                    .link(fname)
-                                    .on_hover_text(out.output_path.display().to_string())
-                                    .clicked()
-                                    && !busy
-                                {
-                                    pick_path_req =
-                                        Some((item.id, out.id, out.output_path.clone()));
-                                }
-                                if ui.small_button(tr(lang, "Ajustar...")).clicked() {
-                                    open_settings_req = Some((item.id, out.id));
-                                }
-
-                                let st_resp = ui.add(
-                                    egui::Button::new(
-                                        RichText::new(out.status.name_in(lang))
-                                            .small()
-                                            .color(status_color(out.status, theme)),
-                                    )
-                                    .frame(false),
-                                );
-                                if let Some(msg) = &out.last_message {
-                                    st_resp.clone().on_hover_text(msg);
-                                }
-                                if st_resp.clicked() {
-                                    open_log_req = true;
-                                }
-                                if out.status == JobStatus::Encoding
-                                    || (out.progress > 0.0 && out.progress < 1.0)
-                                {
-                                    ui.add(
-                                        egui::ProgressBar::new(out.progress.clamp(0.0, 1.0))
-                                            .desired_width(80.0)
-                                            .show_percentage(),
-                                    );
-                                }
-                                if (out.status == JobStatus::Stopped
-                                    || out.status == JobStatus::Failed)
-                                    && ui.small_button(tr(lang, "Reativar")).clicked()
-                                {
-                                    reset_req = Some((item.id, out.id));
-                                }
-                            });
-                        }
-                    });
                 }
             });
+
+            let sel_item = self.encoder.selected_item;
+            ui.horizontal(|ui| {
+                if icons::small_icon_button(
+                    ui,
+                    Icon::ImportMedia,
+                    Some(tr(lang, "+ Origem")),
+                    false,
+                    theme,
+                )
+                .on_hover_text(tr(lang, "Adicionar origem..."))
+                .clicked()
+                {
+                    add_files = true;
+                }
+                ui.add_enabled_ui(sel_item.is_some(), |ui| {
+                    if ui
+                        .small_button(tr(lang, "+ Saída"))
+                        .on_hover_text(tr(lang, "Acrescenta uma saída ao item selecionado"))
+                        .clicked()
+                    {
+                        act = Some(QueueAct::AddOutput);
+                    }
+                    if ui.small_button(tr(lang, "Duplicar")).clicked() {
+                        act = Some(QueueAct::Duplicate);
+                    }
+                    if ui.small_button(tr(lang, "Remover")).clicked() {
+                        act = Some(QueueAct::Remove);
+                    }
+                    ui.menu_button(tr(lang, "Mais ▾"), |ui| {
+                        if let Some(a) = queue_more_menu(ui, lang) {
+                            act = Some(a);
+                        }
+                    });
+                });
+            });
+
+            egui::ScrollArea::vertical()
+                .id_salt("encoder_queue_scroll")
+                .max_height(max_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if self.encoder.state.items.is_empty() {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Fila vazia. Use '+ Origem', Arquivo → Adicionar timeline atual ou uma Pasta monitorada.",
+                            ))
+                            .weak(),
+                        );
+                        return;
+                    }
+                    let all_presets: Vec<EncoderPreset> =
+                        self.encoder.catalog.all_presets().cloned().collect();
+                    egui::Grid::new("encoder_queue_grid")
+                        .num_columns(5)
+                        .striped(true)
+                        .spacing([8.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("");
+                            for h in ["Formato", "Predefinição", "Arquivo de saída", "Status"] {
+                                ui.label(RichText::new(tr(lang, h)).small().strong());
+                            }
+                            ui.end_row();
+                            for item in &mut self.encoder.state.items {
+                                let is_item_sel = self.encoder.selected_item == Some(item.id);
+                                let agg = item.aggregate_status();
+                                let arrow = if item.expanded { "▾" } else { "▸" };
+                                if ui.small_button(arrow).clicked() {
+                                    item.expanded = !item.expanded;
+                                }
+                                let resp = ui.selectable_label(
+                                    is_item_sel && self.encoder.selected_output.is_none(),
+                                    RichText::new(item.source.display_name()).strong(),
+                                );
+                                if resp.clicked() || resp.secondary_clicked() {
+                                    self.encoder.selected_item = Some(item.id);
+                                    self.encoder.selected_output = None;
+                                }
+                                resp.context_menu(|ui| {
+                                    if let Some(a) = queue_more_menu(ui, lang) {
+                                        act = Some(a);
+                                    }
+                                });
+                                ui.label("");
+                                ui.label("");
+                                ui.label(
+                                    RichText::new(agg.name_in(lang))
+                                        .small()
+                                        .color(status_color(agg, theme)),
+                                );
+                                ui.end_row();
+                                if !item.expanded {
+                                    continue;
+                                }
+                                for out in &item.outputs {
+                                    let is_out_sel = self.encoder.selected_item == Some(item.id)
+                                        && self.encoder.selected_output == Some(out.id);
+                                    let busy = out.status == JobStatus::Encoding;
+                                    ui.label("");
+                                    ui.add_enabled_ui(!busy, |ui| {
+                                        let mut cur_fmt = out.format;
+                                        egui::ComboBox::from_id_salt(("enc_fmt", out.id))
+                                            .width(130.0)
+                                            .selected_text(cur_fmt.name_in(lang))
+                                            .show_ui(ui, |ui| {
+                                                for f in RenderFormat::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut cur_fmt,
+                                                            f,
+                                                            f.name_in(lang),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        format_change_req =
+                                                            Some((item.id, out.id, f));
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    ui.add_enabled_ui(!busy, |ui| {
+                                        let sel_pre_lbl =
+                                            output_preset_label(&self.encoder.catalog, out, lang);
+                                        egui::ComboBox::from_id_salt(("enc_pre", out.id))
+                                            .width(160.0)
+                                            .selected_text(sel_pre_lbl)
+                                            .show_ui(ui, |ui| {
+                                                for pr in &all_presets {
+                                                    if ui
+                                                        .selectable_label(
+                                                            out.preset_id == pr.id,
+                                                            preset_display_name(pr, lang),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        preset_change_req =
+                                                            Some((item.id, out.id, pr.id.clone()));
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    let fname = out
+                                        .output_path
+                                        .file_name()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| out.output_path.display().to_string());
+                                    let resp = ui
+                                        .selectable_label(is_out_sel, fname)
+                                        .on_hover_text(tr(
+                                            lang,
+                                            "Clique duas vezes para as configurações de exportação; botão direito para mais opções.",
+                                        ));
+                                    if resp.clicked() || resp.secondary_clicked() {
+                                        self.encoder.selected_item = Some(item.id);
+                                        self.encoder.selected_output = Some(out.id);
+                                    }
+                                    if resp.double_clicked() {
+                                        open_settings_req = Some((item.id, out.id));
+                                    }
+                                    resp.context_menu(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Button::new(tr(
+                                                    lang,
+                                                    "Alterar arquivo de saída...",
+                                                )),
+                                            )
+                                            .clicked()
+                                        {
+                                            pick_path_req =
+                                                Some((item.id, out.id, out.output_path.clone()));
+                                            ui.close_menu();
+                                        }
+                                        if let Some(a) = queue_more_menu(ui, lang) {
+                                            act = Some(a);
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        let st_resp = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(out.status.name_in(lang))
+                                                    .small()
+                                                    .color(status_color(out.status, theme)),
+                                            )
+                                            .frame(false),
+                                        );
+                                        if let Some(msg) = &out.last_message {
+                                            st_resp.clone().on_hover_text(msg);
+                                        }
+                                        if st_resp.clicked() {
+                                            open_log_req = true;
+                                        }
+                                        if out.status == JobStatus::Encoding
+                                            || (out.progress > 0.0 && out.progress < 1.0)
+                                        {
+                                            ui.add(
+                                                egui::ProgressBar::new(out.progress.clamp(0.0, 1.0))
+                                                    .desired_width(90.0)
+                                                    .text(progress_text(out.progress, lang)),
+                                            );
+                                        }
+                                        if (out.status == JobStatus::Stopped
+                                            || out.status == JobStatus::Failed)
+                                            && ui.small_button(tr(lang, "Reativar")).clicked()
+                                        {
+                                            reset_req = Some((item.id, out.id));
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                });
+        });
+
+        if add_files {
+            self.encoder_add_files();
+        }
+        if let Some(a) = act {
+            self.apply_queue_act(a);
+        }
 
         if let Some((iid, oid)) = open_settings_req {
             self.open_export_settings_modal(iid, oid);
@@ -947,15 +1083,109 @@ impl App {
         }
     }
 
+    /// Executa uma ação da Fila sobre o item/saída selecionado.
+    fn apply_queue_act(&mut self, a: QueueAct) {
+        if a == QueueAct::ClearDone {
+            self.encoder.state.clear_completed();
+            self.encoder.persist_dirty = true;
+            return;
+        }
+        let Some(iid) = self.encoder.selected_item else {
+            return;
+        };
+        let sel_out = self.encoder.selected_output;
+        match a {
+            QueueAct::AddOutput => {
+                let pid = self
+                    .encoder
+                    .selected_preset
+                    .as_deref()
+                    .unwrap_or("sys.web_1080p_hq");
+                let preset = self
+                    .encoder
+                    .catalog
+                    .resolve(pid)
+                    .cloned()
+                    .unwrap_or_else(|| system_presets()[0].clone());
+                if let Some(oid) = self.encoder.state.add_output(iid, &preset) {
+                    self.encoder.selected_output = Some(oid);
+                }
+            }
+            QueueAct::Settings => {
+                let oid = sel_out.or_else(|| {
+                    self.encoder
+                        .state
+                        .items
+                        .iter()
+                        .find(|i| i.id == iid)
+                        .and_then(|i| i.outputs.first())
+                        .map(|o| o.id)
+                });
+                if let Some(oid) = oid {
+                    self.open_export_settings_modal(iid, oid);
+                }
+                return;
+            }
+            QueueAct::Interpret => {
+                self.encoder.interpret_item_id = Some(iid);
+                return;
+            }
+            QueueAct::Duplicate => {
+                if let Some(oid) = sel_out {
+                    self.encoder.selected_output = self.encoder.state.duplicate_output(iid, oid);
+                } else {
+                    self.encoder.selected_item = self.encoder.state.duplicate_item(iid);
+                }
+            }
+            QueueAct::Skip => self.encoder.state.set_skipped(iid, sel_out, true),
+            QueueAct::Reset => self.encoder.state.reset_status(iid, sel_out),
+            QueueAct::Up => self.encoder.state.move_item(iid, -1),
+            QueueAct::Down => self.encoder.state.move_item(iid, 1),
+            QueueAct::Remove => {
+                if let Some(oid) = sel_out {
+                    self.encoder.state.remove_output(iid, oid);
+                    self.encoder.selected_output = None;
+                } else {
+                    self.encoder.state.remove_item(iid);
+                    self.encoder.selected_item = None;
+                }
+            }
+            QueueAct::ClearDone => {}
+        }
+        self.encoder.persist_dirty = true;
+    }
+
     fn encoder_live_section(&mut self, ui: &mut egui::Ui, theme: &ThemeColors) {
         let lang = self.lang();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr(lang, "Painel Codificação (Ao Vivo)")).strong());
-            ui.checkbox(
-                &mut self.encoder.state.prefs.preview_during_encoding,
-                tr(lang, "Prévia visual"),
-            );
+        encoder_panel_frame(ui, theme, |ui| {
+            panel_header(ui, theme, tr(lang, "Codificação"), |ui| {
+                ui.checkbox(
+                    &mut self.encoder.state.prefs.preview_during_encoding,
+                    tr(lang, "Prévia visual"),
+                );
+            });
+            self.encoder_live_body(ui, theme);
         });
+    }
+
+    fn encoder_presets_section(&mut self, ui: &mut egui::Ui, theme: &ThemeColors, max_h: f32) {
+        let lang = self.lang();
+        encoder_panel_frame(ui, theme, |ui| {
+            panel_header(ui, theme, tr(lang, "Navegador de predefinições"), |_| {});
+            self.encoder_presets_body(ui, theme, max_h);
+        });
+    }
+
+    fn encoder_watch_section(&mut self, ui: &mut egui::Ui, theme: &ThemeColors) {
+        let lang = self.lang();
+        encoder_panel_frame(ui, theme, |ui| {
+            panel_header(ui, theme, tr(lang, "Pasta monitorada"), |_| {});
+            self.encoder_watch_body(ui, theme);
+        });
+    }
+
+    fn encoder_live_body(&mut self, ui: &mut egui::Ui, theme: &ThemeColors) {
+        let lang = self.lang();
 
         let active_rows: Vec<(String, String, JobStatus, f32, f64, Option<f64>)> = self
             .encoder
@@ -1034,7 +1264,7 @@ impl App {
                             ui.add(
                                 egui::ProgressBar::new(prog.clamp(0.0, 1.0))
                                     .desired_width(140.0)
-                                    .show_percentage(),
+                                    .text(progress_text(*prog, lang)),
                             );
                             if self.encoder.state.prefs.show_elapsed_time {
                                 let el_s = format!("{elapsed:.1}");
@@ -1056,10 +1286,9 @@ impl App {
         });
     }
 
-    fn encoder_presets_section(&mut self, ui: &mut egui::Ui, _theme: &ThemeColors, max_h: f32) {
+    fn encoder_presets_body(&mut self, ui: &mut egui::Ui, _theme: &ThemeColors, max_h: f32) {
         let lang = self.lang();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(tr(lang, "Navegador de Predefinições")).strong());
             ui.add(
                 egui::TextEdit::singleline(&mut self.encoder.preset_search)
                     .desired_width(130.0)
@@ -1289,10 +1518,9 @@ impl App {
             });
     }
 
-    fn encoder_watch_section(&mut self, ui: &mut egui::Ui, _theme: &ThemeColors) {
+    fn encoder_watch_body(&mut self, ui: &mut egui::Ui, _theme: &ThemeColors) {
         let lang = self.lang();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(tr(lang, "Pastas Monitoradas")).strong());
             if ui.small_button(tr(lang, "+ Adicionar Pasta...")).clicked() {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     let pid = self
@@ -2391,4 +2619,19 @@ fn overlay_pos_controls(
         ui.label(tr(lang, "Opac:"));
         ui.add(egui::DragValue::new(opacity).speed(0.05).range(0.0..=1.0));
     });
+}
+
+#[cfg(test)]
+mod progresso_tests {
+    use super::progress_text;
+    use neoveg_common::Language;
+
+    #[test]
+    fn porcentagem_com_casa_decimal_abaixo_de_10() {
+        assert_eq!(progress_text(0.004, Language::PtBr), "0,4%");
+        assert_eq!(progress_text(0.004, Language::En), "0.4%");
+        assert_eq!(progress_text(0.125, Language::PtBr), "12%");
+        assert_eq!(progress_text(f32::NAN, Language::PtBr), "0,0%");
+        assert_eq!(progress_text(7.0, Language::PtBr), "100%");
+    }
 }
