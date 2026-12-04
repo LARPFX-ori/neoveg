@@ -3361,5 +3361,6 @@
   "Vídeo grande ao importar:": "読み込み時の大きな動画：",
   "Oferecer cópia comprimida e proxy a partir de": "次のサイズ以上で圧縮コピーとプロキシを提案",
   "Oferecer cópia comprimida e proxy": "圧縮コピーとプロキシを提案",
-  "a partir de": "次のサイズ以上:"
+  "a partir de": "次のサイズ以上:",
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render project.neoveg output.mp4 <レート>  映像レート: constant:KBPS、variable:平均:最大 (kbps)、quality:1-100"
 }

@@ -3361,5 +3361,6 @@
   "Vídeo grande ao importar:": "Vidéo volumineuse à l'import :",
   "Oferecer cópia comprimida e proxy a partir de": "Proposer une copie compressée et un proxy à partir de",
   "Oferecer cópia comprimida e proxy": "Proposer copie compressée et proxy",
-  "a partir de": "à partir de"
+  "a partir de": "à partir de",
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render projet.neoveg sortie.mp4 <débit>  débit vidéo : constant:KBPS, variable:MOY:MAX (kbps) ou quality:1-100"
 }

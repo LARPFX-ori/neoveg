@@ -3361,5 +3361,6 @@
   "Vídeo grande ao importar:": "Large video on import:",
   "Oferecer cópia comprimida e proxy a partir de": "Offer a compressed copy and proxy from",
   "Oferecer cópia comprimida e proxy": "Offer compressed copy and proxy",
-  "a partir de": "from"
+  "a partir de": "from",
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render project.neoveg output.mp4 <rate>  video rate: constant:KBPS, variable:AVG:MAX (kbps) or quality:1-100"
 }

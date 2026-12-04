@@ -30,6 +30,8 @@ enum Cli {
     Render {
         proj: PathBuf,
         out: PathBuf,
+        /// Modo da taxa de vídeo (`constante:KBPS`, `variavel:MEDIA:MAX`, `qualidade:N`).
+        rate: Option<String>,
     },
     Encode {
         src: PathBuf,
@@ -52,8 +54,36 @@ fn is_nologo(arg: &str) -> bool {
     arg.eq_ignore_ascii_case("--nologo") || arg.eq_ignore_ascii_case("/nologo")
 }
 
-fn help_text(lang: Language) -> &'static str {
-    tr(lang, HELP)
+/// Linha extra da ajuda: o modo da taxa de vídeo no `--render`.
+const HELP_RENDER_RATE: &str = "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100";
+
+fn help_text(lang: Language) -> String {
+    format!("{}\n{}", tr(lang, HELP), tr(lang, HELP_RENDER_RATE))
+}
+
+/// Modo, taxa média (kbps), taxa máxima (kbps) e qualidade de `constante:KBPS`,
+/// `variavel:MEDIA:MAX` ou `qualidade:N` (aceita também os nomes em inglês).
+fn parse_rate_spec(spec: &str) -> Result<(render::RateControl, u32, u32, u8), String> {
+    let parts: Vec<&str> = spec.split(':').map(str::trim).collect();
+    let num = |s: &str| s.parse::<u32>().ok().filter(|v| *v > 0);
+    match parts.as_slice() {
+        [m, k] if matches!(*m, "constante" | "constant" | "cbr") => {
+            let k = num(k).ok_or("taxa constante inválida")?;
+            Ok((render::RateControl::Constant, k.clamp(300, 200_000), 0, 0))
+        }
+        [m, a, x] if matches!(*m, "variavel" | "variable" | "vbr") => {
+            let a = num(a).ok_or("taxa média inválida")?.clamp(300, 200_000);
+            let x = num(x).ok_or("taxa máxima inválida")?.clamp(a, 400_000);
+            Ok((render::RateControl::Variable, a, x, 0))
+        }
+        [m, q] if matches!(*m, "qualidade" | "quality") => {
+            let q = num(q).ok_or("qualidade inválida")?.clamp(1, 100);
+            Ok((render::RateControl::Quality, 4_000, 0, q as u8))
+        }
+        _ => Err(format!(
+            "taxa desconhecida '{spec}'; use constante:KBPS, variavel:MEDIA:MAX ou qualidade:N"
+        )),
+    }
 }
 
 #[allow(dead_code)]
@@ -127,6 +157,12 @@ fn parse_args_in(args: &[String], fallback: Language) -> Result<(Option<Language
         ["--render", proj, out] => Cli::Render {
             proj: PathBuf::from(proj),
             out: PathBuf::from(out),
+            rate: None,
+        },
+        ["--render", proj, out, rate] => Cli::Render {
+            proj: PathBuf::from(proj),
+            out: PathBuf::from(out),
+            rate: Some((*rate).to_string()),
         },
         ["--encode", src, out] => Cli::Encode {
             src: PathBuf::from(src),
@@ -169,8 +205,14 @@ fn parse_args_in(args: &[String], fallback: Language) -> Result<(Option<Language
 fn render_cli(
     proj_path: &std::path::Path,
     out_path: &std::path::Path,
+    rate: Option<&str>,
     lang: Language,
 ) -> anyhow::Result<()> {
+    // erro de digitação na taxa aparece antes de abrir mídia pesada
+    let rate = rate
+        .map(parse_rate_spec)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
     let (p, fixes) = model::Project::load_file(proj_path).map_err(anyhow::Error::msg)?;
     for f in &fixes {
         util::log_warn(&format!("projeto corrigido ao renderizar: {f}"));
@@ -191,6 +233,16 @@ fn render_cli(
         start: model::Ticks::ZERO,
         end: p.duration(),
         ..render::RenderSettings::default()
+    };
+    let s = match rate {
+        Some((rc, kbps, max, q)) => render::RenderSettings {
+            rate_control: rc,
+            video_bitrate_kbps: kbps,
+            video_max_bitrate_kbps: max.max(kbps),
+            video_quality: if q > 0 { q } else { s.video_quality },
+            ..s
+        },
+        None => s,
     };
     let prog = render::RenderProgress::default();
     render::run(&p, &media, &s, &prog)?;
@@ -391,8 +443,8 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        Cli::Render { proj, out } => {
-            if let Err(e) = render_cli(&proj, &out, effective_lang) {
+        Cli::Render { proj, out, rate } => {
+            if let Err(e) = render_cli(&proj, &out, rate.as_deref(), effective_lang) {
                 let err_s = format!("{e:#}");
                 eprintln!(
                     "{}",
@@ -534,6 +586,41 @@ mod tests {
         s.iter().map(|x| (*x).to_string()).collect()
     }
 
+    /// Os três modos de taxa do Renderizar como pela linha de comando, com
+    /// limites e entrada inválida virando erro (sem pânico).
+    #[test]
+    fn taxa_do_render_pela_linha_de_comando() {
+        use render::RateControl as R;
+        assert_eq!(
+            parse_rate_spec("constante:8000"),
+            Ok((R::Constant, 8000, 0, 0))
+        );
+        assert_eq!(
+            parse_rate_spec("variavel:6000:12000"),
+            Ok((R::Variable, 6000, 12000, 0))
+        );
+        // máxima abaixo da média sobe para a média
+        assert_eq!(
+            parse_rate_spec("vbr:6000:100"),
+            Ok((R::Variable, 6000, 6000, 0))
+        );
+        assert_eq!(
+            parse_rate_spec("quality:250"),
+            Ok((R::Quality, 4000, 0, 100))
+        );
+        for bad in [
+            "",
+            "qualidade",
+            "qualidade:x",
+            "constante:0",
+            "variavel:5",
+            "outra:1",
+            ":::",
+        ] {
+            assert!(parse_rate_spec(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn argumentos_hostis_nao_entram_em_panico() {
         assert_eq!(parse_args(&a(&["neoveg"])), Ok(Cli::Gui(None)));
@@ -546,6 +633,15 @@ mod tests {
             Ok(Cli::Render {
                 proj: PathBuf::from("a"),
                 out: PathBuf::from("b"),
+                rate: None,
+            })
+        );
+        assert_eq!(
+            parse_args(&a(&["neoveg", "--render", "a", "b.mp4", "qualidade:60"])),
+            Ok(Cli::Render {
+                proj: PathBuf::from("a"),
+                out: PathBuf::from("b.mp4"),
+                rate: Some("qualidade:60".into()),
             })
         );
         assert_eq!(
@@ -621,6 +717,7 @@ mod tests {
                 Cli::Render {
                     proj: PathBuf::from("a.neoveg"),
                     out: PathBuf::from("out.avi"),
+                    rate: None,
                 }
             ))
         );
