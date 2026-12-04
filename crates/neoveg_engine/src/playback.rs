@@ -12,6 +12,7 @@ use crate::scopes;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -77,6 +78,8 @@ impl Shared {
 
 pub struct AudioOut {
     _stream: Option<cpal::Stream>,
+    /// Thread que mixa à frente do callback (#240); para no `Drop`.
+    mixer_thread: Option<MixerThread>,
     pub shared: Arc<Mutex<Shared>>,
     pub sr: u32,
     pub device_name: String,
@@ -156,22 +159,29 @@ impl AudioOut {
             trimmer_audio: None,
         }));
         let mut stream = None;
+        let mut mixer_thread = None;
         if let (Some(dev), Some(cfg)) = (device, config) {
             device_name = dev.name().unwrap_or_default();
-            match build_stream(&dev, cfg, shared.clone()) {
-                Ok(s) => {
-                    if let Err(e) = s.play() {
-                        error = Some(format!("falha ao iniciar áudio: {e}"));
+            let ring = Arc::new(AudioRing::new(RING_FRAMES * 2));
+            match MixerThread::spawn(shared.clone(), ring.clone()) {
+                Err(e) => error = Some(format!("falha ao iniciar a mixagem de áudio: {e}")),
+                Ok(mt) => match build_stream(&dev, cfg, shared.clone(), ring, mt.wake()) {
+                    Ok(s) => {
+                        if let Err(e) = s.play() {
+                            error = Some(format!("falha ao iniciar áudio: {e}"));
+                        }
+                        stream = Some(s);
+                        mixer_thread = Some(mt);
                     }
-                    stream = Some(s);
-                }
-                Err(e) => error = Some(format!("falha ao abrir dispositivo de áudio: {e}")),
+                    Err(e) => error = Some(format!("falha ao abrir dispositivo de áudio: {e}")),
+                },
             }
         } else {
             error = Some("nenhum dispositivo de saída de áudio".into());
         }
         AudioOut {
             _stream: stream,
+            mixer_thread,
             shared,
             sr,
             device_name,
@@ -181,6 +191,19 @@ impl AudioOut {
 
     pub fn has_device(&self) -> bool {
         self._stream.is_some()
+    }
+
+    /// Posição que está sendo ouvida agora: a mixagem anda à frente do que o
+    /// dispositivo já tocou pelo que está na fila; o relógio da interface usa
+    /// esta, não `Shared::pos`.
+    pub fn heard_pos(&self, s: &Shared) -> i64 {
+        let queued = self.mixer_thread.as_ref().map_or(0, |m| m.ring.len() / 2) as f64;
+        let speed = if s.playing && s.speed.is_finite() {
+            s.speed
+        } else {
+            0.0
+        };
+        s.pos.saturating_sub((queued * speed).round() as i64)
     }
 
     pub fn loudness_snapshot(&self) -> LoudnessSnapshot {
@@ -272,6 +295,8 @@ fn build_stream(
     dev: &cpal::Device,
     cfg: cpal::SupportedStreamConfig,
     shared: Arc<Mutex<Shared>>,
+    ring: Arc<AudioRing>,
+    wake: std::thread::Thread,
 ) -> anyhow::Result<cpal::Stream> {
     let fmt = cfg.sample_format();
     let config: cpal::StreamConfig = cfg.into();
@@ -288,17 +313,18 @@ fn build_stream(
             }
         });
     };
+    let mut out = RingReader::new(ring, wake);
     let stream = match fmt {
         cpal::SampleFormat::F32 => dev.build_output_stream(
             &config,
-            move |data: &mut [f32], _| fill(data, channels, &shared, sanitize_audio_sample),
+            move |data: &mut [f32], _| out.fill(data, channels, sanitize_audio_sample),
             err_fn,
             None,
         )?,
         cpal::SampleFormat::I16 => dev.build_output_stream(
             &config,
             move |data: &mut [i16], _| {
-                fill(data, channels, &shared, |v| {
+                out.fill(data, channels, |v| {
                     (sanitize_audio_sample(v) * 32767.0) as i16
                 })
             },
@@ -308,7 +334,7 @@ fn build_stream(
         cpal::SampleFormat::U16 => dev.build_output_stream(
             &config,
             move |data: &mut [u16], _| {
-                fill(data, channels, &shared, |v| {
+                out.fill(data, channels, |v| {
                     ((sanitize_audio_sample(v) * 0.5 + 0.5) * 65535.0) as u16
                 })
             },
@@ -345,44 +371,251 @@ pub fn audio_to_warm(
     out
 }
 
-fn fill<T: Copy>(
-    data: &mut [T],
-    channels: usize,
-    shared: &Arc<Mutex<Shared>>,
-    conv: impl Fn(f32) -> T,
-) {
-    crate::media::pcm_disk::mark_realtime_thread();
-    let frames = data.len() / channels.max(1);
-    let mut buf = vec![0f32; frames * 2];
-    // §0.6: um pânico na mixagem não pode derrubar a thread de áudio;
-    // em caso de falha, toca silêncio e interrompe a reprodução.
-    let ok = crate::util::guard("mixagem de áudio", || mix_into(&mut buf, frames, shared));
-    if ok.is_err() {
-        buf.iter_mut().for_each(|v| *v = 0.0);
-        let _ = crate::util::guard("recuperação de erro de áudio", || {
-            let mut s = crate::util::lock(shared);
-            s.playing = false;
-            s.reset_dsp();
-            s.error = Some("falha interna na mixagem de áudio; reprodução interrompida".into());
-        });
+/// Quadros que a thread de mixagem mantém prontos à frente do dispositivo
+/// (~21 ms a 48 kHz): é a latência que a fila acrescenta.
+const TARGET_FRAMES: usize = 1024;
+/// Quadros mixados de cada vez.
+const BLOCK_FRAMES: usize = 256;
+/// Capacidade da fila (folga para o dispositivo pedir blocos grandes).
+const RING_FRAMES: usize = 8192;
+
+/// Fila de amostras estéreo entre a thread de mixagem (produtor) e o callback
+/// do dispositivo (consumidor): um produtor, um consumidor, sem trava, sem
+/// alocação e sem `unsafe` (as amostras ficam em `AtomicU32`).
+pub(crate) struct AudioRing {
+    buf: Box<[AtomicU32]>,
+    /// Amostras escritas desde o início (só o produtor escreve).
+    head: AtomicU64,
+    /// Amostras lidas desde o início (só o consumidor escreve).
+    tail: AtomicU64,
+    /// Descarte pedido pelo produtor: tudo antes de `flush_at` sai sem tocar.
+    epoch: AtomicU64,
+    flush_at: AtomicU64,
+}
+
+impl AudioRing {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            buf: (0..capacity.max(2)).map(|_| AtomicU32::new(0)).collect(),
+            head: AtomicU64::new(0),
+            tail: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
+            flush_at: AtomicU64::new(0),
+        }
     }
-    for f in 0..frames {
-        let l = buf.get(f * 2).copied().unwrap_or(0.0);
-        let r = buf.get(f * 2 + 1).copied().unwrap_or(0.0);
-        for c in 0..channels {
-            if let Some(d) = data.get_mut(f * channels + c) {
-                *d = conv(match (channels, c) {
-                    (1, _) => (l + r) * 0.5,
-                    (_, 0) => l,
-                    (_, 1) => r,
-                    _ => 0.0,
-                });
+
+    /// Amostras na fila (pode estar um pouco atrasado, nunca negativo).
+    pub(crate) fn len(&self) -> usize {
+        let h = self.head.load(Ordering::Acquire);
+        let t = self.tail.load(Ordering::Acquire);
+        h.saturating_sub(t.max(self.flush_at.load(Ordering::Acquire))) as usize
+    }
+
+    /// Produtor: põe o que couber de `data`; devolve quantas amostras entraram.
+    pub(crate) fn push(&self, data: &[f32]) -> usize {
+        let cap = self.buf.len() as u64;
+        let h = self.head.load(Ordering::Relaxed);
+        let t = self.tail.load(Ordering::Acquire);
+        let free = cap.saturating_sub(h.saturating_sub(t)) as usize;
+        let n = data.len().min(free);
+        for (i, v) in data.iter().take(n).enumerate() {
+            if let Some(slot) = self.buf.get(((h + i as u64) % cap) as usize) {
+                slot.store(v.to_bits(), Ordering::Relaxed);
+            }
+        }
+        self.head.store(h + n as u64, Ordering::Release);
+        n
+    }
+
+    /// Produtor: o que já está na fila não toca mais (parou, saltou).
+    pub(crate) fn flush(&self) {
+        self.flush_at
+            .store(self.head.load(Ordering::Relaxed), Ordering::Release);
+        self.epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// Consumidor: tira até `out.len()` amostras; devolve quantas saíram.
+    pub(crate) fn pop(&self, out: &mut [f32], seen_epoch: &mut u64) -> usize {
+        let cap = self.buf.len() as u64;
+        let mut t = self.tail.load(Ordering::Relaxed);
+        let e = self.epoch.load(Ordering::Acquire);
+        if e != *seen_epoch {
+            *seen_epoch = e;
+            t = t.max(self.flush_at.load(Ordering::Acquire));
+        }
+        let h = self.head.load(Ordering::Acquire);
+        let n = (h.saturating_sub(t) as usize).min(out.len());
+        for (i, o) in out.iter_mut().take(n).enumerate() {
+            *o = self
+                .buf
+                .get(((t + i as u64) % cap) as usize)
+                .map_or(0.0, |s| f32::from_bits(s.load(Ordering::Relaxed)));
+        }
+        self.tail.store(t + n as u64, Ordering::Release);
+        n
+    }
+}
+
+/// Lado do callback: copia da fila para o dispositivo. Não trava, não aloca
+/// depois do primeiro bloco e não espera nada; faltando amostras, sai silêncio.
+struct RingReader {
+    ring: Arc<AudioRing>,
+    wake: std::thread::Thread,
+    epoch: u64,
+    scratch: Vec<f32>,
+}
+
+impl RingReader {
+    fn new(ring: Arc<AudioRing>, wake: std::thread::Thread) -> Self {
+        Self {
+            ring,
+            wake,
+            epoch: 0,
+            scratch: Vec::new(),
+        }
+    }
+
+    fn fill<T: Copy>(&mut self, data: &mut [T], channels: usize, conv: impl Fn(f32) -> T) {
+        let channels = channels.max(1);
+        let frames = data.len() / channels;
+        if self.scratch.len() < frames * 2 {
+            // só no primeiro bloco (ou se o dispositivo pedir um maior)
+            self.scratch.resize(frames * 2, 0.0);
+        }
+        let buf = &mut self.scratch[..frames * 2];
+        let got = self.ring.pop(buf, &mut self.epoch);
+        buf[got..].iter_mut().for_each(|v| *v = 0.0);
+        // a mixagem repõe o que saiu
+        self.wake.unpark();
+        for f in 0..frames {
+            let l = buf.get(f * 2).copied().unwrap_or(0.0);
+            let r = buf.get(f * 2 + 1).copied().unwrap_or(0.0);
+            for c in 0..channels {
+                if let Some(d) = data.get_mut(f * channels + c) {
+                    *d = conv(match (channels, c) {
+                        (1, _) => (l + r) * 0.5,
+                        (_, 0) => l,
+                        (_, 1) => r,
+                        _ => 0.0,
+                    });
+                }
             }
         }
     }
 }
 
-fn mix_into(buf: &mut [f32], frames: usize, shared: &Arc<Mutex<Shared>>) {
+/// Onde a reprodução está: uma mudança entre um bloco e o seguinte que não
+/// veio da própria mixagem (parar, saltar, outra velocidade) descarta a fila.
+#[derive(Clone, Copy, PartialEq)]
+struct Cursor {
+    playing: bool,
+    pos: i64,
+    speed_bits: u64,
+    trim_playing: bool,
+    trim_pos: i64,
+}
+
+fn cursor_of(s: &Shared) -> Cursor {
+    let trim = s.trimmer_audio.as_ref().filter(|t| t.playing);
+    Cursor {
+        playing: s.playing,
+        pos: s.pos,
+        speed_bits: s.speed.to_bits(),
+        trim_playing: trim.is_some(),
+        trim_pos: trim.map_or(0, |t| t.pos),
+    }
+}
+
+/// Thread que mixa à frente do dispositivo (#240): o callback só copia da
+/// fila. Aqui ficam a trava do estado compartilhado, a leitura do disco e o
+/// processamento dos plug-ins, que antes rodavam no callback.
+struct MixerThread {
+    ring: Arc<AudioRing>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MixerThread {
+    fn spawn(shared: Arc<Mutex<Shared>>, ring: Arc<AudioRing>) -> std::io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (r, st) = (ring.clone(), stop.clone());
+        let handle = std::thread::Builder::new()
+            .name("audio-mixer".into())
+            .spawn(move || {
+                let _ = crate::util::catch_isolated(|| mixer_loop(&shared, &r, &st));
+            })?;
+        Ok(Self {
+            ring,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    fn wake(&self) -> std::thread::Thread {
+        self.handle
+            .as_ref()
+            .map_or_else(std::thread::current, |h| h.thread().clone())
+    }
+}
+
+impl Drop for MixerThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            h.thread().unpark();
+            let _ = h.join();
+        }
+    }
+}
+
+fn mixer_loop(shared: &Arc<Mutex<Shared>>, ring: &AudioRing, stop: &AtomicBool) {
+    use std::time::Duration;
+    // a mixagem não espera o disco: um pedaço fora do cache sai em silêncio
+    // e chega pela leitura antecipada
+    crate::media::pcm_disk::mark_realtime_thread();
+    let mut buf = vec![0f32; BLOCK_FRAMES * 2];
+    let mut last: Option<Cursor> = None;
+    while !stop.load(Ordering::Acquire) {
+        let before = cursor_of(&crate::util::lock(shared));
+        if last.is_some_and(|l| l != before) {
+            ring.flush();
+        }
+        if !before.playing && !before.trim_playing {
+            // parado: zera os medidores e espera o play
+            let _ = crate::util::guard("mixagem de áudio", || {
+                mix_into(&mut buf, BLOCK_FRAMES, shared)
+            });
+            last = Some(cursor_of(&crate::util::lock(shared)));
+            std::thread::park_timeout(Duration::from_millis(20));
+            continue;
+        }
+        if ring.len() >= TARGET_FRAMES * 2 {
+            last = Some(before);
+            std::thread::park_timeout(Duration::from_millis(5));
+            continue;
+        }
+        // §0.6: um pânico na mixagem não derruba o áudio: para e avisa
+        match crate::util::guard("mixagem de áudio", || {
+            mix_into(&mut buf, BLOCK_FRAMES, shared)
+        }) {
+            Ok(after) => {
+                ring.push(&buf);
+                last = Some(after);
+            }
+            Err(_) => {
+                let mut s = crate::util::lock(shared);
+                s.playing = false;
+                s.reset_dsp();
+                s.error = Some("falha interna na mixagem de áudio; reprodução interrompida".into());
+                last = Some(cursor_of(&s));
+            }
+        }
+    }
+}
+
+/// Mixa `frames` quadros e devolve onde a reprodução ficou, lido sob a mesma
+/// trava (uma mudança da interface depois disso aparece como salto).
+fn mix_into(buf: &mut [f32], frames: usize, shared: &Arc<Mutex<Shared>>) -> Cursor {
     {
         let mut s = crate::util::lock(shared);
         if s.playing {
@@ -528,6 +761,7 @@ fn mix_into(buf: &mut [f32], frames: usize, shared: &Arc<Mutex<Shared>>) {
                 *v = [0.0, 0.0];
             }
         }
+        cursor_of(&s)
     }
 }
 
@@ -845,14 +1079,75 @@ impl Preview {
 // ---------------------------------------------------------------------------
 
 struct RecorderInner {
-    writer: Option<WavWriter>,
     path: PathBuf,
     target_tracks: Vec<Id>,
     start_cursor: Ticks,
     sample_rate: u32,
-    frames_written: u64,
-    peak: [f32; 2],
     error: Option<String>,
+}
+
+/// O que o callback de entrada toca (#240): só a fila e contadores atômicos,
+/// sem trava e sem disco; a thread de gravação escreve o WAV.
+struct RecCapture {
+    ring: AudioRing,
+    /// Quadros capturados (o que a interface mostra durante a gravação).
+    captured: AtomicU64,
+    /// Quadros perdidos porque a fila encheu (disco lento demais).
+    dropped: AtomicU64,
+    /// Picos `[L, R]` como bits de `f32` não negativo (a ordem dos bits é a
+    /// ordem dos valores, então `fetch_max` funciona).
+    peak: [AtomicU32; 2],
+    stop: AtomicBool,
+}
+
+impl RecCapture {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            // 2 s de folga para o disco
+            ring: AudioRing::new(sample_rate as usize * 2 * 2),
+            captured: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            peak: [AtomicU32::new(0), AtomicU32::new(0)],
+            stop: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Thread de gravação: tira da fila e escreve no WAV até pedirem para parar e
+/// a fila esvaziar. Devolve o gravador e os quadros escritos.
+fn spawn_rec_writer(
+    cap: Arc<RecCapture>,
+    inner: Arc<Mutex<RecorderInner>>,
+    mut writer: WavWriter,
+) -> std::io::Result<std::thread::JoinHandle<(WavWriter, u64)>> {
+    std::thread::Builder::new()
+        .name("audio-gravacao".into())
+        .spawn(move || {
+            let mut buf = vec![0f32; 8192];
+            let mut epoch = 0;
+            let mut written = 0u64;
+            let mut failed = false;
+            loop {
+                let n = cap.ring.pop(&mut buf, &mut epoch) & !1;
+                if n == 0 {
+                    if cap.stop.load(Ordering::Acquire) && cap.ring.len() == 0 {
+                        break;
+                    }
+                    std::thread::park_timeout(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                if failed {
+                    continue;
+                }
+                if let Err(e) = writer.write(&buf[..n]) {
+                    crate::util::lock(&inner).error = Some(format!("Falha ao gravar WAV: {e}"));
+                    failed = true;
+                } else {
+                    written = written.saturating_add((n / 2) as u64);
+                }
+            }
+            (writer, written)
+        })
 }
 
 /// Resultado final de uma tomada de gravação em arquivo WAV.
@@ -870,6 +1165,8 @@ pub struct RecordedClip {
 pub struct AudioRecorder {
     _stream: Option<cpal::Stream>,
     inner: Arc<Mutex<RecorderInner>>,
+    cap: Arc<RecCapture>,
+    writer: Option<std::thread::JoinHandle<(WavWriter, u64)>>,
     pub sample_rate: u32,
     pub channels: u16,
     pub device_name: String,
@@ -905,15 +1202,15 @@ impl AudioRecorder {
         let writer = WavWriter::create(&out_path, sr, WavBits::Pcm16)
             .map_err(|e| format!("Não foi possível criar WAV de gravação: {e}"))?;
         let inner = Arc::new(Mutex::new(RecorderInner {
-            writer: Some(writer),
             path: out_path,
             target_tracks,
             start_cursor,
             sample_rate: sr,
-            frames_written: 0,
-            peak: [0.0, 0.0],
             error: None,
         }));
+        let cap = Arc::new(RecCapture::new(sr));
+        let writer = spawn_rec_writer(cap.clone(), inner.clone(), writer)
+            .map_err(|e| format!("Não foi possível iniciar a gravação: {e}"))?;
 
         let err_state = inner.clone();
         let err_fn = move |e: cpal::StreamError| {
@@ -922,7 +1219,7 @@ impl AudioRecorder {
                 st.error = Some(format!("Erro de gravação de áudio: {e}"));
             });
         };
-        let state = inner.clone();
+        let state = cap.clone();
         let stream = match sample_format {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 &cfg,
@@ -963,6 +1260,8 @@ impl AudioRecorder {
         Ok(Self {
             _stream: Some(stream),
             inner,
+            cap,
+            writer: Some(writer),
             sample_rate: sr,
             channels: ch,
             device_name,
@@ -986,88 +1285,84 @@ impl AudioRecorder {
         let writer = WavWriter::create(&out_path, sr, WavBits::Pcm16)
             .map_err(|e| format!("Não foi possível criar WAV sintético: {e}"))?;
         let inner = Arc::new(Mutex::new(RecorderInner {
-            writer: Some(writer),
             path: out_path,
             target_tracks,
             start_cursor,
             sample_rate: sr,
-            frames_written: 0,
-            peak: [0.0, 0.0],
             error: None,
         }));
+        let cap = Arc::new(RecCapture::new(sr));
+        let writer = spawn_rec_writer(cap.clone(), inner.clone(), writer)
+            .map_err(|e| format!("Não foi possível iniciar a gravação: {e}"))?;
         Ok(Self {
             _stream: None,
             inner,
+            cap,
+            writer: Some(writer),
             sample_rate: sr,
             channels: 2,
             device_name: "Entrada sintética".into(),
         })
     }
 
-    fn push_typed<T: Copy>(
-        inner: &Arc<Mutex<RecorderInner>>,
-        data: &[T],
-        channels: usize,
-        conv: impl Fn(T) -> f32,
-    ) {
+    /// Callback de entrada: converte para estéreo e põe na fila. Sem trava,
+    /// sem disco e sem alocar (#240).
+    fn push_typed<T: Copy>(cap: &RecCapture, data: &[T], channels: usize, conv: impl Fn(T) -> f32) {
         let ch = channels.max(1);
-        let frames = data.len() / ch;
-        if frames == 0 {
-            return;
+        let clean = |v: f32| {
+            if v.is_finite() {
+                v.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let mut pk = [0.0f32; 2];
+        let mut frames = 0u64;
+        let mut lost = 0u64;
+        for f in data.chunks_exact(ch) {
+            let l = clean(conv(f[0]));
+            let r = f.get(1).map_or(l, |&x| clean(conv(x)));
+            pk[0] = pk[0].max(l.abs());
+            pk[1] = pk[1].max(r.abs());
+            if cap.ring.push(&[l, r]) == 2 {
+                frames += 1;
+            } else {
+                lost += 1;
+            }
         }
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut stereo = Vec::with_capacity(frames * 2);
-            let mut pk = [0.0f32; 2];
-            for f in 0..frames {
-                let l_raw = conv(data[f * ch]);
-                let r_raw = if ch >= 2 {
-                    conv(data[f * ch + 1])
-                } else {
-                    l_raw
-                };
-                let l = if l_raw.is_finite() {
-                    l_raw.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                let r = if r_raw.is_finite() {
-                    r_raw.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                pk[0] = pk[0].max(l.abs());
-                pk[1] = pk[1].max(r.abs());
-                stereo.push(l);
-                stereo.push(r);
-            }
-            let mut st = crate::util::lock(inner);
-            st.peak = [st.peak[0].max(pk[0]), st.peak[1].max(pk[1])];
-            if let Some(w) = st.writer.as_mut() {
-                if let Err(e) = w.write(&stereo) {
-                    st.error = Some(format!("Falha ao gravar WAV: {e}"));
-                } else {
-                    st.frames_written = st.frames_written.saturating_add(frames as u64);
-                }
-            }
-        }));
+        cap.captured.fetch_add(frames, Ordering::Relaxed);
+        if lost > 0 {
+            cap.dropped.fetch_add(lost, Ordering::Relaxed);
+        }
+        for (slot, v) in cap.peak.iter().zip(pk) {
+            slot.fetch_max(v.to_bits(), Ordering::Relaxed);
+        }
     }
 
     /// Alimenta quadros estéreo diretamente (para captura sintética ou ponte externa).
     pub fn push_stereo(&self, stereo: &[f32]) {
-        Self::push_typed(&self.inner, stereo, 2, |x| x);
+        Self::push_typed(&self.cap, stereo, 2, |x| x);
     }
 
     /// Lê e atenua suavemente os picos de entrada `[L, R]` (`0.0..=1.0`).
     pub fn take_peaks(&self) -> [f32; 2] {
-        let mut st = crate::util::lock(&self.inner);
-        let p = st.peak;
-        st.peak = [p[0] * 0.5, p[1] * 0.5];
-        p
+        // lê e atenua no mesmo passo: um pico novo do callback não se perde
+        [0, 1].map(|i| {
+            let slot = &self.cap.peak[i];
+            let mut old = slot.load(Ordering::Relaxed);
+            loop {
+                let half = (f32::from_bits(old) * 0.5).to_bits();
+                match slot.compare_exchange_weak(old, half, Ordering::Relaxed, Ordering::Relaxed) {
+                    Ok(_) => break f32::from_bits(old),
+                    Err(now) => old = now,
+                }
+            }
+        })
     }
 
     /// Quantos quadros de áudio já foram gravados e qual a duração aproximada.
     pub fn frames_written(&self) -> u64 {
-        crate::util::lock(&self.inner).frames_written
+        self.cap.captured.load(Ordering::Relaxed)
     }
 
     pub fn last_error(&self) -> Option<String> {
@@ -1077,11 +1372,24 @@ impl AudioRecorder {
     /// Encerra a captura, finaliza o cabeçalho RIFF/WAV e retorna os metadados do clipe.
     pub fn stop(mut self) -> Result<RecordedClip, String> {
         self._stream = None;
-        let mut st = crate::util::lock(&self.inner);
-        if let Some(w) = st.writer.take() {
+        self.cap.stop.store(true, Ordering::Release);
+        let mut frames_written = 0;
+        if let Some(h) = self.writer.take() {
+            h.thread().unpark();
+            let (w, n) = h
+                .join()
+                .map_err(|_| "a gravação parou com um erro interno".to_string())?;
+            frames_written = n;
             w.finish()
                 .map_err(|e| format!("Falha ao finalizar arquivo WAV gravado: {e}"))?;
         }
+        let lost = self.cap.dropped.load(Ordering::Relaxed);
+        if lost > 0 {
+            crate::util::log_warn(&format!(
+                "gravação: {lost} quadros perdidos (o disco não acompanhou a entrada)"
+            ));
+        }
+        let st = crate::util::lock(&self.inner);
         if let Some(e) = &st.error {
             return Err(e.clone());
         }
@@ -1089,7 +1397,7 @@ impl AudioRecorder {
             path: st.path.clone(),
             start_cursor: st.start_cursor,
             sample_rate: st.sample_rate,
-            frames_written: st.frames_written,
+            frames_written,
             target_tracks: st.target_tracks.clone(),
         })
     }
@@ -1255,6 +1563,148 @@ mod tests {
             s.trimmer_audio.as_ref().map(|t| (t.pos, t.playing)),
             Some((0, false))
         );
+    }
+
+    /// Fila entre a mixagem e o callback (#240): mantém a ordem, enche e
+    /// esvazia nos limites, e o descarte (parar, saltar) some com o que estava
+    /// na fila, mas não com o que entra depois.
+    #[test]
+    fn fila_de_audio_ordem_limites_e_descarte() {
+        let ring = AudioRing::new(8);
+        let mut epoch = 0;
+        let mut out = [0f32; 8];
+        assert_eq!(ring.pop(&mut out, &mut epoch), 0, "vazia");
+        assert_eq!(ring.push(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), 6);
+        assert_eq!(ring.push(&[7.0, 8.0, 9.0, 10.0]), 2, "cheia: só cabem 2");
+        assert_eq!(ring.len(), 8);
+        assert_eq!(ring.pop(&mut out[..3], &mut epoch), 3);
+        assert_eq!(&out[..3], &[1.0, 2.0, 3.0]);
+        // dá a volta no fim do buffer
+        assert_eq!(ring.push(&[9.0, 10.0, 11.0]), 3);
+        assert_eq!(ring.pop(&mut out, &mut epoch), 8);
+        assert_eq!(out, [4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0]);
+
+        ring.push(&[20.0, 21.0, 22.0]);
+        ring.flush();
+        assert_eq!(ring.len(), 0, "o descarte esvazia");
+        ring.push(&[30.0, 31.0]);
+        assert_eq!(ring.pop(&mut out, &mut epoch), 2);
+        assert_eq!(&out[..2], &[30.0, 31.0], "o que veio depois toca");
+    }
+
+    /// Produtor e consumidor em threads diferentes: nenhuma amostra trocada,
+    /// repetida ou perdida.
+    #[test]
+    fn fila_de_audio_entre_threads_entrega_tudo_em_ordem() {
+        let ring = Arc::new(AudioRing::new(64));
+        const N: u32 = 200_000;
+        let prod = {
+            let ring = ring.clone();
+            std::thread::spawn(move || {
+                let mut next = 0u32;
+                while next < N {
+                    let block: Vec<f32> = (next..(next + 7).min(N)).map(|v| v as f32).collect();
+                    let n = ring.push(&block);
+                    next += n as u32;
+                    if n == 0 {
+                        std::thread::yield_now();
+                    }
+                }
+            })
+        };
+        let mut epoch = 0;
+        let mut expect = 0u32;
+        let mut out = [0f32; 13];
+        while expect < N {
+            let n = ring.pop(&mut out, &mut epoch);
+            for v in &out[..n] {
+                assert_eq!(*v, expect as f32);
+                expect += 1;
+            }
+            if n == 0 {
+                std::thread::yield_now();
+            }
+        }
+        prod.join().unwrap();
+    }
+
+    /// O relógio da interface é o que se ouve: com a fila cheia, a posição
+    /// ouvida fica atrás da posição mixada; parado, as duas são iguais.
+    #[test]
+    fn posicao_ouvida_desconta_a_fila() {
+        let mut out = AudioOut::new(Arc::new(Project::new_default()));
+        let ring = Arc::new(AudioRing::new(4096));
+        ring.push(&[0.0; 2048]);
+        out.mixer_thread = Some(MixerThread {
+            ring,
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        });
+        let mut s = crate::util::lock(&out.shared);
+        s.pos = 10_000;
+        s.playing = true;
+        s.speed = 1.0;
+        assert_eq!(out.heard_pos(&s), 10_000 - 1024);
+        s.speed = 2.0;
+        assert_eq!(out.heard_pos(&s), 10_000 - 2048);
+        s.playing = false;
+        assert_eq!(out.heard_pos(&s), 10_000);
+    }
+
+    /// A thread de mixagem enche a fila enquanto toca e descarta o que estava
+    /// nela quando a interface para; o callback não toca mais nada.
+    #[test]
+    fn thread_de_mixagem_enche_a_fila_e_descarta_ao_parar() {
+        let out = AudioOut::new(Arc::new(Project::new_default()));
+        let shared = out.shared.clone();
+        drop(out);
+        let mid = 77;
+        {
+            let mut s = crate::util::lock(&shared);
+            s.audio.insert(
+                mid,
+                Arc::new(crate::media::AudioData::from_stereo(
+                    48_000,
+                    vec![0.5; 48_000 * 2],
+                )),
+            );
+            s.trimmer_audio = Some(TrimmerAudioPlayback {
+                media_id: mid,
+                pos: 0,
+                loop_range: Some((0, 24_000)),
+                playing: true,
+                speed: 1.0,
+            });
+        }
+        let ring = Arc::new(AudioRing::new(RING_FRAMES * 2));
+        let mt = MixerThread::spawn(shared.clone(), ring.clone()).unwrap();
+        let t0 = std::time::Instant::now();
+        while ring.len() < TARGET_FRAMES * 2 && t0.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            ring.len() >= TARGET_FRAMES * 2,
+            "a mixagem não encheu a fila"
+        );
+        assert!(
+            ring.len() <= (TARGET_FRAMES + BLOCK_FRAMES) * 2,
+            "passou do alvo"
+        );
+        let mut epoch = 0;
+        let mut out = [0f32; 64];
+        assert_eq!(ring.pop(&mut out, &mut epoch), 64);
+        assert!(out.iter().all(|v| (*v - 0.5).abs() < 1e-6));
+
+        if let Some(t) = crate::util::lock(&shared).trimmer_audio.as_mut() {
+            t.playing = false;
+        }
+        let t0 = std::time::Instant::now();
+        while ring.len() > 0 && t0.elapsed().as_secs() < 5 {
+            mt.wake().unpark();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(ring.pop(&mut out, &mut epoch), 0, "parado: nada mais toca");
+        drop(mt);
     }
 
     #[test]

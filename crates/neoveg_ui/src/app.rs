@@ -1742,10 +1742,12 @@ impl App {
                 .shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // o que foi ouvido, não o que a mixagem já adiantou na fila
+            let heard = self.audio.heard_pos(&s);
             s.playing = false;
             s.speed = 1.0;
             s.reset_dsp();
-            s.pos
+            heard
         };
         self.shuttle = 0.0;
         if keep {
@@ -1766,10 +1768,11 @@ impl App {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let was_playing = s.playing;
+            let heard = self.audio.heard_pos(&s);
             s.playing = false;
             s.speed = 1.0;
             s.reset_dsp();
-            was_playing.then_some(s.pos)
+            was_playing.then_some(heard)
         };
         self.shuttle = 0.0;
         if let Some(pos) = playing_pos {
@@ -1874,7 +1877,7 @@ impl App {
             .shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ticks::from_samples(s.pos.max(0), self.audio.sr)
+        Ticks::from_samples(self.audio.heard_pos(&s).max(0), self.audio.sr)
     }
 
     /// Destino do cursor para uma seta (`dir` < 0: esquerda). Anda um pixel
