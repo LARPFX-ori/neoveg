@@ -3332,5 +3332,18 @@
   "Abre Preferências > Aparência e Layout para alternar entre os 7 temas.": "Opens Preferences > Appearance & Layout to switch between the 7 themes.",
   "Plug-ins OFX e VST3": "OFX & VST3 Plug-ins",
   "Abre o Gerenciador de Plug-ins para explorar efeitos de vídeo e áudio.": "Opens the Plug-In Manager to browse video and audio effects.",
-  "Não foi possível abrir o endereço: {err}": "Could not open address: {err}"
+  "Não foi possível abrir o endereço: {err}": "Could not open address: {err}",
+  "Modo da taxa de bits": "Bit rate mode",
+  "Variável": "Variable",
+  "Constante": "Constant",
+  "Qualidade constante": "Constant quality",
+  "Máxima": "Maximum",
+  "Mais alto: imagem melhor e arquivo maior. O tamanho acompanha o conteúdo.": "Higher: better image and larger file. The size follows the content.",
+  "depende do conteúdo (qualidade constante)": "depends on the content (constant quality)",
+  "MP4 H.264 1080p Internet (taxa variável 6–12 Mbps + AAC)": "MP4 H.264 1080p Internet (variable bit rate 6–12 Mbps + AAC)",
+  "Taxa variável: média 6 Mbps, máxima 12 Mbps; cerca de metade do tamanho do 12 Mbps constante": "Variable bit rate: 6 Mbps average, 12 Mbps maximum; about half the size of constant 12 Mbps",
+  "MP4 H.264 720p Internet (taxa variável 3–6 Mbps + AAC)": "MP4 H.264 720p Internet (variable bit rate 3–6 Mbps + AAC)",
+  "Taxa variável: média 3 Mbps, máxima 6 Mbps": "Variable bit rate: 3 Mbps average, 6 Mbps maximum",
+  "MP4 H.264 gravação de tela (qualidade constante, arquivo menor)": "MP4 H.264 screen recording (constant quality, smaller file)",
+  "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores": "The size follows the content: still screens and meetings become much smaller"
 }

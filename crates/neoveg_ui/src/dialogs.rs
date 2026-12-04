@@ -8,7 +8,7 @@ use super::{
 };
 use crate::icons::{self, Icon};
 use crate::model::*;
-use crate::render::{RenderFormat, RenderSettings, WavBits};
+use crate::render::{RateControl, RenderFormat, RenderSettings, WavBits};
 use crate::theme::ThemeId;
 use eframe::egui;
 use egui::{pos2, vec2, Color32, Key, Rect, Sense, Stroke, StrokeKind};
@@ -30,6 +30,9 @@ pub struct RenderDialogState {
     pub wav_bits: WavBits,
     pub video_bitrate_kbps: u32,
     pub audio_bitrate_kbps: u32,
+    pub rate_control: RateControl,
+    pub video_max_bitrate_kbps: u32,
+    pub video_quality: u8,
     /// Exibe os controles de personalização do modelo selecionado (*Personalizar modelo...*).
     pub customizing: bool,
 }
@@ -48,6 +51,11 @@ struct RenderTemplate {
     wav_bits: WavBits,
     video_bitrate_kbps: u32,
     audio_bitrate_kbps: u32,
+    rate_control: RateControl,
+    /// Teto da taxa variável (kbps).
+    video_max_bitrate_kbps: u32,
+    /// Qualidade do modo por qualidade (1–100).
+    video_quality: u8,
 }
 
 const RENDER_TEMPLATES: &[RenderTemplate] = &[
@@ -63,6 +71,57 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
+    },
+    RenderTemplate {
+        id: "mp4.1080p.vbr",
+        format: RenderFormat::Mp4H264,
+        title: "MP4 H.264 1080p Internet (taxa variável 6–12 Mbps + AAC)",
+        summary: "Taxa variável: média 6 Mbps, máxima 12 Mbps; cerca de metade do tamanho do 12 Mbps constante",
+        resolution: Some((1920, 1080)),
+        half_project: false,
+        quality: 90,
+        include_audio: true,
+        wav_bits: WavBits::Pcm16,
+        video_bitrate_kbps: 6_000,
+        audio_bitrate_kbps: 192,
+        rate_control: RateControl::Variable,
+        video_max_bitrate_kbps: 12_000,
+        video_quality: 0,
+    },
+    RenderTemplate {
+        id: "mp4.720p.vbr",
+        format: RenderFormat::Mp4H264,
+        title: "MP4 H.264 720p Internet (taxa variável 3–6 Mbps + AAC)",
+        summary: "Taxa variável: média 3 Mbps, máxima 6 Mbps",
+        resolution: Some((1280, 720)),
+        half_project: false,
+        quality: 90,
+        include_audio: true,
+        wav_bits: WavBits::Pcm16,
+        video_bitrate_kbps: 3_000,
+        audio_bitrate_kbps: 160,
+        rate_control: RateControl::Variable,
+        video_max_bitrate_kbps: 6_000,
+        video_quality: 0,
+    },
+    RenderTemplate {
+        id: "mp4.tela.qualidade",
+        format: RenderFormat::Mp4H264,
+        title: "MP4 H.264 gravação de tela (qualidade constante, arquivo menor)",
+        summary: "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores",
+        resolution: None,
+        half_project: false,
+        quality: 90,
+        include_audio: true,
+        wav_bits: WavBits::Pcm16,
+        video_bitrate_kbps: 4_000,
+        audio_bitrate_kbps: 128,
+        rate_control: RateControl::Quality,
+        video_max_bitrate_kbps: 0,
+        video_quality: 60,
     },
     RenderTemplate {
         id: "mp4.project",
@@ -76,6 +135,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 15_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "hevc.4k",
@@ -89,6 +151,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 20_000,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.project",
@@ -102,6 +167,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 18_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "3gp.mobile",
@@ -115,6 +183,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 1_500,
         audio_bitrate_kbps: 128,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wmv.1080p",
@@ -128,6 +199,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 10_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.project",
@@ -141,6 +215,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.1080p",
@@ -154,6 +231,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.720p",
@@ -167,6 +247,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 8_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.4k",
@@ -180,6 +263,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 24_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.vertical",
@@ -193,6 +279,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.draft",
@@ -206,6 +295,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 6_000,
         audio_bitrate_kbps: 128,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.raw",
@@ -219,6 +311,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "gif.half",
@@ -232,6 +327,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "png.project",
@@ -245,6 +343,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "jpg.seq",
@@ -258,6 +359,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "tiff.seq",
@@ -271,6 +375,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "tga.seq",
@@ -284,6 +391,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "bmp.seq",
@@ -297,6 +407,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "webp.seq",
@@ -310,6 +423,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "ppm.seq",
@@ -323,6 +439,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "qoi.seq",
@@ -336,6 +455,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "dpx.seq",
@@ -349,6 +471,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "exr.seq",
@@ -362,6 +487,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Float32,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "y4m.master",
@@ -375,6 +503,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wav.16",
@@ -388,6 +519,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wav.24",
@@ -401,6 +535,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wav.32f",
@@ -414,6 +551,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Float32,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "bwf.24",
@@ -427,6 +567,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "rf64.32f",
@@ -440,6 +583,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Float32,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "w64.24",
@@ -453,6 +599,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "aiff.24",
@@ -466,6 +615,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "au.16",
@@ -479,6 +631,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "caf.32f",
@@ -492,6 +647,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Float32,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "qoa.192",
@@ -505,6 +663,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "m4a.aac",
@@ -518,6 +679,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wma.192",
@@ -531,6 +695,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mp3.192",
@@ -544,6 +711,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "flac.24",
@@ -557,6 +727,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "aac.adts",
@@ -570,6 +743,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "dpx10.seq",
@@ -583,6 +759,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "cin.seq",
@@ -596,6 +775,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.bgra",
@@ -609,6 +791,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.uyvy",
@@ -622,6 +807,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.r210",
@@ -635,6 +823,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.bgra",
@@ -648,6 +839,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.2vuy",
@@ -661,6 +855,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.jpeg",
@@ -674,6 +871,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.png",
@@ -687,6 +887,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.hevc",
@@ -700,6 +903,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 24_000,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mp4.av1",
@@ -713,6 +919,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 10_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.av1",
@@ -726,6 +935,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 14_000,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.mpeg4",
@@ -739,6 +951,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 8_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.ffv1",
@@ -752,6 +967,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.mjpeg",
@@ -765,6 +983,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.png",
@@ -778,6 +999,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.h264",
@@ -791,6 +1015,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 16_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.hevc",
@@ -804,6 +1031,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 20_000,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.av1",
@@ -817,6 +1047,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 10_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.vp9",
@@ -830,6 +1063,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
 ];
 
@@ -1306,6 +1542,7 @@ impl Dialogs {
             wav_bits,
             video_bitrate_kbps,
             audio_bitrate_kbps,
+            (rate_control, video_max_bitrate_kbps, video_quality),
         ) = match &self.render {
             Some(r) => (
                 r.path.clone(),
@@ -1318,6 +1555,7 @@ impl Dialogs {
                 r.wav_bits,
                 r.video_bitrate_kbps,
                 r.audio_bitrate_kbps,
+                (r.rate_control, r.video_max_bitrate_kbps, r.video_quality),
             ),
             None => (
                 base.to_string_lossy().to_string(),
@@ -1330,6 +1568,7 @@ impl Dialogs {
                 WavBits::Pcm16,
                 12_000,
                 192,
+                (RateControl::Constant, 24_000, 70),
             ),
         };
         self.render = Some(RenderDialogState {
@@ -1345,6 +1584,9 @@ impl Dialogs {
             wav_bits,
             video_bitrate_kbps,
             audio_bitrate_kbps,
+            rate_control,
+            video_max_bitrate_kbps,
+            video_quality,
             customizing: false,
         });
         self.render_use_loop = p.loop_region.is_some() && self.render_use_loop;
@@ -5105,6 +5347,15 @@ impl App {
                     if tmpl.audio_bitrate_kbps > 0 {
                         r.audio_bitrate_kbps = tmpl.audio_bitrate_kbps;
                     }
+                    if tmpl.format.uses_video_bitrate() {
+                        r.rate_control = tmpl.rate_control;
+                        if tmpl.video_max_bitrate_kbps > 0 {
+                            r.video_max_bitrate_kbps = tmpl.video_max_bitrate_kbps;
+                        }
+                        if tmpl.video_quality > 0 {
+                            r.video_quality = tmpl.video_quality;
+                        }
+                    }
                     r.path = PathBuf::from(&r.path)
                         .with_extension(r.format.ext())
                         .to_string_lossy()
@@ -5155,13 +5406,63 @@ impl App {
                             ui.end_row();
                         }
                         if r.format.uses_video_bitrate() {
-                            ui.label(tr(lang, "Taxa de bits vídeo"));
-                            ui.add(
-                                egui::DragValue::new(&mut r.video_bitrate_kbps)
-                                    .range(500..=100_000)
-                                    .suffix(" kbps"),
-                            );
+                            ui.label(tr(lang, "Modo da taxa de bits"));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.radio_value(
+                                    &mut r.rate_control,
+                                    RateControl::Variable,
+                                    tr(lang, "Variável"),
+                                );
+                                ui.radio_value(
+                                    &mut r.rate_control,
+                                    RateControl::Constant,
+                                    tr(lang, "Constante"),
+                                );
+                                ui.radio_value(
+                                    &mut r.rate_control,
+                                    RateControl::Quality,
+                                    tr(lang, "Qualidade constante"),
+                                );
+                            });
                             ui.end_row();
+                            match r.rate_control {
+                                RateControl::Constant => {
+                                    ui.label(tr(lang, "Taxa de bits vídeo"));
+                                    ui.add(
+                                        egui::DragValue::new(&mut r.video_bitrate_kbps)
+                                            .range(500..=100_000)
+                                            .suffix(" kbps"),
+                                    );
+                                    ui.end_row();
+                                }
+                                RateControl::Variable => {
+                                    ui.label(tr(lang, "Média"));
+                                    ui.add(
+                                        egui::DragValue::new(&mut r.video_bitrate_kbps)
+                                            .range(500..=100_000)
+                                            .suffix(" kbps"),
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr(lang, "Máxima"));
+                                    ui.add(
+                                        egui::DragValue::new(&mut r.video_max_bitrate_kbps)
+                                            .range(500..=200_000)
+                                            .suffix(" kbps"),
+                                    );
+                                    ui.end_row();
+                                    r.video_max_bitrate_kbps =
+                                        r.video_max_bitrate_kbps.max(r.video_bitrate_kbps);
+                                }
+                                RateControl::Quality => {
+                                    ui.label(tr(lang, "Qualidade"));
+                                    ui.add(egui::Slider::new(&mut r.video_quality, 1..=100))
+                                        .on_hover_text(tr(
+                                            lang,
+                                            "Mais alto: imagem melhor e arquivo maior. O tamanho acompanha o conteúdo.",
+                                        ));
+                                    ui.end_row();
+                                }
+                            }
                         }
                         if r.format.uses_audio_bitrate() {
                             ui.label(tr(lang, "Taxa de bits áudio"));
@@ -5221,6 +5522,7 @@ impl App {
                     r.include_audio,
                     r.wav_bits,
                     r.quality,
+                    r.rate_control,
                 );
                 let human = neoveg_engine::media::format_bytes_human;
                 ui.horizontal_wrapped(|ui| {
@@ -5278,11 +5580,17 @@ impl App {
                                 .small()
                                 .weak(),
                         );
+                        let by_content = r.format.uses_video_bitrate()
+                            && r.rate_control == RateControl::Quality;
                         ui.label(
-                            egui::RichText::new(human(est_bytes))
-                                .small()
-                                .monospace()
-                                .strong(),
+                            egui::RichText::new(if by_content {
+                                tr(lang, "depende do conteúdo (qualidade constante)").to_string()
+                            } else {
+                                human(est_bytes)
+                            })
+                            .small()
+                            .monospace()
+                            .strong(),
                         );
                         ui.separator();
                         ui.label(
@@ -5392,6 +5700,9 @@ impl App {
                     wav_bits: r.wav_bits,
                     video_bitrate_kbps: r.video_bitrate_kbps,
                     audio_bitrate_kbps: r.audio_bitrate_kbps,
+                    rate_control: r.rate_control,
+                    video_max_bitrate_kbps: r.video_max_bitrate_kbps,
+                    video_quality: r.video_quality,
                 };
                 self.project.sort_events();
                 let progress = crate::render::spawn(
@@ -8692,6 +9003,7 @@ pub(crate) fn estimate_render_bytes(
     include_audio: bool,
     wav_bits: WavBits,
     quality: u8,
+    rate_control: RateControl,
 ) -> u64 {
     if !secs.is_finite() || secs <= 0.0 {
         return 0;
@@ -8717,7 +9029,11 @@ pub(crate) fn estimate_render_bytes(
     };
     let video_bytes_per_sec = if format.is_audio_only() {
         0.0
+    } else if format.uses_video_bitrate() && rate_control == RateControl::Quality {
+        // qualidade constante: o tamanho depende do conteúdo; o diálogo avisa
+        0.0
     } else if format.uses_video_bitrate() {
+        // na taxa variável o tamanho segue a média
         f64::from(video_bitrate_kbps.max(500)) * 1_000.0 / 8.0
     } else if format.uses_jpeg_quality() {
         let q = f64::from(quality.clamp(30, 100)) / 100.0;
@@ -8748,8 +9064,8 @@ fn render_template_list_height(available: f32) -> f32 {
 
 #[cfg(test)]
 mod render_list_height_tests {
-    use super::{estimate_render_bytes, render_template_list_height};
-    use crate::render::{RenderFormat, WavBits};
+    use super::{estimate_render_bytes, render_template_list_height, RENDER_TEMPLATES};
+    use crate::render::{RateControl, RenderFormat, WavBits};
 
     #[test]
     fn lista_do_renderizar_como_cresce_com_a_janela() {
@@ -8774,6 +9090,7 @@ mod render_list_height_tests {
             true,
             WavBits::Pcm16,
             90,
+            RateControl::Constant,
         );
         assert_eq!(wav, 1_920_000);
         assert_eq!(
@@ -8789,9 +9106,48 @@ mod render_list_height_tests {
                 true,
                 WavBits::Pcm16,
                 90,
+                RateControl::Constant,
             ),
             0
         );
+    }
+
+    /// Reunião de 1 h em 1080p: a taxa variável estima pela média (metade do
+    /// tamanho do 12 Mbps constante); a qualidade constante não estima vídeo.
+    #[test]
+    fn estimativa_segue_o_modo_da_taxa() {
+        let est = |kbps, rc| {
+            estimate_render_bytes(
+                RenderFormat::Mp4H264,
+                3600.0,
+                1920,
+                1080,
+                60.0,
+                48_000,
+                kbps,
+                0,
+                false,
+                WavBits::Pcm16,
+                90,
+                rc,
+            )
+        };
+        assert_eq!(est(12_000, RateControl::Constant), 5_400_000_000);
+        assert_eq!(est(6_000, RateControl::Variable), 2_700_000_000);
+        assert_eq!(est(4_000, RateControl::Quality), 0);
+        // os modelos novos de compressão existem e são de taxa variável ou qualidade
+        let vbr = RENDER_TEMPLATES
+            .iter()
+            .find(|t| t.id == "mp4.1080p.vbr")
+            .expect("modelo");
+        assert_eq!(vbr.rate_control, RateControl::Variable);
+        assert!(vbr.video_max_bitrate_kbps > vbr.video_bitrate_kbps);
+        let tela = RENDER_TEMPLATES
+            .iter()
+            .find(|t| t.id == "mp4.tela.qualidade")
+            .expect("modelo");
+        assert_eq!(tela.rate_control, RateControl::Quality);
+        assert!((1..=100).contains(&tela.video_quality));
     }
 }
 

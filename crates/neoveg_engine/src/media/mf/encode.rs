@@ -16,8 +16,11 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use windows::core::{Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Media::MediaFoundation::{
-    eAVEncH264VProfile_Main, CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncMPVDefaultBPictureCount,
-    IMFMediaType, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_MP3, MFAudioFormat_PCM,
+    eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
+    eAVEncCommonRateControlMode_Quality, eAVEncH264VProfile_Main, CODECAPI_AVEncCommonLowLatency,
+    CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQuality,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount, IMFMediaType,
+    IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_MP3, MFAudioFormat_PCM,
     MFAudioFormat_WMAudioV8, MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer,
     MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video,
     MFTranscodeContainerType_3GP, MFTranscodeContainerType_ADTS, MFTranscodeContainerType_ASF,
@@ -144,6 +147,10 @@ pub struct MfEncodeConfig {
     pub height: u32,
     pub fps: FrameRate,
     pub video_bitrate_bps: u32,
+    /// Modo da taxa de vídeo; o teto só vale em `Variable` e a qualidade em `Quality`.
+    pub rate_control: crate::render::RateControl,
+    pub video_max_bitrate_bps: u32,
+    pub video_quality: u8,
     pub audio_sr: Option<u32>,
     pub audio_bitrate_bps: u32,
 }
@@ -175,6 +182,39 @@ impl Drop for TempCleanup {
     fn drop(&mut self) {
         if self.armed {
             let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Modo de taxa do codificador (`CODECAPI_AVEncCommon*`). Um codificador que
+/// não aceite um atributo fica no padrão dele (taxa média do tipo de saída).
+fn set_rate_control(
+    ea: &windows::Win32::Media::MediaFoundation::IMFAttributes,
+    cfg: &MfEncodeConfig,
+) {
+    use crate::render::RateControl;
+    let (mode, max, quality) = match cfg.rate_control {
+        RateControl::Constant => (eAVEncCommonRateControlMode_CBR, None, None),
+        RateControl::Variable => (
+            eAVEncCommonRateControlMode_PeakConstrainedVBR,
+            Some(cfg.video_max_bitrate_bps.max(cfg.video_bitrate_bps)),
+            None,
+        ),
+        RateControl::Quality => (
+            eAVEncCommonRateControlMode_Quality,
+            None,
+            Some(u32::from(cfg.video_quality.clamp(1, 100))),
+        ),
+    };
+    // SAFETY: atributos simples num IMFAttributes válido criado acima.
+    unsafe {
+        let _ = ea.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, mode.0 as u32);
+        let _ = ea.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, cfg.video_bitrate_bps);
+        if let Some(m) = max {
+            let _ = ea.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, m);
+        }
+        if let Some(q) = quality {
+            let _ = ea.SetUINT32(&CODECAPI_AVEncCommonQuality, q);
         }
     }
 }
@@ -317,6 +357,7 @@ impl MfSinkEncoder {
                     let _ = unsafe { ea.SetUINT32(&CODECAPI_AVEncCommonLowLatency, 1) };
                     // SAFETY: solicita 0 B-frames padrão quando suportado pelo MFT (p. ex. HEVC).
                     let _ = unsafe { ea.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0) };
+                    set_rate_control(ea, &cfg);
                 }
             }
             // SAFETY: configura formato de entrada NV12 na stream `idx`.
@@ -718,6 +759,9 @@ mod tests {
             height: 96,
             fps,
             video_bitrate_bps: 1_500_000,
+            rate_control: crate::render::RateControl::Constant,
+            video_max_bitrate_bps: 3_000_000,
+            video_quality: 70,
             audio_sr: Some(48_000),
             audio_bitrate_bps: 128_000,
         })
@@ -759,6 +803,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Os três modos de taxa (constante, variável e qualidade) geram um MP4
+    /// que o próprio Media Foundation reabre; um modo que o codificador não
+    /// aceite não pode impedir a renderização.
+    #[test]
+    fn modos_de_taxa_geram_mp4_valido() {
+        use crate::render::RateControl;
+        let dir = std::env::temp_dir().join(format!("neoveg_mf_taxa_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let rgba = vec![90u8; 160 * 120 * 4];
+        let nv12 = rgba_to_nv12(&rgba, 160, 120);
+        for (i, rc) in [
+            RateControl::Constant,
+            RateControl::Variable,
+            RateControl::Quality,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mp4 = dir.join(format!("taxa_{i}.mp4"));
+            let mut enc = MfSinkEncoder::create(MfEncodeConfig {
+                format: MfOutputFormat::Mp4H264,
+                path: mp4.clone(),
+                width: 160,
+                height: 120,
+                fps: FrameRate::FPS_30,
+                video_bitrate_bps: 1_000_000,
+                rate_control: rc,
+                video_max_bitrate_bps: 2_000_000,
+                video_quality: 50,
+                audio_sr: None,
+                audio_bitrate_bps: 128_000,
+            })
+            .unwrap_or_else(|e| panic!("{rc:?}: SinkWriter deve abrir: {e}"));
+            for f in 0..30u64 {
+                enc.write_video_nv12(f, &nv12).unwrap();
+            }
+            enc.finish().unwrap_or_else(|e| panic!("{rc:?}: {e}"));
+            let loaded = super::super::open_media(&mp4).unwrap_or_else(|e| panic!("{rc:?}: {e}"));
+            let vr = loaded.video.expect("vídeo presente");
+            assert_eq!((vr.width, vr.height), (160, 120), "{rc:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn encodes_mkv_h264_remux_and_cleans_temp_files() {
         let dir = std::env::temp_dir().join(format!("neoveg_mf_mkv_remux_{}", std::process::id()));
@@ -772,6 +860,9 @@ mod tests {
             height: 72,
             fps,
             video_bitrate_bps: 1_500_000,
+            rate_control: crate::render::RateControl::Constant,
+            video_max_bitrate_bps: 3_000_000,
+            video_quality: 70,
             audio_sr: Some(48_000),
             audio_bitrate_bps: 128_000,
         })
