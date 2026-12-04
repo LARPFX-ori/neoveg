@@ -3372,5 +3372,15 @@
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Mide la sonoridad de la mezcla y graba <nombre>_loud.txt en la misma carpeta.",
   "Oferecer cópia comprimida e proxy": "Ofrecer copia comprimida y proxy",
   "a partir de": "a partir de",
-  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render proyecto.neoveg salida.mp4 <tasa>  tasa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) o qualidade:1-100"
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render proyecto.neoveg salida.mp4 <tasa>  tasa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) o qualidade:1-100",
+  "Igual ao projeto": "Igual al proyecto",
+  "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).": "Solo plantillas con el tamaño y la velocidad de fotogramas del proyecto (marcadas con =).",
+  "Modelo personalizado": "Plantilla personalizada",
+  "Projeto ({fps})": "Proyecto ({fps})",
+  "Nome do modelo": "Nombre de la plantilla",
+  "Salvar modelo": "Guardar plantilla",
+  "Excluir modelo": "Eliminar plantilla",
+  "Os modelos de fábrica não podem ser excluídos.": "Las plantillas de fábrica no se pueden eliminar.",
+  "Erro ao salvar modelos: {err}": "Error al guardar plantillas: {err}",
+  "Modelo salvo: {name}": "Plantilla guardada: {name}"
 }

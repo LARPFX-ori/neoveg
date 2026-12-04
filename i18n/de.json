@@ -3372,5 +3372,15 @@
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Misst die Lautheit der Mischung und schreibt <name>_loud.txt in denselben Ordner.",
   "Oferecer cópia comprimida e proxy": "Komprimierte Kopie und Proxy anbieten",
   "a partir de": "ab",
-  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render projekt.neoveg ausgabe.mp4 <rate>  Videorate: constant:KBPS, variable:MITTEL:MAX (kbps) oder quality:1-100"
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render projekt.neoveg ausgabe.mp4 <rate>  Videorate: constant:KBPS, variable:MITTEL:MAX (kbps) oder quality:1-100",
+  "Igual ao projeto": "Wie Projekt",
+  "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).": "Nur Vorlagen mit Bildgröße und Bildrate des Projekts (mit = markiert).",
+  "Modelo personalizado": "Benutzerdefinierte Vorlage",
+  "Projeto ({fps})": "Projekt ({fps})",
+  "Nome do modelo": "Vorlagenname",
+  "Salvar modelo": "Vorlage speichern",
+  "Excluir modelo": "Vorlage löschen",
+  "Os modelos de fábrica não podem ser excluídos.": "Integrierte Vorlagen können nicht gelöscht werden.",
+  "Erro ao salvar modelos: {err}": "Fehler beim Speichern der Vorlagen: {err}",
+  "Modelo salvo: {name}": "Vorlage gespeichert: {name}"
 }

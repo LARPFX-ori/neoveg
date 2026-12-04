@@ -3372,5 +3372,15 @@
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.",
   "Oferecer cópia comprimida e proxy": "Oferecer cópia comprimida e proxy",
   "a partir de": "a partir de",
-  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100"
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100",
+  "Igual ao projeto": "Igual ao projeto",
+  "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).": "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).",
+  "Modelo personalizado": "Modelo personalizado",
+  "Projeto ({fps})": "Projeto ({fps})",
+  "Nome do modelo": "Nome do modelo",
+  "Salvar modelo": "Salvar modelo",
+  "Excluir modelo": "Excluir modelo",
+  "Os modelos de fábrica não podem ser excluídos.": "Os modelos de fábrica não podem ser excluídos.",
+  "Erro ao salvar modelos: {err}": "Erro ao salvar modelos: {err}",
+  "Modelo salvo: {name}": "Modelo salvo: {name}"
 }

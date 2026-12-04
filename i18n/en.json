@@ -3372,5 +3372,15 @@
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Measures the loudness of the mix and writes <name>_loud.txt in the same folder.",
   "Oferecer cópia comprimida e proxy": "Offer compressed copy and proxy",
   "a partir de": "from",
-  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render project.neoveg output.mp4 <rate>  video rate: constant:KBPS, variable:AVG:MAX (kbps) or quality:1-100"
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render project.neoveg output.mp4 <rate>  video rate: constant:KBPS, variable:AVG:MAX (kbps) or quality:1-100",
+  "Igual ao projeto": "Match project",
+  "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).": "Only templates with the project's frame size and frame rate (marked with =).",
+  "Modelo personalizado": "Custom template",
+  "Projeto ({fps})": "Project ({fps})",
+  "Nome do modelo": "Template name",
+  "Salvar modelo": "Save template",
+  "Excluir modelo": "Delete template",
+  "Os modelos de fábrica não podem ser excluídos.": "Built-in templates cannot be deleted.",
+  "Erro ao salvar modelos: {err}": "Error saving templates: {err}",
+  "Modelo salvo: {name}": "Template saved: {name}"
 }
