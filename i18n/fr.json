@@ -3360,6 +3360,7 @@
   "Não foi possível comprimir {src}: {err}": "Impossible de compresser {src} : {err}",
   "Vídeo grande ao importar:": "Vidéo volumineuse à l'import :",
   "Oferecer cópia comprimida e proxy a partir de": "Proposer une copie compressée et un proxy à partir de",
+<<<<<<< HEAD
   "Nenhuma pasta recente": "Aucun dossier récent",
   "Pasta onde o projeto está salvo": "Dossier où le projet est enregistré",
   "Opções de renderização": "Options de rendu",
@@ -3370,4 +3371,8 @@
   "O projeto não tem rotação de saída.": "Le projet n'a pas de rotation de sortie.",
   "Salvar log de loudness ao lado do arquivo": "Enregistrer le journal de loudness à côté du fichier",
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Mesure la loudness du mixage et écrit <nom>_loud.txt dans le même dossier."
+=======
+  "Oferecer cópia comprimida e proxy": "Proposer copie compressée et proxy",
+  "a partir de": "à partir de"
+>>>>>>> feat/oferta-ao-importar-arquivo-grande
 }

@@ -5149,6 +5149,16 @@ impl App {
         let range_ticks = (range_b - range_a).max(Ticks::ZERO);
         let est_frames = fps.ticks_to_frame_round(range_ticks).max(0);
         let est_len_fmt = self.fmt_time(range_ticks);
+        // lidos antes de emprestar o diálogo
+        let render_recent = self.prefs.render_recent_folders.clone();
+        let project_dir = self
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.to_string_lossy().to_string());
+        let rotated =
+            self.project.settings.output_rotation != neoveg_engine::model::OutputRotation::Deg0;
         let Some(r) = self.dlg.render.as_mut() else {
             return;
         };
@@ -5159,15 +5169,6 @@ impl App {
             .and_then(neoveg_engine::media::free_disk_bytes)
             .or_else(|| neoveg_engine::media::free_disk_bytes(&self.explorer_dir));
         let est_secs = range_ticks.as_secs_f64().max(0.0);
-        let render_recent = self.prefs.render_recent_folders.clone();
-        let project_dir = self
-            .path
-            .as_deref()
-            .and_then(Path::parent)
-            .filter(|d| !d.as_os_str().is_empty())
-            .map(|d| d.to_string_lossy().to_string());
-        let rotated =
-            self.project.settings.output_rotation != neoveg_engine::model::OutputRotation::Deg0;
 
         crate::dialog_window::DialogWindow::new(tr(lang, "Renderizar como"))
             .id(egui::Id::new("render_as_win"))
@@ -7534,17 +7535,23 @@ fn prefs_general(
         cx.label_w,
         tr(lang, "Vídeo grande ao importar:"),
         |ui| {
-            ui.checkbox(
-                &mut draft.large_import_offer,
-                tr(lang, "Oferecer cópia comprimida e proxy a partir de"),
-            );
-            ui.add_enabled(
-                draft.large_import_offer,
-                egui::DragValue::new(&mut draft.large_import_mb)
-                    .range(100..=100_000)
-                    .speed(10.0)
-                    .suffix(" MB"),
-            );
+            // duas linhas: numa só, a linha alargava o formulário e tirava o rodapé da janela
+            ui.vertical(|ui| {
+                ui.checkbox(
+                    &mut draft.large_import_offer,
+                    tr(lang, "Oferecer cópia comprimida e proxy"),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(tr(lang, "a partir de"));
+                    ui.add_enabled(
+                        draft.large_import_offer,
+                        egui::DragValue::new(&mut draft.large_import_mb)
+                            .range(100..=100_000)
+                            .speed(10.0)
+                            .suffix(" MB"),
+                    );
+                });
+            });
         },
     );
 
