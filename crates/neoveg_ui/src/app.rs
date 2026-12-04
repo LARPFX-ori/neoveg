@@ -6463,7 +6463,16 @@ impl App {
         self.show_welcome_overlay(ctx);
         self.show_splash_overlay(ctx);
         self.autosave();
-        watch_idle_repaints(ctx, self.is_playing());
+        let jobs = format!(
+            "carregando={} render={} prerender={} loudness={} sondagem={} blender={}",
+            self.loading,
+            self.render_job.is_some(),
+            self.prerender_job.is_some(),
+            self.loudness_job.is_some(),
+            self.integrations.probing,
+            self.integrations.blender_job.is_some()
+        );
+        watch_idle_repaints(ctx, self.is_playing(), &jobs);
         // áudio de sequência aninhada mixado em segundo plano: vai para a reprodução
         if self.media.take_nested_audio_ready() {
             let audio_map = self.media.audio_map();
@@ -7244,13 +7253,18 @@ struct IdleRepaintWatch {
 
 /// Diagnóstico (§3.6): se a interface redesenhar sem parar com o programa
 /// parado (mais de 20 quadros/s por 5 s, sem tocar nem mexer no mouse ou no
-/// teclado), registra uma vez no `neoveg.log` quem pediu os quadros
-/// (`repaint_causes`), para achar o que gasta processador à toa.
-fn watch_idle_repaints(ctx: &egui::Context, playing: bool) {
+/// teclado), registra no `neoveg.log` quem pediu os quadros
+/// (`repaint_causes`) e o estado dos trabalhos em `jobs`, para separar um
+/// carregamento de verdade de um redesenho à toa. No máximo 3 registros,
+/// com pelo menos 60 s entre eles.
+fn watch_idle_repaints(ctx: &egui::Context, playing: bool, jobs: &str) {
     static WATCH: std::sync::Mutex<Option<IdleRepaintWatch>> = std::sync::Mutex::new(None);
-    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if LOGGED.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
+    static LOGS: std::sync::Mutex<(u32, Option<Instant>)> = std::sync::Mutex::new((0, None));
+    {
+        let logs = crate::util::lock(&LOGS);
+        if logs.0 >= 3 || logs.1.is_some_and(|t| t.elapsed().as_secs() < 60) {
+            return;
+        }
     }
     let mut w = crate::util::lock(&WATCH);
     let busy = ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving() || i.pointer.any_down());
@@ -7281,10 +7295,11 @@ fn watch_idle_repaints(ctx: &egui::Context, playing: bool) {
             .map(|(c, n)| format!("{c} ({n}x)"))
             .collect();
         crate::util::log_warn(&format!(
-            "a interface redesenha sem parar com o programa parado ({fps:.0} quadros/s); pedidos: {}",
+            "a interface redesenha sem parar com o programa parado ({fps:.0} quadros/s; {jobs}); pedidos: {}",
             list.join("; ")
         ));
-        LOGGED.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut logs = crate::util::lock(&LOGS);
+        *logs = (logs.0 + 1, Some(Instant::now()));
     }
     *w = None;
 }
