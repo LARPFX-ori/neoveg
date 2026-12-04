@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use windows::core::{GUID, HSTRING, PCWSTR, PROPVARIANT};
-use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use windows::Win32::Foundation::{BOOL, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::Media::MediaFoundation::{
     IMFMediaBuffer, IMFSample, IMFSourceReader, MFAudioFormat_Float, MFAudioFormat_PCM,
     MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio,
@@ -25,8 +25,9 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
     MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
-    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
+    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -147,6 +148,19 @@ fn open_source_reader(path: &Path) -> Result<IMFSourceReader> {
             )
         })?;
     Ok(reader)
+}
+
+/// Deixa só o fluxo `stream` selecionado. Com outro fluxo selecionado e sem
+/// ninguém lendo, o Source Reader enfileira as amostras dele: ao ler o áudio
+/// de um MP4 longo, os quadros de vídeo decodificados se acumulavam e a
+/// memória subia aos GB ao abrir (§3.6).
+fn select_only(reader: &IMFSourceReader, stream: u32) {
+    // SAFETY: chamadas COM num leitor válido; se falharem, fica a seleção
+    // padrão, que só gasta mais memória.
+    unsafe {
+        let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, BOOL::from(false));
+        let _ = reader.SetStreamSelection(stream, BOOL::from(true));
+    }
 }
 
 fn read_duration(reader: &IMFSourceReader) -> Option<Ticks> {
@@ -315,6 +329,8 @@ impl MfVideoReader {
                 let _ = init_tx.send(Ok(()));
 
                 let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+                // só o vídeo: o áudio sem leitura se acumularia durante a edição
+                select_only(&reader, stream);
                 let mut cur_hns: Option<i64> = None;
                 let mut last_img: Option<Arc<RgbaImage>> = None;
 
@@ -511,6 +527,7 @@ fn read_audio_stream(reader: &IMFSourceReader) -> Option<(AudioData, bool)> {
     let stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
     // SAFETY: verifica se o arquivo possui faixa de áudio.
     let _native = unsafe { reader.GetNativeMediaType(stream, 0) }.ok()?;
+    select_only(reader, stream);
 
     // SAFETY: cria media type de saída PCM Float 32-bit; se não suportado pelo
     // transformador local, tenta PCM 16-bit inteiro.
