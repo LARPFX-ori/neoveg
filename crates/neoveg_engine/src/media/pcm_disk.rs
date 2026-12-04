@@ -688,8 +688,8 @@ mod tests {
             (a.frames(), a.frame(0), a.frame(1)),
             (2, (1.0, 2.0), (7.0, 8.0))
         );
-        // limite de amostras: corta e para de aceitar
-        let mut s = StereoSink::new(48_000, 2, 10, 4);
+        // limite de amostras na memória: corta e para de aceitar
+        let mut s = StereoSink::new(48_000, 2, 10, usize::MAX);
         assert!(!s.push(&ramp(100)));
         let (a, cut) = s.finish().expect("áudio");
         assert!(cut);
