@@ -1,0 +1,8 @@
+asset:        livepix_qrcode.svg
+title:        QR code da página de doações do Neoveg no LivePix
+author:       contribuidores do projeto Neoveg
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: LICENSE-MIT, LICENSE-APACHE
+added:        2026-12-04 por blackghoust9
+notes:        QR code (versão 3, correção M) gerado com a biblioteca segno 1.6.6 (BSD-3-Clause, usada só como ferramenta, não é dependência) para a URL https://livepix.gg/grandthefttv. Só módulos pretos e brancos, sem logotipo ou arte de terceiros.
