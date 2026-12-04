@@ -33,6 +33,10 @@ pub struct RenderDialogState {
     pub rate_control: RateControl,
     pub video_max_bitrate_kbps: u32,
     pub video_quality: u8,
+    /// Opções de renderização do VEGAS (manual 21, *Rendering projects*).
+    pub stretch_to_fill: bool,
+    pub use_output_rotation: bool,
+    pub loudness_log: bool,
     /// Exibe os controles de personalização do modelo selecionado (*Personalizar modelo...*).
     pub customizing: bool,
 }
@@ -1545,6 +1549,7 @@ impl Dialogs {
             video_bitrate_kbps,
             audio_bitrate_kbps,
             (rate_control, video_max_bitrate_kbps, video_quality),
+            (stretch_to_fill, use_output_rotation, loudness_log),
         ) = match &self.render {
             Some(r) => (
                 r.path.clone(),
@@ -1558,6 +1563,7 @@ impl Dialogs {
                 r.video_bitrate_kbps,
                 r.audio_bitrate_kbps,
                 (r.rate_control, r.video_max_bitrate_kbps, r.video_quality),
+                (r.stretch_to_fill, r.use_output_rotation, r.loudness_log),
             ),
             None => (
                 base.to_string_lossy().to_string(),
@@ -1571,6 +1577,7 @@ impl Dialogs {
                 12_000,
                 192,
                 (RateControl::Constant, 24_000, 70),
+                (false, true, false),
             ),
         };
         self.render = Some(RenderDialogState {
@@ -1589,6 +1596,9 @@ impl Dialogs {
             rate_control,
             video_max_bitrate_kbps,
             video_quality,
+            stretch_to_fill,
+            use_output_rotation,
+            loudness_log,
             customizing: false,
         });
         self.render_use_loop = p.loop_region.is_some() && self.render_use_loop;
@@ -5149,6 +5159,15 @@ impl App {
             .and_then(neoveg_engine::media::free_disk_bytes)
             .or_else(|| neoveg_engine::media::free_disk_bytes(&self.explorer_dir));
         let est_secs = range_ticks.as_secs_f64().max(0.0);
+        let render_recent = self.prefs.render_recent_folders.clone();
+        let project_dir = self
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.to_string_lossy().to_string());
+        let rotated =
+            self.project.settings.output_rotation != neoveg_engine::model::OutputRotation::Deg0;
 
         crate::dialog_window::DialogWindow::new(tr(lang, "Renderizar como"))
             .id(egui::Id::new("render_as_win"))
@@ -5157,13 +5176,65 @@ impl App {
             .default_size([780.0, 500.0])
             .min_width(580.0)
             .show(ctx, |ui| {
-                // Topo estilo VEGAS Pro: destino do arquivo + filtro e favoritos
+                // Topo estilo VEGAS Pro: Pasta (recentes, Procurar, local do
+                // projeto) e Nome, depois filtro e favoritos
+                let cur = PathBuf::from(&r.path);
+                let mut folder = cur
+                    .parent()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let mut name = cur
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let mut dest_changed = false;
                 ui.horizontal(|ui| {
-                    ui.label(tr(lang, "Arquivo"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut r.path)
-                            .desired_width((ui.available_width() - 96.0).max(200.0)),
-                    );
+                    ui.label(tr(lang, "Pasta"));
+                    dest_changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut folder)
+                                .desired_width((ui.available_width() - 150.0).max(200.0)),
+                        )
+                        .changed();
+                    egui::ComboBox::from_id_salt("render_recent_folders")
+                        .selected_text("")
+                        .width(18.0)
+                        .show_ui(ui, |ui| {
+                            if render_recent.is_empty() {
+                                ui.label(tr(lang, "Nenhuma pasta recente"));
+                            }
+                            for f in &render_recent {
+                                if ui.selectable_label(false, f).clicked() {
+                                    folder = f.clone();
+                                    dest_changed = true;
+                                }
+                            }
+                        });
+                    if ui
+                        .add_enabled(project_dir.is_some(), egui::Button::new(tr(lang, "Projeto")))
+                        .on_hover_text(tr(lang, "Pasta onde o projeto está salvo"))
+                        .clicked()
+                    {
+                        if let Some(d) = &project_dir {
+                            folder = d.clone();
+                            dest_changed = true;
+                        }
+                    }
+                    if ui.button(tr(lang, "Procurar...")).clicked() {
+                        if let Some(d) = rfd::FileDialog::new().set_directory(&folder).pick_folder() {
+                            folder = d.to_string_lossy().to_string();
+                            dest_changed = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tr(lang, "Nome"));
+                    dest_changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut name)
+                                .desired_width((ui.available_width() - 96.0).max(200.0)),
+                        )
+                        .changed();
                     if ui
                         .button("...")
                         .on_hover_text(tr(lang, "Procurar destino"))
@@ -5181,9 +5252,16 @@ impl App {
                             .save_file()
                         {
                             r.path = p.to_string_lossy().to_string();
+                            dest_changed = false;
                         }
                     }
                 });
+                if dest_changed {
+                    r.path = PathBuf::from(folder.trim())
+                        .join(name.trim())
+                        .to_string_lossy()
+                        .to_string();
+                }
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut r.filter)
@@ -5528,25 +5606,69 @@ impl App {
                     r.rate_control,
                 );
                 let human = neoveg_engine::media::format_bytes_human;
-                ui.horizontal_wrapped(|ui| {
-                    ui.radio_value(
-                        &mut use_loop,
-                        false,
-                        tr_args(lang, "Projeto inteiro ({dur})", &[("dur", &fmt_dur)]),
-                    );
-                    let loop_str = fmt_loop.clone().unwrap_or_default();
-                    ui.add_enabled_ui(has_loop, |ui| {
-                        ui.radio_value(
-                            &mut use_loop,
-                            true,
-                            tr_args(
-                                lang,
-                                "Somente a região de loop {range}",
-                                &[("range", &loop_str)],
+                egui::CollapsingHeader::new(tr(lang, "Opções de renderização"))
+                    .id_salt("render_options")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        let loop_str = fmt_loop.clone().unwrap_or_default();
+                        ui.add_enabled(
+                            has_loop,
+                            egui::Checkbox::new(
+                                &mut use_loop,
+                                tr_args(
+                                    lang,
+                                    "Renderizar somente a região de loop {range}",
+                                    &[("range", &loop_str)],
+                                ),
                             ),
-                        );
+                        )
+                        .on_disabled_hover_text(tr(
+                            lang,
+                            "Crie uma seleção de tempo na timeline para usar esta opção.",
+                        ));
+                        if !use_loop {
+                            ui.label(
+                                egui::RichText::new(tr_args(
+                                    lang,
+                                    "Projeto inteiro ({dur})",
+                                    &[("dur", &fmt_dur)],
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        }
+                        if !r.format.is_audio_only() {
+                            ui.checkbox(
+                                &mut r.stretch_to_fill,
+                                tr(
+                                    lang,
+                                    "Esticar o vídeo para preencher o tamanho de saída (sem faixas pretas)",
+                                ),
+                            );
+                            ui.add_enabled(
+                                rotated,
+                                egui::Checkbox::new(
+                                    &mut r.use_output_rotation,
+                                    tr(lang, "Usar a rotação de saída do projeto"),
+                                ),
+                            )
+                            .on_disabled_hover_text(tr(
+                                lang,
+                                "O projeto não tem rotação de saída.",
+                            ));
+                        }
+                        ui.add_enabled(
+                            r.format.is_audio_only() || r.include_audio,
+                            egui::Checkbox::new(
+                                &mut r.loudness_log,
+                                tr(lang, "Salvar log de loudness ao lado do arquivo"),
+                            ),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.",
+                        ));
                     });
-                });
                 ui.group(|ui| {
                     let video_line = if r.format.is_audio_only() {
                         tr_args(lang, "Somente áudio • {sr} Hz", &[("sr", &sr)])
@@ -5706,7 +5828,14 @@ impl App {
                     rate_control: r.rate_control,
                     video_max_bitrate_kbps: r.video_max_bitrate_kbps,
                     video_quality: r.video_quality,
+                    stretch_to_fill: r.stretch_to_fill,
+                    use_output_rotation: r.use_output_rotation,
+                    loudness_log: r.loudness_log,
                 };
+                if let Some(dir) = settings.path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    self.prefs.push_render_recent_folder(&dir.to_string_lossy());
+                    let _ = self.prefs.save();
+                }
                 self.project.sort_events();
                 let progress = crate::render::spawn(
                     self.project.clone(),

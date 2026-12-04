@@ -1007,6 +1007,9 @@ pub struct Preferences {
     /// A partir de quantos MB um vídeo importado é "grande" (`100..=100_000`).
     #[serde(default = "default_large_import_mb")]
     pub large_import_mb: u32,
+    /// Pastas usadas no Renderizar como (mais recente primeiro, até 10).
+    #[serde(default)]
+    pub render_recent_folders: Vec<String>,
     /// Modo de rolagem automática da timeline durante a reprodução.
     #[serde(default)]
     pub playback_scroll: PlaybackScrollMode,
@@ -1572,6 +1575,23 @@ fn default_backup_copies() -> usize {
     1
 }
 
+/// Pastas recentes guardadas no Renderizar como.
+pub const MAX_RENDER_RECENT_FOLDERS: usize = 10;
+
+impl Preferences {
+    /// Põe `dir` no topo das pastas recentes do Renderizar como, sem repetir.
+    pub fn push_render_recent_folder(&mut self, dir: &str) {
+        let dir = dir.trim();
+        if dir.is_empty() {
+            return;
+        }
+        self.render_recent_folders.retain(|d| d != dir);
+        self.render_recent_folders.insert(0, dir.to_string());
+        self.render_recent_folders
+            .truncate(MAX_RENDER_RECENT_FOLDERS);
+    }
+}
+
 fn default_large_import_mb() -> u32 {
     1500
 }
@@ -1691,6 +1711,7 @@ impl Default for Preferences {
             still_image_secs: default_still_image_secs(),
             large_import_offer: true,
             large_import_mb: default_large_import_mb(),
+            render_recent_folders: Vec::new(),
             playback_scroll: PlaybackScrollMode::Page,
             timeline_mouse_scroll: TimelineMouseScroll::ZoomDefault,
             always_draw_marker_lines: true,
@@ -1811,6 +1832,8 @@ impl Preferences {
         }
         self.still_image_secs = self.still_image_secs.clamp(0.5, 60.0);
         self.large_import_mb = self.large_import_mb.clamp(100, 100_000);
+        self.render_recent_folders
+            .truncate(MAX_RENDER_RECENT_FOLDERS);
         if !self.cut_to_overlap_secs.is_finite() {
             self.cut_to_overlap_secs = default_cut_to_overlap_secs();
         }
@@ -2065,6 +2088,25 @@ mod tests {
         assert_eq!(p_rec.recent_projects[0], "p14.neoveg");
         p_rec.remove_recent_project("p14.neoveg");
         assert_eq!(p_rec.recent_projects[0], "p13.neoveg");
+
+        let mut rf = Preferences::default();
+        for i in 0..12 {
+            rf.push_render_recent_folder(&format!("C:/r{i}"));
+        }
+        rf.push_render_recent_folder("C:/r5");
+        rf.push_render_recent_folder("  ");
+        assert_eq!(rf.render_recent_folders.len(), MAX_RENDER_RECENT_FOLDERS);
+        assert_eq!(
+            rf.render_recent_folders[0], "C:/r5",
+            "a mais recente no topo, sem repetir"
+        );
+        assert_eq!(
+            rf.render_recent_folders
+                .iter()
+                .filter(|d| *d == "C:/r5")
+                .count(),
+            1
+        );
 
         let mut p_ext = Preferences {
             max_recent_projects: 999,

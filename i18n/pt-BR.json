@@ -3359,5 +3359,15 @@
   "Cópia comprimida criada: {dst}": "Cópia comprimida criada: {dst}",
   "Não foi possível comprimir {src}: {err}": "Não foi possível comprimir {src}: {err}",
   "Vídeo grande ao importar:": "Vídeo grande ao importar:",
-  "Oferecer cópia comprimida e proxy a partir de": "Oferecer cópia comprimida e proxy a partir de"
+  "Oferecer cópia comprimida e proxy a partir de": "Oferecer cópia comprimida e proxy a partir de",
+  "Nenhuma pasta recente": "Nenhuma pasta recente",
+  "Pasta onde o projeto está salvo": "Pasta onde o projeto está salvo",
+  "Opções de renderização": "Opções de renderização",
+  "Renderizar somente a região de loop {range}": "Renderizar somente a região de loop {range}",
+  "Crie uma seleção de tempo na timeline para usar esta opção.": "Crie uma seleção de tempo na timeline para usar esta opção.",
+  "Esticar o vídeo para preencher o tamanho de saída (sem faixas pretas)": "Esticar o vídeo para preencher o tamanho de saída (sem faixas pretas)",
+  "Usar a rotação de saída do projeto": "Usar a rotação de saída do projeto",
+  "O projeto não tem rotação de saída.": "O projeto não tem rotação de saída.",
+  "Salvar log de loudness ao lado do arquivo": "Salvar log de loudness ao lado do arquivo",
+  "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta."
 }

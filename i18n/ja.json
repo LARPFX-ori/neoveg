@@ -3359,5 +3359,15 @@
   "Cópia comprimida criada: {dst}": "圧縮コピーを作成しました: {dst}",
   "Não foi possível comprimir {src}: {err}": "{src} を圧縮できませんでした: {err}",
   "Vídeo grande ao importar:": "読み込み時の大きな動画：",
-  "Oferecer cópia comprimida e proxy a partir de": "次のサイズ以上で圧縮コピーとプロキシを提案"
+  "Oferecer cópia comprimida e proxy a partir de": "次のサイズ以上で圧縮コピーとプロキシを提案",
+  "Nenhuma pasta recente": "最近使ったフォルダーはありません",
+  "Pasta onde o projeto está salvo": "プロジェクトが保存されているフォルダー",
+  "Opções de renderização": "レンダリングオプション",
+  "Renderizar somente a região de loop {range}": "ループ範囲のみレンダリング {range}",
+  "Crie uma seleção de tempo na timeline para usar esta opção.": "このオプションを使うには、タイムラインで時間範囲を選択してください。",
+  "Esticar o vídeo para preencher o tamanho de saída (sem faixas pretas)": "出力サイズいっぱいに引き伸ばす（黒帯なし）",
+  "Usar a rotação de saída do projeto": "プロジェクトの出力回転を使用",
+  "O projeto não tem rotação de saída.": "このプロジェクトには出力回転がありません。",
+  "Salvar log de loudness ao lado do arquivo": "ラウドネスログをファイルの横に保存",
+  "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "ミックスのラウドネスを測定し、同じフォルダーに <名前>_loud.txt を書き込みます。"
 }

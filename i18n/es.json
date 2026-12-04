@@ -3359,5 +3359,15 @@
   "Cópia comprimida criada: {dst}": "Copia comprimida creada: {dst}",
   "Não foi possível comprimir {src}: {err}": "No se pudo comprimir {src}: {err}",
   "Vídeo grande ao importar:": "Vídeo grande al importar:",
-  "Oferecer cópia comprimida e proxy a partir de": "Ofrecer copia comprimida y proxy a partir de"
+  "Oferecer cópia comprimida e proxy a partir de": "Ofrecer copia comprimida y proxy a partir de",
+  "Nenhuma pasta recente": "Ninguna carpeta reciente",
+  "Pasta onde o projeto está salvo": "Carpeta donde está guardado el proyecto",
+  "Opções de renderização": "Opciones de renderizado",
+  "Renderizar somente a região de loop {range}": "Renderizar solo la región de bucle {range}",
+  "Crie uma seleção de tempo na timeline para usar esta opção.": "Cree una selección de tiempo en la línea de tiempo para usar esta opción.",
+  "Esticar o vídeo para preencher o tamanho de saída (sem faixas pretas)": "Estirar el vídeo para llenar el tamaño de salida (sin bandas negras)",
+  "Usar a rotação de saída do projeto": "Usar la rotación de salida del proyecto",
+  "O projeto não tem rotação de saída.": "El proyecto no tiene rotación de salida.",
+  "Salvar log de loudness ao lado do arquivo": "Guardar el registro de sonoridad junto al archivo",
+  "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Mide la sonoridad de la mezcla y graba <nombre>_loud.txt en la misma carpeta."
 }
