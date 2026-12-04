@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
@@ -89,7 +89,19 @@ pub(crate) struct DiskPcm {
     cache: Mutex<VecDeque<(usize, Arc<[f32]>)>>,
     /// Último pedaço lido: a leitura antecipada só é pedida ao mudar de pedaço.
     last: AtomicUsize,
+    /// Tamanho e data do arquivo original ao abrir (`Layout::Source`): se ele
+    /// mudar com o projeto aberto, o áudio vira silêncio em vez de ruído.
+    stamp: Option<FileStampNow>,
+    /// O aviso de arquivo alterado já foi registrado.
+    changed: AtomicBool,
     me: Weak<DiskPcm>,
+}
+
+type FileStampNow = (u64, Option<std::time::SystemTime>);
+
+fn stamp_of(file: &File) -> Option<FileStampNow> {
+    let m = file.metadata().ok()?;
+    Some((m.len(), m.modified().ok()))
 }
 
 impl DiskPcm {
@@ -147,6 +159,14 @@ impl DiskPcm {
 
     /// Pedaço `k` lido e convertido para estéreo f32, sem passar pelo cache.
     fn read_chunk(&self, k: usize) -> Option<Arc<[f32]>> {
+        if self.stamp.is_some() && stamp_of(&self.file) != self.stamp {
+            if !self.changed.swap(true, Ordering::Relaxed) {
+                crate::util::log_warn(
+                    "um arquivo de áudio foi alterado com o projeto aberto; reabra o projeto para ouvir a versão nova",
+                );
+            }
+            return None;
+        }
         let start = k.checked_mul(CHUNK_FRAMES)?;
         let n = self.frames.checked_sub(start)?.min(CHUNK_FRAMES);
         if n == 0 {
@@ -559,6 +579,8 @@ impl StereoSink {
                     frames,
                     cache: Mutex::new(VecDeque::new()),
                     last: AtomicUsize::new(usize::MAX),
+                    stamp: None,
+                    changed: AtomicBool::new(false),
                     me: me.clone(),
                 });
                 super::AudioData::from_disk(self.sample_rate, disk, (peaks, peaks_lr))
@@ -599,6 +621,7 @@ pub(crate) fn open_source(
     if frames.saturating_mul(2) < min_samples {
         return Ok(None);
     }
+    let stamp = stamp_of(&file);
     let disk = Arc::new_cyclic(|me| DiskPcm {
         file,
         layout: Layout::Source(loc),
@@ -606,6 +629,8 @@ pub(crate) fn open_source(
         frames,
         cache: Mutex::new(VecDeque::new()),
         last: AtomicUsize::new(usize::MAX),
+        stamp,
+        changed: AtomicBool::new(false),
         me: me.clone(),
     });
     let mut peaks = PeakAcc::default();
@@ -861,6 +886,15 @@ mod tests {
         let bad = dir.join("ruim.wav");
         std::fs::write(&bad, b"RIFF\x10\x00\x00\x00WAVEfmt ").expect("grava");
         assert!(open_source(&bad, 0).is_err());
+        // alterado com o projeto aberto: silêncio, não ruído do arquivo novo
+        let p = dir.join("muda.wav");
+        std::fs::write(&p, wave(2, 16, 1, &s16)).expect("grava");
+        let a = open_source(&p, 0).expect("abre").expect("direto");
+        assert_ne!(a.frame(5), (0.0, 0.0));
+        let mut outro = wave(2, 16, 1, &s16);
+        outro.extend([0u8; 64]);
+        std::fs::write(&p, outro).expect("regrava");
+        assert_eq!(a.frame(CHUNK_FRAMES + 5), (0.0, 0.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
