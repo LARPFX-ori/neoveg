@@ -3372,5 +3372,15 @@
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Mesure la loudness du mixage et écrit <nom>_loud.txt dans le même dossier.",
   "Oferecer cópia comprimida e proxy": "Proposer copie compressée et proxy",
   "a partir de": "à partir de",
-  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render projet.neoveg sortie.mp4 <débit>  débit vidéo : constant:KBPS, variable:MOY:MAX (kbps) ou quality:1-100"
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render projet.neoveg sortie.mp4 <débit>  débit vidéo : constant:KBPS, variable:MOY:MAX (kbps) ou quality:1-100",
+  "Igual ao projeto": "Identique au projet",
+  "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).": "Uniquement les modèles ayant la taille et la fréquence d'images du projet (marqués =).",
+  "Modelo personalizado": "Modèle personnalisé",
+  "Projeto ({fps})": "Projet ({fps})",
+  "Nome do modelo": "Nom du modèle",
+  "Salvar modelo": "Enregistrer le modèle",
+  "Excluir modelo": "Supprimer le modèle",
+  "Os modelos de fábrica não podem ser excluídos.": "Les modèles d'origine ne peuvent pas être supprimés.",
+  "Erro ao salvar modelos: {err}": "Erreur lors de l'enregistrement des modèles : {err}",
+  "Modelo salvo: {name}": "Modèle enregistré : {name}"
 }

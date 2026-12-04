@@ -497,6 +497,8 @@ pub struct RenderSettings {
     pub use_output_rotation: bool,
     /// *Save loudness log file next to media file* (`<nome>_loud.txt`).
     pub loudness_log: bool,
+    /// Taxa de quadros da saída (modelo do Renderizar como); `None` usa a do projeto.
+    pub fps: Option<FrameRate>,
 }
 
 impl Default for RenderSettings {
@@ -519,6 +521,7 @@ impl Default for RenderSettings {
             stretch_to_fill: false,
             use_output_rotation: true,
             loudness_log: false,
+            fps: None,
         }
     }
 }
@@ -1097,7 +1100,7 @@ fn run_inner(
 ) -> Result<()> {
     // o áudio de sequências aninhadas é mixado em segundo plano: espera ficar pronto
     media.wait_nested_audio();
-    let fps = opts.fps_override.unwrap_or(p.settings.fps);
+    let fps = opts.fps_override.or(s.fps).unwrap_or(p.settings.fps);
     let sr = sanitize_render_sr(p.settings.sample_rate);
     let dur = (s.end - s.start).0 as i128;
     let den = TICKS_PER_SEC as i128 * fps.den.max(1) as i128;

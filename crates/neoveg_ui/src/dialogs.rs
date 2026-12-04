@@ -37,9 +37,114 @@ pub struct RenderDialogState {
     pub stretch_to_fill: bool,
     pub use_output_rotation: bool,
     pub loudness_log: bool,
+    /// Taxa de quadros da saída; `None` usa a do projeto.
+    pub fps: Option<FrameRate>,
+    /// Filtro *Match project settings*: só modelos iguais ao projeto.
+    pub match_project: bool,
+    /// Nome e notas para salvar o modelo personalizado.
+    pub template_name: String,
+    pub template_notes: String,
     /// Exibe os controles de personalização do modelo selecionado (*Personalizar modelo...*).
     pub customizing: bool,
 }
+
+/// Um modelo na lista do Renderizar como: de fábrica ou do usuário.
+#[derive(Clone)]
+struct TemplateView {
+    id: String,
+    title: String,
+    summary: String,
+    format: RenderFormat,
+    resolution: Option<(u32, u32)>,
+    half_project: bool,
+    fps: Option<FrameRate>,
+    quality: u8,
+    include_audio: bool,
+    wav_bits: WavBits,
+    video_bitrate_kbps: u32,
+    audio_bitrate_kbps: u32,
+    rate_control: RateControl,
+    video_max_bitrate_kbps: u32,
+    video_quality: u8,
+    /// Do usuário (pode ser excluído).
+    custom: bool,
+    notes: String,
+    /// Mesmo tamanho e taxa de quadros do projeto (o "=" do VEGAS).
+    matches: bool,
+}
+
+impl TemplateView {
+    fn builtin(
+        t: &RenderTemplate,
+        lang: neoveg_common::Language,
+        proj: (u32, u32, FrameRate),
+    ) -> Self {
+        Self {
+            id: t.id.to_string(),
+            title: tr(lang, t.title).to_string(),
+            summary: tr(lang, t.summary).to_string(),
+            format: t.format,
+            resolution: t.resolution,
+            half_project: t.half_project,
+            fps: None,
+            quality: t.quality,
+            include_audio: t.include_audio,
+            wav_bits: t.wav_bits,
+            video_bitrate_kbps: t.video_bitrate_kbps,
+            audio_bitrate_kbps: t.audio_bitrate_kbps,
+            rate_control: t.rate_control,
+            video_max_bitrate_kbps: t.video_max_bitrate_kbps,
+            video_quality: t.video_quality,
+            custom: false,
+            notes: String::new(),
+            matches: crate::render_templates::matches_project(
+                t.resolution,
+                t.half_project,
+                None,
+                proj,
+            ),
+        }
+    }
+
+    fn custom(
+        c: &crate::render_templates::CustomRenderTemplate,
+        proj: (u32, u32, FrameRate),
+    ) -> Self {
+        let res = Some((c.width, c.height));
+        Self {
+            id: c.id(),
+            title: c.name.clone(),
+            summary: c.notes.clone(),
+            format: c.format,
+            resolution: res,
+            half_project: false,
+            fps: c.fps,
+            quality: c.quality,
+            include_audio: c.include_audio,
+            wav_bits: c.wav_bits,
+            video_bitrate_kbps: c.video_bitrate_kbps,
+            audio_bitrate_kbps: c.audio_bitrate_kbps,
+            rate_control: c.rate_control,
+            video_max_bitrate_kbps: c.video_max_bitrate_kbps,
+            video_quality: c.video_quality,
+            custom: true,
+            notes: c.notes.clone(),
+            matches: crate::render_templates::matches_project(res, false, c.fps, proj),
+        }
+    }
+}
+
+/// Taxas de quadros oferecidas no Personalizar modelo (além da do projeto).
+const RENDER_FPS_CHOICES: [FrameRate; 8] = [
+    FrameRate::FPS_23_976,
+    FrameRate::FPS_24,
+    FrameRate::FPS_25,
+    FrameRate::FPS_29_97,
+    FrameRate::FPS_30,
+    FrameRate::FPS_50,
+    FrameRate::FPS_59_94,
+    FrameRate::FPS_60,
+];
 
 #[derive(Clone, Copy)]
 struct RenderTemplate {
@@ -1213,6 +1318,8 @@ pub struct Dialogs {
     pub goto_open: bool,
     goto_text: String,
     pub render: Option<RenderDialogState>,
+    /// Modelos de renderização do usuário (`render_templates`).
+    pub render_custom: Vec<crate::render_templates::CustomRenderTemplate>,
     pub render_use_loop: bool,
     pub render_done: Option<String>,
     /// Arquivo da última renderização concluída sem erro (botões Abrir e
@@ -1550,6 +1657,7 @@ impl Dialogs {
             audio_bitrate_kbps,
             (rate_control, video_max_bitrate_kbps, video_quality),
             (stretch_to_fill, use_output_rotation, loudness_log),
+            (fps, match_project, template_name, template_notes),
         ) = match &self.render {
             Some(r) => (
                 r.path.clone(),
@@ -1564,6 +1672,12 @@ impl Dialogs {
                 r.audio_bitrate_kbps,
                 (r.rate_control, r.video_max_bitrate_kbps, r.video_quality),
                 (r.stretch_to_fill, r.use_output_rotation, r.loudness_log),
+                (
+                    r.fps,
+                    r.match_project,
+                    r.template_name.clone(),
+                    r.template_notes.clone(),
+                ),
             ),
             None => (
                 base.to_string_lossy().to_string(),
@@ -1578,6 +1692,7 @@ impl Dialogs {
                 192,
                 (RateControl::Constant, 24_000, 70),
                 (false, true, false),
+                (None, false, String::new(), String::new()),
             ),
         };
         self.render = Some(RenderDialogState {
@@ -1599,8 +1714,13 @@ impl Dialogs {
             stretch_to_fill,
             use_output_rotation,
             loudness_log,
+            fps,
+            match_project,
+            template_name,
+            template_notes,
             customizing: false,
         });
+        self.render_custom = crate::render_templates::load();
         self.render_use_loop = p.loop_region.is_some() && self.render_use_loop;
     }
 }
@@ -5139,7 +5259,9 @@ impl App {
         let fmt_loop = loop_r.map(|(a, b)| format!("{} → {}", self.fmt_time(a), self.fmt_time(b)));
         let mut use_loop = self.dlg.render_use_loop;
         let mut toggle_fav: Option<String> = None;
-        let mut apply_tmpl: Option<RenderTemplate> = None;
+        let mut apply_tmpl: Option<TemplateView> = None;
+        let mut save_tmpl = false;
+        let mut delete_tmpl: Option<String> = None;
         let mut cancel_btn = false;
         let favs = self.prefs.render_favorites.clone();
         let (range_a, range_b) = match (use_loop && has_loop, loop_r) {
@@ -5150,6 +5272,7 @@ impl App {
         let est_frames = fps.ticks_to_frame_round(range_ticks).max(0);
         let est_len_fmt = self.fmt_time(range_ticks);
         // lidos antes de emprestar o diálogo
+        let customs = self.dlg.render_custom.clone();
         let render_recent = self.prefs.render_recent_folders.clone();
         let project_dir = self
             .path
@@ -5270,6 +5393,11 @@ impl App {
                             .desired_width(220.0),
                     );
                     ui.checkbox(&mut r.only_favorites, tr(lang, "★ Favoritos"));
+                    ui.checkbox(&mut r.match_project, tr(lang, "Igual ao projeto"))
+                        .on_hover_text(tr(
+                            lang,
+                            "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).",
+                        ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.toggle_value(&mut r.customizing, tr(lang, "Personalizar modelo..."));
                     });
@@ -5277,6 +5405,25 @@ impl App {
                 ui.separator();
 
                 let query = r.filter.trim().to_lowercase();
+                let proj_key = (pw, ph, fps);
+                let views: Vec<TemplateView> = RENDER_TEMPLATES
+                    .iter()
+                    .map(|t| TemplateView::builtin(t, lang, proj_key))
+                    .chain(customs.iter().map(|c| TemplateView::custom(c, proj_key)))
+                    .collect();
+                let (only_fav, match_proj) = (r.only_favorites, r.match_project);
+                let passes = |t: &TemplateView| {
+                    if only_fav && !favs.contains(&t.id) {
+                        return false;
+                    }
+                    if match_proj && !t.matches {
+                        return false;
+                    }
+                    query.is_empty()
+                        || t.title.to_lowercase().contains(&query)
+                        || t.summary.to_lowercase().contains(&query)
+                        || t.format.name_in(lang).to_lowercase().contains(&query)
+                };
                 let list_h = render_template_list_height(if r.customizing {
                     (ui.available_height() - 160.0).max(160.0)
                 } else {
@@ -5299,21 +5446,8 @@ impl App {
                             let want_scroll = last_fmt != Some(r.format);
                             let mut any_fmt = false;
                             for fmt in RenderFormat::ALL {
-                                let has_match = RENDER_TEMPLATES.iter().any(|t| {
-                                    if t.format != fmt {
-                                        return false;
-                                    }
-                                    if r.only_favorites && !favs.iter().any(|f| f == t.id) {
-                                        return false;
-                                    }
-                                    if query.is_empty() {
-                                        return true;
-                                    }
-                                    tr(lang, t.title).to_lowercase().contains(&query)
-                                        || t.title.to_lowercase().contains(&query)
-                                        || tr(lang, t.summary).to_lowercase().contains(&query)
-                                        || fmt.name_in(lang).to_lowercase().contains(&query)
-                                });
+                                let has_match =
+                                    views.iter().any(|t| t.format == fmt && passes(t));
                                 if !has_match {
                                     continue;
                                 }
@@ -5332,9 +5466,9 @@ impl App {
                                         .to_string_lossy()
                                         .to_string();
                                     if let Some(first_t) =
-                                        RENDER_TEMPLATES.iter().find(|t| t.format == r.format)
+                                        views.iter().find(|t| t.format == r.format)
                                     {
-                                        apply_tmpl = Some(*first_t);
+                                        apply_tmpl = Some(first_t.clone());
                                     }
                                 }
                             }
@@ -5358,21 +5492,10 @@ impl App {
                         .max_height(list_h)
                         .show(right, |ui| {
                             let show_all_fmts = !query.is_empty() || r.only_favorites;
-                            let matching: Vec<&RenderTemplate> = RENDER_TEMPLATES
+                            let matching: Vec<&TemplateView> = views
                                 .iter()
                                 .filter(|t| show_all_fmts || t.format == r.format)
-                                .filter(|t| {
-                                    if r.only_favorites && !favs.iter().any(|f| f == t.id) {
-                                        return false;
-                                    }
-                                    if query.is_empty() {
-                                        return true;
-                                    }
-                                    tr(lang, t.title).to_lowercase().contains(&query)
-                                        || t.title.to_lowercase().contains(&query)
-                                        || tr(lang, t.summary).to_lowercase().contains(&query)
-                                        || t.format.name_in(lang).to_lowercase().contains(&query)
-                                })
+                                .filter(|t| passes(t))
                                 .collect();
                             if matching.is_empty() {
                                 ui.label(
@@ -5385,7 +5508,7 @@ impl App {
                                 );
                             } else {
                                 for t in matching {
-                                    let is_fav = favs.iter().any(|f| f == t.id);
+                                    let is_fav = favs.contains(&t.id);
                                     let selected = r.template_id == t.id && r.format == t.format;
                                     ui.horizontal(|ui| {
                                         if ui
@@ -5393,13 +5516,22 @@ impl App {
                                             .on_hover_text(tr(lang, "Alternar favorito"))
                                             .clicked()
                                         {
-                                            toggle_fav = Some(t.id.to_string());
+                                            toggle_fav = Some(t.id.clone());
                                         }
-                                        if ui
-                                            .selectable_label(selected, tr(lang, t.title))
-                                            .clicked()
-                                        {
-                                            apply_tmpl = Some(*t);
+                                        // "=": mesmo tamanho e taxa do projeto, como no VEGAS
+                                        let label = if t.matches {
+                                            format!("= {}", t.title)
+                                        } else {
+                                            t.title.clone()
+                                        };
+                                        let resp = ui.selectable_label(selected, label);
+                                        let resp = if t.custom {
+                                            resp.on_hover_text(tr(lang, "Modelo personalizado"))
+                                        } else {
+                                            resp
+                                        };
+                                        if resp.clicked() {
+                                            apply_tmpl = Some(t.clone());
                                         }
                                     });
                                 }
@@ -5409,7 +5541,12 @@ impl App {
 
                 if let Some(tmpl) = apply_tmpl {
                     r.format = tmpl.format;
-                    r.template_id = tmpl.id.to_string();
+                    r.template_id = tmpl.id.clone();
+                    r.fps = tmpl.fps;
+                    if tmpl.custom {
+                        r.template_name = tmpl.title.clone();
+                        r.template_notes = tmpl.notes.clone();
+                    }
                     if tmpl.half_project {
                         r.width = ((pw / 2) / 2).max(8) * 2;
                         r.height = ((ph / 2) / 2).max(8) * 2;
@@ -5444,19 +5581,17 @@ impl App {
                         .to_string();
                 }
 
-                if let Some(active_t) = RENDER_TEMPLATES.iter().find(|t| t.id == r.template_id) {
+                if let Some(active_t) = views.iter().find(|t| t.id == r.template_id) {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(tr(lang, active_t.title))
-                                .small()
-                                .strong(),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!("— {}", tr(lang, active_t.summary)))
-                                .small()
-                                .weak(),
-                        );
+                        ui.label(egui::RichText::new(&active_t.title).small().strong());
+                        if !active_t.summary.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!("— {}", active_t.summary))
+                                    .small()
+                                    .weak(),
+                            );
+                        }
                     });
                 }
 
@@ -5480,6 +5615,24 @@ impl App {
                             });
                             r.width = (r.width / 2).max(8) * 2;
                             r.height = (r.height / 2).max(8) * 2;
+                            ui.end_row();
+                            ui.label(tr(lang, "Taxa de quadros"));
+                            let proj_l = tr_args(
+                                lang,
+                                "Projeto ({fps})",
+                                &[("fps", &fps.label_in(lang))],
+                            );
+                            egui::ComboBox::from_id_salt("render_fps")
+                                .selected_text(match r.fps {
+                                    Some(f) => f.label_in(lang),
+                                    None => proj_l.clone(),
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut r.fps, None, proj_l);
+                                    for f in RENDER_FPS_CHOICES {
+                                        ui.selectable_value(&mut r.fps, Some(f), f.label_in(lang));
+                                    }
+                                });
                             ui.end_row();
                         }
                         if r.format.uses_jpeg_quality() {
@@ -5567,6 +5720,41 @@ impl App {
                             );
                             ui.end_row();
                         }
+                        ui.label(tr(lang, "Modelo"));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut r.template_name)
+                                    .hint_text(tr(lang, "Nome do modelo"))
+                                    .desired_width(180.0),
+                            );
+                            let named = !r.template_name.trim().is_empty();
+                            if ui
+                                .add_enabled(named, egui::Button::new(tr(lang, "Salvar modelo")))
+                                .clicked()
+                            {
+                                save_tmpl = true;
+                            }
+                            let is_custom = r
+                                .template_id
+                                .starts_with(crate::render_templates::CUSTOM_PREFIX);
+                            if ui
+                                .add_enabled(is_custom, egui::Button::new(tr(lang, "Excluir modelo")))
+                                .on_disabled_hover_text(tr(
+                                    lang,
+                                    "Os modelos de fábrica não podem ser excluídos.",
+                                ))
+                                .clicked()
+                            {
+                                delete_tmpl = Some(r.template_id.clone());
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tr(lang, "Notas"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut r.template_notes)
+                                .desired_width(320.0),
+                        );
+                        ui.end_row();
                         if r.format.uses_wav_bits() {
                             ui.label(tr(lang, "Profundidade PCM"));
                             ui.horizontal(|ui| {
@@ -5780,6 +5968,21 @@ impl App {
             open = false;
         }
 
+        if save_tmpl {
+            self.save_render_template();
+        }
+        if let Some(id) = delete_tmpl {
+            self.dlg.render_custom.retain(|c| c.id() != id);
+            if let Err(e) = crate::render_templates::save(&self.dlg.render_custom) {
+                self.set_status(tr_args(
+                    lang,
+                    "Erro ao salvar modelos: {err}",
+                    &[("err", &e)],
+                ));
+            } else if let Some(r) = self.dlg.render.as_mut() {
+                r.template_id.clear();
+            }
+        }
         if let Some(fav_id) = toggle_fav {
             if let Some(pos) = self
                 .prefs
@@ -5832,6 +6035,7 @@ impl App {
                     stretch_to_fill: r.stretch_to_fill,
                     use_output_rotation: r.use_output_rotation,
                     loudness_log: r.loudness_log,
+                    fps: r.fps,
                 };
                 if let Some(dir) = settings.path.parent().filter(|d| !d.as_os_str().is_empty()) {
                     self.prefs.push_render_recent_folder(&dir.to_string_lossy());

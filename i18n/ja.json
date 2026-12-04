@@ -3372,5 +3372,15 @@
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "ミックスのラウドネスを測定し、同じフォルダーに <名前>_loud.txt を書き込みます。",
   "Oferecer cópia comprimida e proxy": "圧縮コピーとプロキシを提案",
   "a partir de": "次のサイズ以上:",
-  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render project.neoveg output.mp4 <レート>  映像レート: constant:KBPS、variable:平均:最大 (kbps)、quality:1-100"
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render project.neoveg output.mp4 <レート>  映像レート: constant:KBPS、variable:平均:最大 (kbps)、quality:1-100",
+  "Igual ao projeto": "プロジェクトと同じ",
+  "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).": "プロジェクトと同じフレームサイズとフレームレートのテンプレートのみ（= 印）。",
+  "Modelo personalizado": "カスタムテンプレート",
+  "Projeto ({fps})": "プロジェクト（{fps}）",
+  "Nome do modelo": "テンプレート名",
+  "Salvar modelo": "テンプレートを保存",
+  "Excluir modelo": "テンプレートを削除",
+  "Os modelos de fábrica não podem ser excluídos.": "標準テンプレートは削除できません。",
+  "Erro ao salvar modelos: {err}": "テンプレートの保存エラー: {err}",
+  "Modelo salvo: {name}": "テンプレートを保存しました: {name}"
 }
