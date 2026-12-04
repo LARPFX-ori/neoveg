@@ -3345,5 +3345,19 @@
   "MP4 H.264 720p Internet (taxa variável 3–6 Mbps + AAC)": "MP4 H.264 720p Internet (tasa variable 3–6 Mbps + AAC)",
   "Taxa variável: média 3 Mbps, máxima 6 Mbps": "Tasa variable: media 3 Mbps, máxima 6 Mbps",
   "MP4 H.264 gravação de tela (qualidade constante, arquivo menor)": "MP4 H.264 grabación de pantalla (calidad constante, archivo más pequeño)",
-  "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores": "El tamaño sigue al contenido: pantallas estáticas y reuniones quedan mucho más pequeñas"
+  "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores": "El tamaño sigue al contenido: pantallas estáticas y reuniones quedan mucho más pequeñas",
+  "Arquivo de mídia grande": "Archivo multimedia grande",
+  "{name} tem {size}. Arquivos grandes deixam a edição pesada. O que deseja fazer?": "{name} tiene {size}. Los archivos grandes hacen pesada la edición. ¿Qué desea hacer?",
+  "Criar uma cópia comprimida ao lado do original (MP4)": "Crear una copia comprimida junto al original (MP4)",
+  "Qualidade constante: o tamanho acompanha o conteúdo. O original não é alterado e a cópia entra na Mídia do Projeto.": "Calidad constante: el tamaño sigue al contenido. El original no se modifica y la copia se añade a Medios del proyecto.",
+  "A cópia em MP4 usa o Media Foundation do Windows.": "La copia MP4 usa Media Foundation de Windows.",
+  "Criar um proxy para editar": "Crear un proxy para editar",
+  "Arquivo leve usado na prévia em Rascunho e Prévia; a renderização usa o original.": "Archivo ligero usado en la vista previa en Borrador y Vista previa; el renderizado usa el original.",
+  "Não perguntar de novo": "No volver a preguntar",
+  "Agora não": "Ahora no",
+  "Comprimindo {name}...": "Comprimiendo {name}...",
+  "Cópia comprimida criada: {dst}": "Copia comprimida creada: {dst}",
+  "Não foi possível comprimir {src}: {err}": "No se pudo comprimir {src}: {err}",
+  "Vídeo grande ao importar:": "Vídeo grande al importar:",
+  "Oferecer cópia comprimida e proxy a partir de": "Ofrecer copia comprimida y proxy a partir de"
 }

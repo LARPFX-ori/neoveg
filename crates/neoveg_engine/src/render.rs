@@ -460,7 +460,7 @@ impl Default for RenderOptions {
 /// Como o codificador distribui os bits do vídeo, como no *Customize Template*
 /// do VEGAS Pro (taxa constante ou variável com média e máxima), mais a
 /// qualidade constante, que deixa gravações de tela pequenas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum RateControl {
     /// Taxa constante: `video_bitrate_kbps` o tempo todo.
     #[default]
