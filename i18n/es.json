@@ -3332,5 +3332,18 @@
   "Abre Preferências > Aparência e Layout para alternar entre os 7 temas.": "Abre Preferencias > Apariencia y diseño para cambiar entre los 7 temas.",
   "Plug-ins OFX e VST3": "Plug-ins OFX y VST3",
   "Abre o Gerenciador de Plug-ins para explorar efeitos de vídeo e áudio.": "Abre el Administrador de plug-ins para explorar efectos de vídeo y audio.",
-  "Não foi possível abrir o endereço: {err}": "No se pudo abrir la dirección: {err}"
+  "Não foi possível abrir o endereço: {err}": "No se pudo abrir la dirección: {err}",
+  "Modo da taxa de bits": "Modo de tasa de bits",
+  "Variável": "Variable",
+  "Constante": "Constante",
+  "Qualidade constante": "Calidad constante",
+  "Máxima": "Máxima",
+  "Mais alto: imagem melhor e arquivo maior. O tamanho acompanha o conteúdo.": "Más alto: mejor imagen y archivo más grande. El tamaño sigue al contenido.",
+  "depende do conteúdo (qualidade constante)": "depende del contenido (calidad constante)",
+  "MP4 H.264 1080p Internet (taxa variável 6–12 Mbps + AAC)": "MP4 H.264 1080p Internet (tasa variable 6–12 Mbps + AAC)",
+  "Taxa variável: média 6 Mbps, máxima 12 Mbps; cerca de metade do tamanho do 12 Mbps constante": "Tasa variable: media 6 Mbps, máxima 12 Mbps; cerca de la mitad del tamaño de 12 Mbps constante",
+  "MP4 H.264 720p Internet (taxa variável 3–6 Mbps + AAC)": "MP4 H.264 720p Internet (tasa variable 3–6 Mbps + AAC)",
+  "Taxa variável: média 3 Mbps, máxima 6 Mbps": "Tasa variable: media 3 Mbps, máxima 6 Mbps",
+  "MP4 H.264 gravação de tela (qualidade constante, arquivo menor)": "MP4 H.264 grabación de pantalla (calidad constante, archivo más pequeño)",
+  "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores": "El tamaño sigue al contenido: pantallas estáticas y reuniones quedan mucho más pequeñas"
 }

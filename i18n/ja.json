@@ -3332,5 +3332,18 @@
   "Abre Preferências > Aparência e Layout para alternar entre os 7 temas.": "設定の「外観とレイアウト」を開き、7種類のテーマを切り替えます。",
   "Plug-ins OFX e VST3": "OFX / VST3 プラグイン",
   "Abre o Gerenciador de Plug-ins para explorar efeitos de vídeo e áudio.": "プラグインマネージャーを開き、ビデオ・オーディオエフェクトを一覧表示します。",
-  "Não foi possível abrir o endereço: {err}": "アドレスを開けませんでした: {err}"
+  "Não foi possível abrir o endereço: {err}": "アドレスを開けませんでした: {err}",
+  "Modo da taxa de bits": "ビットレートモード",
+  "Variável": "可変",
+  "Constante": "固定",
+  "Qualidade constante": "品質固定",
+  "Máxima": "最大",
+  "Mais alto: imagem melhor e arquivo maior. O tamanho acompanha o conteúdo.": "高いほど画質が上がり、ファイルも大きくなります。サイズは内容に応じて変わります。",
+  "depende do conteúdo (qualidade constante)": "内容によって変わります（品質固定）",
+  "MP4 H.264 1080p Internet (taxa variável 6–12 Mbps + AAC)": "MP4 H.264 1080p インターネット（可変ビットレート 6～12 Mbps + AAC）",
+  "Taxa variável: média 6 Mbps, máxima 12 Mbps; cerca de metade do tamanho do 12 Mbps constante": "可変ビットレート：平均 6 Mbps、最大 12 Mbps。固定 12 Mbps の約半分のサイズ",
+  "MP4 H.264 720p Internet (taxa variável 3–6 Mbps + AAC)": "MP4 H.264 720p インターネット（可変ビットレート 3～6 Mbps + AAC）",
+  "Taxa variável: média 3 Mbps, máxima 6 Mbps": "可変ビットレート：平均 3 Mbps、最大 6 Mbps",
+  "MP4 H.264 gravação de tela (qualidade constante, arquivo menor)": "MP4 H.264 画面録画（品質固定、小さいファイル）",
+  "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores": "サイズは内容に応じて変わります。静止画面や会議ははるかに小さくなります"
 }

@@ -457,6 +457,21 @@ impl Default for RenderOptions {
     }
 }
 
+/// Como o codificador distribui os bits do vídeo, como no *Customize Template*
+/// do VEGAS Pro (taxa constante ou variável com média e máxima), mais a
+/// qualidade constante, que deixa gravações de tela pequenas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RateControl {
+    /// Taxa constante: `video_bitrate_kbps` o tempo todo.
+    #[default]
+    Constant,
+    /// Taxa variável: média `video_bitrate_kbps`, máxima `video_max_bitrate_kbps`.
+    Variable,
+    /// Qualidade constante (`video_quality`, 1–100): o tamanho segue o
+    /// conteúdo, pouco movimento dá arquivo pequeno.
+    Quality,
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderSettings {
     pub format: RenderFormat,
@@ -470,6 +485,11 @@ pub struct RenderSettings {
     pub wav_bits: WavBits,
     pub video_bitrate_kbps: u32,
     pub audio_bitrate_kbps: u32,
+    pub rate_control: RateControl,
+    /// Teto da taxa variável (kbps); abaixo da média, vale a média.
+    pub video_max_bitrate_kbps: u32,
+    /// Qualidade do modo `RateControl::Quality` (1–100).
+    pub video_quality: u8,
 }
 
 impl Default for RenderSettings {
@@ -486,6 +506,9 @@ impl Default for RenderSettings {
             wav_bits: WavBits::Pcm16,
             video_bitrate_kbps: 12_000,
             audio_bitrate_kbps: 192,
+            rate_control: RateControl::Constant,
+            video_max_bitrate_kbps: 24_000,
+            video_quality: 70,
         }
     }
 }
@@ -863,6 +886,9 @@ fn run_audio_only_with_pause(
                         height: 2,
                         fps: p.settings.fps,
                         video_bitrate_bps: 0,
+                        rate_control: crate::render::RateControl::Constant,
+                        video_max_bitrate_bps: 0,
+                        video_quality: 70,
                         audio_sr: Some(sr),
                         audio_bitrate_bps: s.audio_bitrate_kbps.clamp(64, 512) * 1000,
                     },
@@ -1142,6 +1168,13 @@ pub fn run_with_options(
                         height: render_h as u32,
                         fps,
                         video_bitrate_bps: s.video_bitrate_kbps.clamp(300, 200_000) * 1000,
+                        rate_control: s.rate_control,
+                        video_max_bitrate_bps: s
+                            .video_max_bitrate_kbps
+                            .max(s.video_bitrate_kbps)
+                            .clamp(300, 400_000)
+                            * 1000,
+                        video_quality: s.video_quality.clamp(1, 100),
                         audio_sr: if has_audio { Some(sr) } else { None },
                         audio_bitrate_bps: s.audio_bitrate_kbps.clamp(64, 512) * 1000,
                     },
