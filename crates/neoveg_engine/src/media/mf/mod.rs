@@ -163,6 +163,10 @@ fn select_only(reader: &IMFSourceReader, stream: u32) {
     }
 }
 
+/// Quadros decodificados guardados por leitor de vídeo (≈83 MB em 1080p):
+/// cobre o lote paralelo da renderização (até 8 quadros) com folga.
+const RECENT_FRAMES: usize = 10;
+
 fn read_duration(reader: &IMFSourceReader) -> Option<Ticks> {
     // SAFETY: consulta somente leitura de `MF_PD_DURATION` no objeto raiz do leitor.
     let prop = unsafe {
@@ -333,6 +337,11 @@ impl MfVideoReader {
                 select_only(&reader, stream);
                 let mut cur_hns: Option<i64> = None;
                 let mut last_img: Option<Arc<RgbaImage>> = None;
+                // últimos quadros decodificados: a renderização pede um lote em
+                // paralelo, fora de ordem, e um pedido "para trás" voltaria ao
+                // quadro-chave e decodificaria o grupo inteiro de novo
+                let mut recent: std::collections::VecDeque<(i64, Arc<RgbaImage>)> =
+                    std::collections::VecDeque::with_capacity(RECENT_FRAMES);
 
                 while let Ok(req) = rx.recv() {
                     match req {
@@ -347,6 +356,18 @@ impl MfVideoReader {
                                             return Ok(((**img).clone(), true));
                                         }
                                     }
+                                    if let Some((_, img)) = recent
+                                        .iter()
+                                        .find(|(ts, _)| target.abs_diff(*ts) <= half_frame as u64)
+                                    {
+                                        return Ok(((**img).clone(), true));
+                                    }
+                                    // perto à frente: guarda também os quadros do caminho
+                                    let near_ahead = cur_hns.is_some_and(|ch| {
+                                        target >= ch
+                                            && target - ch
+                                                <= frame_hns.saturating_mul(RECENT_FRAMES as i64)
+                                    });
 
                                     let need_seek = match cur_hns {
                                         None => true,
@@ -411,10 +432,19 @@ impl MfVideoReader {
                                         }
                                         if let Some(s) = sample {
                                             let ts_end = ts.saturating_add(half_frame);
-                                            if ts_end >= target || decoded.is_none() {
+                                            if ts_end >= target || decoded.is_none() || near_ahead {
                                                 match decode_rgb32_sample(&s, w, h, stride) {
                                                     Ok(img) => {
                                                         cur_hns = Some(ts);
+                                                        if near_ahead && ts_end < target {
+                                                            if recent.len() >= RECENT_FRAMES {
+                                                                recent.pop_front();
+                                                            }
+                                                            recent.push_back((
+                                                                ts,
+                                                                Arc::new(img.clone()),
+                                                            ));
+                                                        }
                                                         decoded = Some(img);
                                                     }
                                                     Err(e) => {
@@ -430,7 +460,14 @@ impl MfVideoReader {
                                     }
 
                                     if let Some(img) = decoded {
-                                        last_img = Some(Arc::new(img.clone()));
+                                        let arc = Arc::new(img.clone());
+                                        if let Some(ch) = cur_hns {
+                                            if recent.len() >= RECENT_FRAMES {
+                                                recent.pop_front();
+                                            }
+                                            recent.push_back((ch, arc.clone()));
+                                        }
+                                        last_img = Some(arc);
                                         Ok((img, true))
                                     } else if let Some(img) = &last_img {
                                         // Após o último quadro (EOF suave), devolve último quadro válido.
