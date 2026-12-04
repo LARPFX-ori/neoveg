@@ -3406,5 +3406,11 @@
   "Navegador de predefinições": "Navegador de ajustes preestablecidos",
   "Pasta monitorada": "Carpetas vigiladas",
   "Configurações de exportação...": "Ajustes de exportación...",
-  "Redefinir status": "Restablecer estado"
+  "Redefinir status": "Restablecer estado",
+  "Tempo estimado:": "Tiempo estimado:",
+  "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.": "Según la velocidad de los últimos renderizados en este formato; los efectos y los medios pesados cambian el tiempo.",
+  "— (aparece depois da primeira renderização neste formato)": "— (aparece después del primer renderizado en este formato)",
+  "{elapsed} decorrido | faltam {eta}": "{elapsed} transcurrido | faltan {eta}",
+  " | termina às {at}": " | termina a las {at}",
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Tiempo estimado según la velocidad de los últimos renderizados en este formato."
 }

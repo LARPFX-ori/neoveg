@@ -5922,6 +5922,49 @@ impl App {
                             },
                         ));
                     });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr(lang, "Tempo estimado:"))
+                                .small()
+                                .weak(),
+                        );
+                        let frames = r
+                            .fps
+                            .map_or(est_frames, |f| f.ticks_to_frame_round(range_ticks).max(0));
+                        let est = crate::render::estimate_render_secs(
+                            r.format,
+                            frames as u64,
+                            r.width,
+                            r.height,
+                        );
+                        match est {
+                            Some(secs) => {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "~{}",
+                                        crate::render::format_duration_estimate(secs)
+                                    ))
+                                    .small()
+                                    .monospace()
+                                    .strong(),
+                                )
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.",
+                                ));
+                            }
+                            None => {
+                                ui.label(
+                                    egui::RichText::new(tr(
+                                        lang,
+                                        "— (aparece depois da primeira renderização neste formato)",
+                                    ))
+                                    .small()
+                                    .weak(),
+                                );
+                            }
+                        }
+                    });
                 });
 
                 ui.add_space(4.0);

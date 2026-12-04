@@ -3406,5 +3406,11 @@
   "Navegador de predefinições": "Preset Browser",
   "Pasta monitorada": "Watch Folders",
   "Configurações de exportação...": "Export Settings...",
-  "Redefinir status": "Reset Status"
+  "Redefinir status": "Reset Status",
+  "Tempo estimado:": "Estimated time:",
+  "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.": "Based on the speed of recent renders in this format; effects and heavy media change the time.",
+  "— (aparece depois da primeira renderização neste formato)": "— (shown after the first render in this format)",
+  "{elapsed} decorrido | faltam {eta}": "{elapsed} elapsed | {eta} left",
+  " | termina às {at}": " | finishes at {at}",
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Estimated time based on the speed of recent renders in this format."
 }
