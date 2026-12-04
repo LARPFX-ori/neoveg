@@ -457,7 +457,6 @@ impl Default for RenderOptions {
     }
 }
 
-#[derive(Clone, Debug)]
 /// Como o codificador distribui os bits do vídeo, como no *Customize Template*
 /// do VEGAS Pro (taxa constante ou variável com média e máxima), mais a
 /// qualidade constante, que deixa gravações de tela pequenas.
@@ -473,6 +472,7 @@ pub enum RateControl {
     Quality,
 }
 
+#[derive(Clone, Debug)]
 pub struct RenderSettings {
     pub format: RenderFormat,
     pub path: PathBuf,
