@@ -449,11 +449,13 @@ pub(crate) fn locate(file_len: u64, read: impl Fn(u64, &mut [u8]) -> bool) -> Re
             u64::from(size32)
         };
         // corpos pequenos (fmt/COMM/ds64/SSND): no máximo 64 bytes
-        let mut body = [0u8; 64];
+        let mut buf = [0u8; 64];
         let blen = size.min(64).min(rest) as usize;
-        let body = match body.get_mut(..blen) {
-            Some(b) if read(start, b) => &*b,
-            _ => &[][..],
+        let ok = buf.get_mut(..blen).is_some_and(|b| read(start, b));
+        let body = if ok {
+            buf.get(..blen).unwrap_or(&[])
+        } else {
+            &[][..]
         };
         match &id {
             b"ds64" if wave && body.len() >= 16 => {
