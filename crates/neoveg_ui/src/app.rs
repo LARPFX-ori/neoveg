@@ -6097,7 +6097,7 @@ impl App {
         self.import_paths(files, Some(t));
     }
 
-    fn update_title(&self, ctx: &egui::Context) {
+    pub(crate) fn update_title(&self, ctx: &egui::Context) {
         let lang = self.lang();
         let name = self
             .path
@@ -6121,7 +6121,14 @@ impl App {
         } else {
             format!("{}{} - Neoveg", name, if self.dirty { "*" } else { "" })
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        // só quando muda: cada comando à janela pede um quadro novo, e mandar o
+        // título todo quadro deixava a interface redesenhando sem parar (~75 q/s
+        // com o programa parado, um núcleo inteiro de CPU)
+        let key = egui::Id::new("neoveg_window_title");
+        if ctx.data(|d| d.get_temp::<String>(key)).as_deref() != Some(title.as_str()) {
+            ctx.data_mut(|d| d.insert_temp(key, title.clone()));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
     }
 
     fn update_meters(&mut self, dt: f32) {
