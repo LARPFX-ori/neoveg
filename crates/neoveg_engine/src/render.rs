@@ -1363,6 +1363,13 @@ fn run_inner(
     }
     let mut i = 0u64;
     let quality = s.jpeg_quality.clamp(10, 100);
+    // diagnóstico de desempenho (§3.6 "Meça"): onde o tempo vai, no neoveg.log
+    let t_start = std::time::Instant::now();
+    let (mut t_frames, mut t_video, mut t_audio) = (
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+    );
     let (src_w, src_h) = opts
         .source_size
         .map(|(sw, sh)| (sw.max(2) as usize, sh.max(2) as usize))
@@ -1374,6 +1381,7 @@ fn run_inner(
         wait_if_paused(prog, opts.pause.as_deref())?;
         let b_end = (i + batch).min(n_frames);
         // renderiza e codifica um lote de quadros em paralelo
+        let t0 = std::time::Instant::now();
         let encoded: Vec<Result<Vec<u8>>> = (i..b_end)
             .into_par_iter()
             .map(|fi| {
@@ -1476,9 +1484,11 @@ fn run_inner(
                 }
             })
             .collect();
+        t_frames += t0.elapsed();
         for (k, data) in encoded.into_iter().enumerate() {
             let fi = i + k as u64;
             let data = data?;
+            let tv = std::time::Instant::now();
             match &mut sink {
                 Sink::Avi(wr) => wr.write_video_jpeg(&data)?,
                 Sink::Mov(wr) => wr.write_video_frame(&data)?,
@@ -1505,6 +1515,8 @@ fn run_inner(
                 #[cfg(windows)]
                 Sink::Mf(wr) => wr.write_video_nv12(fi, &data)?,
             }
+            t_video += tv.elapsed();
+            let ta = std::time::Instant::now();
             if has_audio {
                 let a0 = sample_at(fi);
                 let a1 = sample_at(fi + 1);
@@ -1547,10 +1559,35 @@ fn run_inner(
                     done_n += take;
                 }
             }
+            t_audio += ta.elapsed();
             prog.done.store(fi + 1, Ordering::Relaxed);
         }
         i = b_end;
     }
+    #[cfg(windows)]
+    let encoder = match &sink {
+        Sink::Mf(wr) => wr
+            .video_encoder_info()
+            .map(|(n, hw)| format!("{n} ({})", if hw { "hardware" } else { "software" }))
+            .unwrap_or_else(|| "—".into()),
+        _ => "—".to_string(),
+    };
+    #[cfg(not(windows))]
+    let encoder = "—";
+    let wall = t_start.elapsed().as_secs_f64().max(1e-6);
+    crate::util::log_info(&format!(
+        "render {}: {n_frames} quadros {}x{} em {wall:.1} s ({:.1} q/s); lotes paralelos {:.1} s, \
+         codificação do vídeo {:.1} s, áudio {:.1} s; {} threads; codificador: {}",
+        s.format.name(),
+        render_w,
+        render_h,
+        n_frames as f64 / wall,
+        t_frames.as_secs_f64(),
+        t_video.as_secs_f64(),
+        t_audio.as_secs_f64(),
+        rayon::current_num_threads(),
+        encoder,
+    ));
     match sink {
         Sink::Avi(wr) => (*wr).finish()?,
         Sink::Mov(wr) => (*wr).finish()?,
