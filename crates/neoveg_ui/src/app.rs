@@ -6463,6 +6463,7 @@ impl App {
         self.show_welcome_overlay(ctx);
         self.show_splash_overlay(ctx);
         self.autosave();
+        watch_idle_repaints(ctx, self.is_playing());
         // áudio de sequência aninhada mixado em segundo plano: vai para a reprodução
         if self.media.take_nested_audio_ready() {
             let audio_map = self.media.audio_map();
@@ -7232,6 +7233,60 @@ impl App {
             self.set_status(e);
         }
     }
+}
+
+/// Janela de observação dos quadros redesenhados sem tocar nem mexer no mouse.
+struct IdleRepaintWatch {
+    since: Instant,
+    frames: u32,
+    causes: HashMap<String, u32>,
+}
+
+/// Diagnóstico (§3.6): se a interface redesenhar sem parar com o programa
+/// parado (mais de 20 quadros/s por 5 s, sem tocar nem mexer no mouse ou no
+/// teclado), registra uma vez no `neoveg.log` quem pediu os quadros
+/// (`repaint_causes`), para achar o que gasta processador à toa.
+fn watch_idle_repaints(ctx: &egui::Context, playing: bool) {
+    static WATCH: std::sync::Mutex<Option<IdleRepaintWatch>> = std::sync::Mutex::new(None);
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut w = crate::util::lock(&WATCH);
+    let busy = ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving() || i.pointer.any_down());
+    if playing || busy {
+        *w = None;
+        return;
+    }
+    let st = w.get_or_insert_with(|| IdleRepaintWatch {
+        since: Instant::now(),
+        frames: 0,
+        causes: HashMap::new(),
+    });
+    st.frames += 1;
+    for c in ctx.repaint_causes() {
+        *st.causes.entry(c.to_string()).or_insert(0) += 1;
+    }
+    let secs = st.since.elapsed().as_secs_f32();
+    if secs < 5.0 {
+        return;
+    }
+    let fps = st.frames as f32 / secs;
+    if fps > 20.0 {
+        let mut top: Vec<(&String, &u32)> = st.causes.iter().collect();
+        top.sort_by(|a, b| b.1.cmp(a.1));
+        let list: Vec<String> = top
+            .iter()
+            .take(6)
+            .map(|(c, n)| format!("{c} ({n}x)"))
+            .collect();
+        crate::util::log_warn(&format!(
+            "a interface redesenha sem parar com o programa parado ({fps:.0} quadros/s); pedidos: {}",
+            list.join("; ")
+        ));
+        LOGGED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    *w = None;
 }
 
 /// Imagem da prévia com o isolamento de canal das Sobreposições aplicado.
