@@ -3406,5 +3406,11 @@
   "Navegador de predefinições": "Explorateur de paramètres prédéfinis",
   "Pasta monitorada": "Dossiers de contrôle",
   "Configurações de exportação...": "Paramètres d'exportation...",
-  "Redefinir status": "Réinitialiser l'état"
+  "Redefinir status": "Réinitialiser l'état",
+  "Tempo estimado:": "Durée estimée :",
+  "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.": "D'après la vitesse des derniers rendus dans ce format ; les effets et les médias lourds modifient la durée.",
+  "— (aparece depois da primeira renderização neste formato)": "— (affiché après le premier rendu dans ce format)",
+  "{elapsed} decorrido | faltam {eta}": "{elapsed} écoulé | reste {eta}",
+  " | termina às {at}": " | se termine à {at}",
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Durée estimée d'après la vitesse des derniers rendus dans ce format."
 }

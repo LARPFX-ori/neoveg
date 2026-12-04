@@ -3406,5 +3406,11 @@
   "Navegador de predefinições": "Navegador de predefinições",
   "Pasta monitorada": "Pasta monitorada",
   "Configurações de exportação...": "Configurações de exportação...",
-  "Redefinir status": "Redefinir status"
+  "Redefinir status": "Redefinir status",
+  "Tempo estimado:": "Tempo estimado:",
+  "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.": "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.",
+  "— (aparece depois da primeira renderização neste formato)": "— (aparece depois da primeira renderização neste formato)",
+  "{elapsed} decorrido | faltam {eta}": "{elapsed} decorrido | faltam {eta}",
+  " | termina às {at}": " | termina às {at}",
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Tempo estimado pela velocidade das últimas renderizações neste formato."
 }

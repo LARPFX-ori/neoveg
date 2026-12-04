@@ -3406,5 +3406,11 @@
   "Navegador de predefinições": "Vorgaben-Browser",
   "Pasta monitorada": "Überwachte Ordner",
   "Configurações de exportação...": "Exporteinstellungen...",
-  "Redefinir status": "Status zurücksetzen"
+  "Redefinir status": "Status zurücksetzen",
+  "Tempo estimado:": "Geschätzte Dauer:",
+  "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.": "Nach der Geschwindigkeit der letzten Renderings in diesem Format; Effekte und schwere Medien ändern die Dauer.",
+  "— (aparece depois da primeira renderização neste formato)": "— (erscheint nach dem ersten Rendering in diesem Format)",
+  "{elapsed} decorrido | faltam {eta}": "{elapsed} vergangen | noch {eta}",
+  " | termina às {at}": " | fertig um {at}",
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Geschätzte Dauer nach der Geschwindigkeit der letzten Renderings in diesem Format."
 }

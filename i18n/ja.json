@@ -3406,5 +3406,11 @@
   "Navegador de predefinições": "プリセットブラウザー",
   "Pasta monitorada": "監視フォルダー",
   "Configurações de exportação...": "書き出し設定...",
-  "Redefinir status": "状態をリセット"
+  "Redefinir status": "状態をリセット",
+  "Tempo estimado:": "推定時間:",
+  "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.": "この形式の最近のレンダリング速度に基づく推定です。エフェクトや重いメディアで時間は変わります。",
+  "— (aparece depois da primeira renderização neste formato)": "—（この形式で一度レンダリングすると表示されます）",
+  "{elapsed} decorrido | faltam {eta}": "経過 {elapsed} | 残り {eta}",
+  " | termina às {at}": " | {at} に終了",
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "この形式の最近のレンダリング速度に基づく推定時間です。"
 }

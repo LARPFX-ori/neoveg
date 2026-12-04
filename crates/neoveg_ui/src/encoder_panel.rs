@@ -461,14 +461,42 @@ fn progress_text(frac: f32, lang: Language) -> String {
 
 fn format_eta(secs: Option<f64>) -> String {
     match secs {
-        Some(s) if s.is_finite() && s >= 0.0 => {
-            let total = s.round() as u64;
-            let m = total / 60;
-            let sec = total % 60;
-            format!("{m:02}:{sec:02}")
-        }
-        _ => "--:--".to_string(),
+        Some(s) if s.is_finite() && s >= 0.0 => neoveg_engine::render::format_duration_estimate(s),
+        _ => "—".to_string(),
     }
+}
+
+/// Horário em que termina, daqui a `secs` segundos ("termina às 18:40").
+fn finish_clock(secs: f64) -> Option<String> {
+    if !secs.is_finite() || secs < 0.0 {
+        return None;
+    }
+    let at = chrono::Local::now() + chrono::Duration::seconds(secs.min(360_000.0) as i64);
+    Some(at.format("%H:%M").to_string())
+}
+
+/// Tempo estimado de uma saída que ainda não começou: só para projeto ou
+/// timeline, cuja duração já é conhecida (mídia solta é lida ao codificar).
+fn output_time_estimate(source: &QueueSource, out: &OutputJob) -> Option<f64> {
+    let QueueSource::ProjectSnapshot {
+        project,
+        in_point,
+        out_point,
+        ..
+    } = source
+    else {
+        return None;
+    };
+    let start = in_point.unwrap_or(Ticks::ZERO);
+    let end = out_point.unwrap_or_else(|| project.duration());
+    let fps = out.fps_override.unwrap_or(project.settings.fps);
+    let frames = fps.ticks_to_frame_round(end - start).max(0) as u64;
+    let (w, h) = if out.match_source_dims {
+        (project.settings.width, project.settings.height)
+    } else {
+        (out.width, out.height)
+    };
+    neoveg_engine::render::estimate_render_secs(out.format, frames, w, h)
 }
 
 impl App {
@@ -999,6 +1027,24 @@ impl App {
                                         {
                                             reset_req = Some((item.id, out.id));
                                         }
+                                        if out.status == JobStatus::Ready {
+                                            if let Some(secs) =
+                                                output_time_estimate(&item.source, out)
+                                            {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "~{}",
+                                                        format_eta(Some(secs))
+                                                    ))
+                                                    .small()
+                                                    .weak(),
+                                                )
+                                                .on_hover_text(tr(
+                                                    lang,
+                                                    "Tempo estimado pela velocidade das últimas renderizações neste formato.",
+                                                ));
+                                            }
+                                        }
                                     });
                                     ui.end_row();
                                 }
@@ -1271,17 +1317,21 @@ impl App {
                                     .text(progress_text(*prog, lang)),
                             );
                             if self.encoder.state.prefs.show_elapsed_time {
-                                let el_s = format!("{elapsed:.1}");
+                                let el_s = format_eta(Some(*elapsed));
                                 let eta_s = format_eta(*eta);
-                                ui.label(
-                                    RichText::new(tr_args(
-                                        lang,
-                                        "{elapsed}s | ETA {eta}",
-                                        &[("elapsed", &el_s), ("eta", &eta_s)],
-                                    ))
-                                    .small()
-                                    .weak(),
+                                let mut txt = tr_args(
+                                    lang,
+                                    "{elapsed} decorrido | faltam {eta}",
+                                    &[("elapsed", &el_s), ("eta", &eta_s)],
                                 );
+                                if let Some(at) = eta.and_then(finish_clock) {
+                                    txt.push_str(&tr_args(
+                                        lang,
+                                        " | termina às {at}",
+                                        &[("at", &at)],
+                                    ));
+                                }
+                                ui.label(RichText::new(txt).small().weak());
                             }
                         });
                     }

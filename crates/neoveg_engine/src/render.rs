@@ -1020,6 +1020,101 @@ pub fn run_with_options(
     Ok(())
 }
 
+/// Velocidade medida das últimas renderizações por formato, em pixels por
+/// segundo de relógio, para dizer antes de começar quanto uma renderização
+/// vai demorar. Fica em `<pasta do Neoveg>/velocidade_de_render.json`.
+fn render_speed_path() -> PathBuf {
+    crate::util::base_dir().join("velocidade_de_render.json")
+}
+
+fn load_render_speeds(path: &std::path::Path) -> std::collections::HashMap<String, f64> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Segundos que uma renderização de `frames` quadros `w`×`h` no `format`
+/// deve levar, pela velocidade das renderizações anteriores nesse formato.
+/// `None` sem histórico.
+pub fn estimate_render_secs(format: RenderFormat, frames: u64, w: u32, h: u32) -> Option<f64> {
+    estimate_from(
+        &load_render_speeds(&render_speed_path()),
+        format,
+        frames,
+        w,
+        h,
+    )
+}
+
+fn estimate_from(
+    speeds: &std::collections::HashMap<String, f64>,
+    format: RenderFormat,
+    frames: u64,
+    w: u32,
+    h: u32,
+) -> Option<f64> {
+    let pps = *speeds.get(format.name())?;
+    let secs = frames as f64 * f64::from(w.max(1)) * f64::from(h.max(1)) / pps;
+    (pps.is_finite() && pps > 0.0 && secs.is_finite()).then_some(secs)
+}
+
+/// Guarda a velocidade desta renderização (média com a anterior, para uma
+/// renderização atípica não mandar sozinha). Renderizações de menos de 2 s
+/// não contam: o tempo de abrir o codificador domina.
+fn record_render_speed(format: RenderFormat, frames: u64, w: u32, h: u32, wall_secs: f64) {
+    let path = render_speed_path();
+    let mut speeds = load_render_speeds(&path);
+    if !update_speed(&mut speeds, format, frames, w, h, wall_secs) {
+        return;
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&speeds) {
+        if let Err(e) = std::fs::write(&path, text) {
+            crate::util::log_warn(&format!("velocidade de renderização não gravada: {e}"));
+        }
+    }
+}
+
+fn update_speed(
+    speeds: &mut std::collections::HashMap<String, f64>,
+    format: RenderFormat,
+    frames: u64,
+    w: u32,
+    h: u32,
+    wall_secs: f64,
+) -> bool {
+    if !wall_secs.is_finite() || wall_secs < 2.0 || frames == 0 {
+        return false;
+    }
+    let pps = frames as f64 * f64::from(w.max(1)) * f64::from(h.max(1)) / wall_secs;
+    if !pps.is_finite() || pps <= 0.0 {
+        return false;
+    }
+    let v = speeds
+        .get(format.name())
+        .filter(|o| o.is_finite() && **o > 0.0)
+        .map_or(pps, |o| 0.5 * o + 0.5 * pps);
+    speeds.insert(format.name().to_string(), v);
+    true
+}
+
+/// Duração aproximada para mostrar ao usuário: "1 h 20 min", "12 min", "45 s".
+pub fn format_duration_estimate(secs: f64) -> String {
+    let s = if secs.is_finite() && secs > 0.0 {
+        secs.min(360_000.0).round() as u64
+    } else {
+        0
+    };
+    match s {
+        0..=59 => format!("{} s", s.max(1)),
+        60..=3599 => format!("{} min", (s + 30) / 60),
+        _ => {
+            let m = (s + 30) / 60;
+            format!("{} h {:02} min", m / 60, m % 60)
+        }
+    }
+}
+
 /// Escala `src` para `w`×`h` sem manter a proporção (sem faixas pretas).
 fn scale_frame_stretch(src: &Frame, w: usize, h: usize) -> Frame {
     crate::engine::video::resample_rect(
@@ -1575,6 +1670,7 @@ fn run_inner(
     #[cfg(not(windows))]
     let encoder = "—";
     let wall = t_start.elapsed().as_secs_f64().max(1e-6);
+    record_render_speed(s.format, n_frames, render_w as u32, render_h as u32, wall);
     crate::util::log_info(&format!(
         "render {}: {n_frames} quadros {}x{} em {wall:.1} s ({:.1} q/s); lotes paralelos {:.1} s, \
          codificação do vídeo {:.1} s, áudio {:.1} s; {} threads; codificador: {}",
@@ -2006,6 +2102,53 @@ mod wav_tests {
         run(&p, &cache, &s, &RenderProgress::default()).expect("render somente áudio cria pasta");
         assert!(out.exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Estimativa de tempo pela velocidade das renderizações anteriores.
+    #[test]
+    fn estimativa_de_tempo_pela_velocidade_anterior() {
+        let mut sp = std::collections::HashMap::new();
+        assert_eq!(
+            estimate_from(&sp, RenderFormat::Mp4H264, 100, 1920, 1080),
+            None
+        );
+        // 600 quadros 1080p em 60 s: 10 q/s
+        assert!(update_speed(
+            &mut sp,
+            RenderFormat::Mp4H264,
+            600,
+            1920,
+            1080,
+            60.0
+        ));
+        let t = estimate_from(&sp, RenderFormat::Mp4H264, 36_000, 1920, 1080).expect("estima");
+        assert!((t - 3600.0).abs() < 1e-6, "1 h de 10 q/s: {t}");
+        // média com a anterior: 20 q/s agora dá 15 q/s
+        assert!(update_speed(
+            &mut sp,
+            RenderFormat::Mp4H264,
+            1200,
+            1920,
+            1080,
+            60.0
+        ));
+        let t = estimate_from(&sp, RenderFormat::Mp4H264, 1500, 1920, 1080).expect("estima");
+        assert!((t - 100.0).abs() < 1e-6, "{t}");
+        // renderização curta ou inválida não conta
+        assert!(!update_speed(&mut sp, RenderFormat::Wav, 10, 2, 2, 0.5));
+        assert!(!update_speed(&mut sp, RenderFormat::Wav, 0, 2, 2, 10.0));
+        assert!(!update_speed(
+            &mut sp,
+            RenderFormat::Wav,
+            10,
+            2,
+            2,
+            f64::NAN
+        ));
+        assert_eq!(format_duration_estimate(45.0), "45 s");
+        assert_eq!(format_duration_estimate(12.0 * 60.0), "12 min");
+        assert_eq!(format_duration_estimate(80.0 * 60.0), "1 h 20 min");
+        assert_eq!(format_duration_estimate(f64::NAN), "1 s");
     }
 
     /// Opções de renderização do VEGAS: log de loudness ao lado do arquivo,
