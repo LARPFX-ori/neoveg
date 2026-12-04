@@ -542,7 +542,8 @@ pub fn advanced_backup_dir(
 }
 
 /// Grava um backup avançado com carimbo de data/hora (`kind` = `"auto"`, `"daily"` ou `"realtime"`),
-/// podando cópias excedentes conforme `max_keep`.
+/// podando cópias excedentes conforme `max_keep`. Cada tipo fica numa subpasta
+/// própria de `dir` (`auto/`, `realtime/`...), como no VEGAS Pro.
 pub fn write_advanced_backup(
     project: &Project,
     dir: &std::path::Path,
@@ -550,11 +551,12 @@ pub fn write_advanced_backup(
     kind: &str,
     max_keep: usize,
 ) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("Não foi possível criar pasta de backups: {e}"))?;
     let tag = backup_project_tag(project_path);
     let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
     let safe_kind = sanitize_backup_tag(kind);
+    let dir = &dir.join(&safe_kind);
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Não foi possível criar pasta de backups: {e}"))?;
     let filename = format!("{tag}__{safe_kind}__{stamp}.neoveg.bak");
     let dest = dir.join(&filename);
     let tmp = dir.join(format!("{filename}.tmp"));
@@ -601,7 +603,8 @@ fn prune_advanced_backups(dir: &std::path::Path, tag: &str, kind: &str, max_keep
     }
 }
 
-/// Lista backups avançados existentes em `dir` (mais recentes primeiro).
+/// Lista backups avançados existentes em `dir` e nas subpastas de cada tipo
+/// (mais recentes primeiro). Backups antigos, soltos em `dir`, também entram.
 pub fn list_advanced_backups(
     dir: &std::path::Path,
     filter_project: Option<&std::path::Path>,
@@ -610,8 +613,20 @@ pub fn list_advanced_backups(
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
+    // um nível só: a pasta e as subpastas dos tipos (§0.5)
+    let entries: Vec<std::fs::DirEntry> = rd
+        .flatten()
+        .flat_map(|e| {
+            let sub = e
+                .file_type()
+                .is_ok_and(|t| t.is_dir())
+                .then(|| std::fs::read_dir(e.path()).ok())
+                .flatten();
+            std::iter::once(e).chain(sub.into_iter().flat_map(|r| r.flatten()))
+        })
+        .collect();
     let mut out = Vec::new();
-    for ent in rd.flatten() {
+    for ent in entries {
         let p = ent.path();
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -745,6 +760,16 @@ mod tests {
         }
         let list = list_advanced_backups(&dir, Some(&proj_path));
         assert_eq!(list.len(), 2);
+        assert!(
+            list.iter()
+                .all(|b| b.path.parent() == Some(dir.join("auto").as_path())),
+            "cada tipo na sua subpasta"
+        );
+        // backup antigo, solto na pasta, continua aparecendo
+        let legado = dir.join("cena_01__auto__20260101_000000_000.neoveg.bak");
+        std::fs::write(&legado, b"{}").unwrap();
+        assert_eq!(list_advanced_backups(&dir, Some(&proj_path)).len(), 3);
+        std::fs::remove_file(&legado).unwrap();
         let removed = clear_advanced_backups(&dir, Some(&proj_path));
         assert_eq!(removed, 2);
         assert!(list_advanced_backups(&dir, Some(&proj_path)).is_empty());

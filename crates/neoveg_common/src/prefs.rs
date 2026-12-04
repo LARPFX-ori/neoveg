@@ -1561,8 +1561,9 @@ fn default_autosave_history_copies() -> usize {
     3
 }
 
+/// Uma cópia `.bak`, como o `.veg.bak` do VEGAS Pro; mais cópias nas Preferências.
 fn default_backup_copies() -> usize {
-    3
+    1
 }
 
 fn default_still_image_secs() -> f32 {
