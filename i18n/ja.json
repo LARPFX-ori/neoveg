@@ -3345,5 +3345,21 @@
   "MP4 H.264 720p Internet (taxa variável 3–6 Mbps + AAC)": "MP4 H.264 720p インターネット（可変ビットレート 3～6 Mbps + AAC）",
   "Taxa variável: média 3 Mbps, máxima 6 Mbps": "可変ビットレート：平均 3 Mbps、最大 6 Mbps",
   "MP4 H.264 gravação de tela (qualidade constante, arquivo menor)": "MP4 H.264 画面録画（品質固定、小さいファイル）",
-  "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores": "サイズは内容に応じて変わります。静止画面や会議ははるかに小さくなります"
+  "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores": "サイズは内容に応じて変わります。静止画面や会議ははるかに小さくなります",
+  "Arquivo de mídia grande": "大きなメディアファイル",
+  "{name} tem {size}. Arquivos grandes deixam a edição pesada. O que deseja fazer?": "{name} は {size} あります。大きなファイルは編集を重くします。どうしますか？",
+  "Criar uma cópia comprimida ao lado do original (MP4)": "元ファイルの横に圧縮コピーを作成（MP4）",
+  "Qualidade constante: o tamanho acompanha o conteúdo. O original não é alterado e a cópia entra na Mídia do Projeto.": "品質固定：サイズは内容に応じて変わります。元ファイルは変更されず、コピーはプロジェクトメディアに追加されます。",
+  "A cópia em MP4 usa o Media Foundation do Windows.": "MP4 コピーには Windows の Media Foundation を使用します。",
+  "Criar um proxy para editar": "編集用のプロキシを作成",
+  "Arquivo leve usado na prévia em Rascunho e Prévia; a renderização usa o original.": "ドラフトとプレビューの画質で使う軽いファイル。レンダリングは元ファイルを使います。",
+  "Não perguntar de novo": "今後は確認しない",
+  "Agora não": "今はしない",
+  "Comprimindo {name}...": "{name} を圧縮しています...",
+  "Cópia comprimida criada: {dst}": "圧縮コピーを作成しました: {dst}",
+  "Não foi possível comprimir {src}: {err}": "{src} を圧縮できませんでした: {err}",
+  "Vídeo grande ao importar:": "読み込み時の大きな動画：",
+  "Oferecer cópia comprimida e proxy a partir de": "次のサイズ以上で圧縮コピーとプロキシを提案",
+  "Oferecer cópia comprimida e proxy": "圧縮コピーとプロキシを提案",
+  "a partir de": "次のサイズ以上:"
 }

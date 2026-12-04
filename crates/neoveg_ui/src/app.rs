@@ -181,6 +181,11 @@ pub enum LoadMsg {
         result: Result<media::convert::Converted, String>,
         place: Option<PlaceTarget>,
     },
+    /// A cópia comprimida de um vídeo grande terminou (com sucesso ou não).
+    Compressed {
+        src: PathBuf,
+        result: Result<PathBuf, String>,
+    },
     Error(String),
 }
 
@@ -2917,6 +2922,7 @@ impl App {
                         None => {}
                     }
                     self.changed();
+                    self.maybe_offer_large_import(id);
                 }
                 LoadMsg::NestedRebuilt(r) => self.apply_nested_rebuilt(*r),
                 LoadMsg::Reloaded(id, r) => match r {
@@ -3043,6 +3049,9 @@ impl App {
                 }
                 LoadMsg::Converted { src, result, place } => {
                     self.on_converted(&src, result, place);
+                }
+                LoadMsg::Compressed { src, result } => {
+                    self.on_compressed(&src, result);
                 }
                 LoadMsg::Error(e) => {
                     let lang = self.lang();

@@ -1001,6 +1001,12 @@ pub struct Preferences {
     /// Duração padrão ao inserir imagem estática ou mídia gerada na timeline (`0.5..=60.0 s`).
     #[serde(default = "default_still_image_secs")]
     pub still_image_secs: f32,
+    /// Ao importar um vídeo grande, oferecer cópia comprimida e proxy.
+    #[serde(default = "default_true")]
+    pub large_import_offer: bool,
+    /// A partir de quantos MB um vídeo importado é "grande" (`100..=100_000`).
+    #[serde(default = "default_large_import_mb")]
+    pub large_import_mb: u32,
     /// Modo de rolagem automática da timeline durante a reprodução.
     #[serde(default)]
     pub playback_scroll: PlaybackScrollMode,
@@ -1566,6 +1572,10 @@ fn default_backup_copies() -> usize {
     1
 }
 
+fn default_large_import_mb() -> u32 {
+    1500
+}
+
 fn default_still_image_secs() -> f32 {
     5.0
 }
@@ -1679,6 +1689,8 @@ impl Default for Preferences {
             project_backup_enabled: true,
             project_backup_copies: default_backup_copies(),
             still_image_secs: default_still_image_secs(),
+            large_import_offer: true,
+            large_import_mb: default_large_import_mb(),
             playback_scroll: PlaybackScrollMode::Page,
             timeline_mouse_scroll: TimelineMouseScroll::ZoomDefault,
             always_draw_marker_lines: true,
@@ -1798,6 +1810,7 @@ impl Preferences {
             self.still_image_secs = default_still_image_secs();
         }
         self.still_image_secs = self.still_image_secs.clamp(0.5, 60.0);
+        self.large_import_mb = self.large_import_mb.clamp(100, 100_000);
         if !self.cut_to_overlap_secs.is_finite() {
             self.cut_to_overlap_secs = default_cut_to_overlap_secs();
         }

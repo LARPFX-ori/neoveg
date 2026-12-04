@@ -1226,6 +1226,8 @@ pub struct Dialogs {
     edit_in_progress: bool,
     /// Arquivos aguardando confirmação para conversão.
     pub convert_offer: Option<crate::convert_dialog::ConvertOffer>,
+    /// Vídeos grandes recém-importados aguardando a escolha (comprimir/proxy).
+    pub large_import_offers: Vec<crate::large_import::LargeImportOffer>,
     /// Conversão em andamento.
     pub convert_job: Option<crate::convert_dialog::ConvertJob>,
     /// *Editar conjunto de botões visíveis* (botão Mais do cabeçalho de
@@ -1671,6 +1673,7 @@ impl App {
         self.render_window(ctx);
         self.render_progress_window(ctx);
         self.convert_windows(ctx);
+        self.large_import_window(ctx);
         self.header_buttons_window(ctx);
         self.event_buttons_window(ctx);
         self.customize_toolbar_window(ctx);
@@ -7395,6 +7398,30 @@ fn prefs_general(
                     .max_decimals(2),
             );
             ui.label(tr(lang, "segundos"));
+        },
+    );
+    prefs_row(
+        ui,
+        cx.label_w,
+        tr(lang, "Vídeo grande ao importar:"),
+        |ui| {
+            // duas linhas: numa só, a linha alargava o formulário e tirava o rodapé da janela
+            ui.vertical(|ui| {
+                ui.checkbox(
+                    &mut draft.large_import_offer,
+                    tr(lang, "Oferecer cópia comprimida e proxy"),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(tr(lang, "a partir de"));
+                    ui.add_enabled(
+                        draft.large_import_offer,
+                        egui::DragValue::new(&mut draft.large_import_mb)
+                            .range(100..=100_000)
+                            .speed(10.0)
+                            .suffix(" MB"),
+                    );
+                });
+            });
         },
     );
 

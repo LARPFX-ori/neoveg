@@ -39,6 +39,7 @@ mod hand;
 mod icons;
 pub mod integrations_ui;
 mod kf_window;
+mod large_import;
 pub mod layout;
 mod pan_crop_geom;
 mod pan_crop_window;
