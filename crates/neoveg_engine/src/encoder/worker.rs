@@ -683,7 +683,6 @@ fn encode_single_output(
         rate_control: job.rate_control,
         video_max_bitrate_kbps: job.video_max_bitrate_kbps,
         video_quality: job.video_quality,
-        ..RenderSettings::default()
     };
     let opts = RenderOptions {
         fps_override: Some(fps),
