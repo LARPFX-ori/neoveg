@@ -450,7 +450,7 @@ fn build_stream(
 /// Áudio em disco sob o cursor `t`, com o quadro de cada um, para aquecer o
 /// cache antes de tocar (`AudioData::warm`) sem segurar o estado compartilhado
 /// enquanto lê o disco.
-// shortcut: só as trilhas do projeto atual; sequências aninhadas aquecem ao tocar
+// sequências aninhadas não precisam: o áudio delas é mixado antes, na memória
 pub fn audio_to_warm(
     project: &Project,
     audio: &HashMap<Id, Arc<AudioData>>,

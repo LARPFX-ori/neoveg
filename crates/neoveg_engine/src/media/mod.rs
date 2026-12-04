@@ -1157,7 +1157,7 @@ fn load_entry_inner(
                     audio: None,
                 }
             } else if SYSTEM_CONTAINER_EXTS.contains(&ext.as_str()) {
-                load_system_container(&p, item)?
+                load_system_container(&p, item, &mut warning)?
             } else if ext == "mid" || ext == "midi" {
                 let clip = crate::midi::load_smf_file(&p).map_err(anyhow::Error::msg)?;
                 let notes_n = clip.notes.len();
@@ -1171,6 +1171,7 @@ fn load_entry_inner(
                     audio: Some(Arc::new(a)),
                 }
             } else {
+                // shortcut: WAV/FLAC/MP3 cortados no limite de 2 h só avisam no log, não na barra de status; passar o aviso por decode_file se alguém reclamar
                 let a = audio::decode_file(&p)?;
                 item.has_audio = true;
                 let dur = a.duration();
@@ -1523,8 +1524,19 @@ pub fn import_sequence(first: &Path, fps: FrameRate) -> Result<Imported> {
     Ok(imp)
 }
 
-fn load_system_container(p: &Path, item: &mut MediaItem) -> Result<MediaEntry> {
+fn load_system_container(
+    p: &Path,
+    item: &mut MediaItem,
+    warning: &mut Option<String>,
+) -> Result<MediaEntry> {
     let loaded = system::open_media(p)?;
+    if loaded.audio_truncated {
+        // sem espaço em disco, sem memória ou no limite de 2 h: o usuário precisa saber
+        *warning = Some(format!(
+            "{}: o áudio foi cortado (pouco espaço em disco ou memória, ou passa de 2 h); veja logs/neoveg.log",
+            item.name
+        ));
+    }
     let backend = loaded.backend;
     let audio = loaded.audio.map(Arc::new);
     item.has_audio = audio.is_some();
