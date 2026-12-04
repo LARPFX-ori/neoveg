@@ -5413,7 +5413,7 @@ impl App {
                     .collect();
                 let (only_fav, match_proj) = (r.only_favorites, r.match_project);
                 let passes = |t: &TemplateView| {
-                    if only_fav && !favs.iter().any(|f| *f == t.id) {
+                    if only_fav && !favs.contains(&t.id) {
                         return false;
                     }
                     if match_proj && !t.matches {
@@ -5508,7 +5508,7 @@ impl App {
                                 );
                             } else {
                                 for t in matching {
-                                    let is_fav = favs.iter().any(|f| *f == t.id);
+                                    let is_fav = favs.contains(&t.id);
                                     let selected = r.template_id == t.id && r.format == t.format;
                                     ui.horizontal(|ui| {
                                         if ui
