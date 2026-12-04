@@ -6463,6 +6463,11 @@ impl App {
         self.show_welcome_overlay(ctx);
         self.show_splash_overlay(ctx);
         self.autosave();
+        // áudio de sequência aninhada mixado em segundo plano: vai para a reprodução
+        if self.media.take_nested_audio_ready() {
+            let audio_map = self.media.audio_map();
+            crate::util::lock(&self.audio.shared).audio = audio_map;
+        }
         let audio_err = crate::util::lock(&self.audio.shared).error.take();
         if let Some(e) = audio_err {
             self.set_status(e);

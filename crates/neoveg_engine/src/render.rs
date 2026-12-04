@@ -962,6 +962,8 @@ pub fn run_with_options(
     if s.end <= s.start {
         bail!("intervalo de renderização vazio");
     }
+    // o áudio de sequências aninhadas é mixado em segundo plano: espera ficar pronto
+    media.wait_nested_audio();
     let fps = opts.fps_override.unwrap_or(p.settings.fps);
     let sr = sanitize_render_sr(p.settings.sample_rate);
     let dur = (s.end - s.start).0 as i128;
