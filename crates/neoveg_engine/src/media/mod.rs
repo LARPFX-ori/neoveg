@@ -317,7 +317,7 @@ fn mix_nested_audio(
     let mut blk = vec![0.0f32; chunk * 2];
     let mut pos = 0usize;
     while pos < capped_samples {
-        if pos % (chunk * 64) == 0 && !cache.nested_gen_is(id, gen) {
+        if pos.is_multiple_of(chunk * 64) && !cache.nested_gen_is(id, gen) {
             return;
         }
         let n = (capped_samples - pos).min(chunk);
