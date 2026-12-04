@@ -7820,6 +7820,70 @@ impl App {
     }
 
     #[allow(clippy::needless_range_loop)]
+    /// Tomada em gravação na trilha armada: o trecho já gravado, com a forma de
+    /// onda crescendo enquanto grava (como no VEGAS Pro).
+    fn draw_live_recording(&self, painter: &egui::Painter, lane: Rect, ti: usize) {
+        let Some(rec) = &self.recorder else {
+            return;
+        };
+        let Some(t) = self.project.tracks.get(ti) else {
+            return;
+        };
+        if !self.recorder_tracks.contains(&t.id) {
+            return;
+        }
+        let per_sec = neoveg_engine::playback::REC_WAVE_PER_SEC as f64;
+        let start = rec.start_cursor();
+        let secs = rec.frames_written() as f64 / f64::from(rec.sample_rate.max(1));
+        let left = lane.left();
+        let x0 = self.tl.t2x(start, left).max(lane.left());
+        let x1 = self
+            .tl
+            .t2x(start + Ticks::from_secs_f64_clamped(secs), left)
+            .min(lane.right());
+        if x1 <= x0 {
+            return;
+        }
+        let r = Rect::from_min_max(pos2(x0, lane.top() + 1.0), pos2(x1, lane.bottom() - 1.0));
+        painter.rect_filled(r, 2.0, self.theme.tl_sel_band);
+        painter.rect_stroke(
+            r,
+            2.0,
+            Stroke::new(1.0_f32, Color32::from_rgb(200, 60, 60)),
+            egui::StrokeKind::Inside,
+        );
+        // um pico por pixel visível
+        let pps = f64::from(self.tl.px_per_sec.max(1e-3));
+        let first_x = self.tl.t2x(start, left);
+        let i0 = (((x0 - first_x) as f64 / pps) * per_sec).max(0.0) as usize;
+        let i1 = (((x1 - first_x) as f64 / pps) * per_sec).ceil() as usize + 1;
+        let wave = rec.waveform(i0..i1);
+        if wave.is_empty() {
+            return;
+        }
+        let mid = r.center().y;
+        let half = r.height() * 0.45;
+        let col = self.theme.text_primary;
+        let mut x = x0.floor();
+        while x < x1 {
+            let a = ((((x - first_x) as f64 / pps) * per_sec) as usize).saturating_sub(i0);
+            let b = (((((x + 1.0 - first_x) as f64 / pps) * per_sec) as usize).saturating_sub(i0))
+                .max(a + 1);
+            let pk = wave
+                .get(a.min(wave.len())..b.min(wave.len()))
+                .and_then(|s| s.iter().copied().reduce(f32::max))
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            if pk > 0.0 {
+                painter.line_segment(
+                    [pos2(x, mid - pk * half), pos2(x, mid + pk * half)],
+                    Stroke::new(1.0_f32, col),
+                );
+            }
+            x += 1.0;
+        }
+    }
+
     fn draw_lanes(&mut self, ui: &mut egui::Ui, lanes: Rect, rows: &TimelineRows) {
         let layout = &rows.track_rects;
         let painter = ui.painter_at(lanes);
@@ -7896,6 +7960,7 @@ impl App {
                 ],
                 Stroke::new(1.0_f32, self.theme.border),
             );
+            self.draw_live_recording(&painter, lane, ti);
             let track = self.project.tracks[ti].clone();
             let muted = track.mute;
             let xfades = neoveg_engine::crossfade::track_crossfades(&track, true);
@@ -9028,11 +9093,10 @@ impl App {
             }
         }
         // trilhas de barramentos auxiliares (B)
-        for bi in 0..rows.bus_rects.len() {
+        for (bi, &(y0, h)) in rows.bus_rects.iter().enumerate() {
             let Some(bus) = self.project.audio_buses.get(bi) else {
                 break;
             };
-            let (y0, h) = rows.bus_rects[bi];
             if y0 + h < lanes.top() || y0 > lanes.bottom() {
                 continue;
             }
