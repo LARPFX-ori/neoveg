@@ -863,7 +863,12 @@ fn kittest_neoveg_encoder_fluxo_completo() {
     }
 
     // Abre Configurações de Exportação e valida alternância para Alto Contraste AAA
-    harness.get_by_label("Configurações...").click();
+    // agora no menu "Mais" da Fila (o resto vai no botão direito)
+    harness.get_by_label("Mais ▾").click();
+    harness.run_steps(2);
+    harness
+        .get_by_label("Configurações de exportação...")
+        .click();
     harness.run_steps(3);
     assert!(harness.query_by_label("Cortar Origem (Crop)").is_some());
     {
