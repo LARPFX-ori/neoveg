@@ -3359,5 +3359,7 @@
   "Cópia comprimida criada: {dst}": "Compressed copy created: {dst}",
   "Não foi possível comprimir {src}: {err}": "Could not compress {src}: {err}",
   "Vídeo grande ao importar:": "Large video on import:",
-  "Oferecer cópia comprimida e proxy a partir de": "Offer a compressed copy and proxy from"
+  "Oferecer cópia comprimida e proxy a partir de": "Offer a compressed copy and proxy from",
+  "Oferecer cópia comprimida e proxy": "Offer compressed copy and proxy",
+  "a partir de": "from"
 }

@@ -3359,5 +3359,7 @@
   "Cópia comprimida criada: {dst}": "Cópia comprimida criada: {dst}",
   "Não foi possível comprimir {src}: {err}": "Não foi possível comprimir {src}: {err}",
   "Vídeo grande ao importar:": "Vídeo grande ao importar:",
-  "Oferecer cópia comprimida e proxy a partir de": "Oferecer cópia comprimida e proxy a partir de"
+  "Oferecer cópia comprimida e proxy a partir de": "Oferecer cópia comprimida e proxy a partir de",
+  "Oferecer cópia comprimida e proxy": "Oferecer cópia comprimida e proxy",
+  "a partir de": "a partir de"
 }

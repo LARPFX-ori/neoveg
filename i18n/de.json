@@ -3359,5 +3359,7 @@
   "Cópia comprimida criada: {dst}": "Komprimierte Kopie erstellt: {dst}",
   "Não foi possível comprimir {src}: {err}": "{src} konnte nicht komprimiert werden: {err}",
   "Vídeo grande ao importar:": "Großes Video beim Import:",
-  "Oferecer cópia comprimida e proxy a partir de": "Komprimierte Kopie und Proxy anbieten ab"
+  "Oferecer cópia comprimida e proxy a partir de": "Komprimierte Kopie und Proxy anbieten ab",
+  "Oferecer cópia comprimida e proxy": "Komprimierte Kopie und Proxy anbieten",
+  "a partir de": "ab"
 }

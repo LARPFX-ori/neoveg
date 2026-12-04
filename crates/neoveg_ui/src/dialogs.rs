@@ -7405,17 +7405,23 @@ fn prefs_general(
         cx.label_w,
         tr(lang, "Vídeo grande ao importar:"),
         |ui| {
-            ui.checkbox(
-                &mut draft.large_import_offer,
-                tr(lang, "Oferecer cópia comprimida e proxy a partir de"),
-            );
-            ui.add_enabled(
-                draft.large_import_offer,
-                egui::DragValue::new(&mut draft.large_import_mb)
-                    .range(100..=100_000)
-                    .speed(10.0)
-                    .suffix(" MB"),
-            );
+            // duas linhas: numa só, a linha alargava o formulário e tirava o rodapé da janela
+            ui.vertical(|ui| {
+                ui.checkbox(
+                    &mut draft.large_import_offer,
+                    tr(lang, "Oferecer cópia comprimida e proxy"),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(tr(lang, "a partir de"));
+                    ui.add_enabled(
+                        draft.large_import_offer,
+                        egui::DragValue::new(&mut draft.large_import_mb)
+                            .range(100..=100_000)
+                            .speed(10.0)
+                            .suffix(" MB"),
+                    );
+                });
+            });
         },
     );
 

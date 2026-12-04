@@ -3359,5 +3359,7 @@
   "Cópia comprimida criada: {dst}": "圧縮コピーを作成しました: {dst}",
   "Não foi possível comprimir {src}: {err}": "{src} を圧縮できませんでした: {err}",
   "Vídeo grande ao importar:": "読み込み時の大きな動画：",
-  "Oferecer cópia comprimida e proxy a partir de": "次のサイズ以上で圧縮コピーとプロキシを提案"
+  "Oferecer cópia comprimida e proxy a partir de": "次のサイズ以上で圧縮コピーとプロキシを提案",
+  "Oferecer cópia comprimida e proxy": "圧縮コピーとプロキシを提案",
+  "a partir de": "次のサイズ以上:"
 }
