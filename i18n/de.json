@@ -3360,6 +3360,16 @@
   "Não foi possível comprimir {src}: {err}": "{src} konnte nicht komprimiert werden: {err}",
   "Vídeo grande ao importar:": "Großes Video beim Import:",
   "Oferecer cópia comprimida e proxy a partir de": "Komprimierte Kopie und Proxy anbieten ab",
+  "Nenhuma pasta recente": "Keine zuletzt verwendeten Ordner",
+  "Pasta onde o projeto está salvo": "Ordner, in dem das Projekt gespeichert ist",
+  "Opções de renderização": "Renderoptionen",
+  "Renderizar somente a região de loop {range}": "Nur Loopbereich rendern {range}",
+  "Crie uma seleção de tempo na timeline para usar esta opção.": "Erstellen Sie eine Zeitauswahl in der Zeitleiste, um diese Option zu verwenden.",
+  "Esticar o vídeo para preencher o tamanho de saída (sem faixas pretas)": "Video auf Ausgabegröße strecken (ohne schwarze Balken)",
+  "Usar a rotação de saída do projeto": "Ausgaberotation des Projekts verwenden",
+  "O projeto não tem rotação de saída.": "Das Projekt hat keine Ausgaberotation.",
+  "Salvar log de loudness ao lado do arquivo": "Lautheitsprotokoll neben der Datei speichern",
+  "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Misst die Lautheit der Mischung und schreibt <name>_loud.txt in denselben Ordner.",
   "Oferecer cópia comprimida e proxy": "Komprimierte Kopie und Proxy anbieten",
   "a partir de": "ab"
 }

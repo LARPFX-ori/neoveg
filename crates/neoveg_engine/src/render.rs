@@ -490,6 +490,13 @@ pub struct RenderSettings {
     pub video_max_bitrate_kbps: u32,
     /// Qualidade do modo `RateControl::Quality` (1–100).
     pub video_quality: u8,
+    /// *Stretch video to fill output frame size (do not letterbox)*.
+    pub stretch_to_fill: bool,
+    /// *Use project output rotation setting*: desligado, o projeto sai sem a
+    /// rotação de saída (para conferir num monitor não girado).
+    pub use_output_rotation: bool,
+    /// *Save loudness log file next to media file* (`<nome>_loud.txt`).
+    pub loudness_log: bool,
 }
 
 impl Default for RenderSettings {
@@ -509,6 +516,9 @@ impl Default for RenderSettings {
             rate_control: RateControl::Constant,
             video_max_bitrate_kbps: 24_000,
             video_quality: 70,
+            stretch_to_fill: false,
+            use_output_rotation: true,
+            loudness_log: false,
         }
     }
 }
@@ -988,6 +998,103 @@ pub fn run_with_options(
     if s.end <= s.start {
         bail!("intervalo de renderização vazio");
     }
+    // sem a rotação de saída: o projeto sai como foi editado, sem girar
+    let unrotated;
+    let p = if !s.use_output_rotation
+        && p.settings.output_rotation != crate::model::OutputRotation::Deg0
+    {
+        let mut c = p.clone();
+        c.settings.output_rotation = crate::model::OutputRotation::Deg0;
+        unrotated = c;
+        &unrotated
+    } else {
+        p
+    };
+    run_inner(p, media, s, prog, opts)?;
+    if s.loudness_log && (s.include_audio || s.format.is_audio_only()) {
+        write_loudness_log(p, media, s, prog);
+    }
+    Ok(())
+}
+
+/// Escala `src` para `w`×`h` sem manter a proporção (sem faixas pretas).
+fn scale_frame_stretch(src: &Frame, w: usize, h: usize) -> Frame {
+    crate::engine::video::resample_rect(
+        src,
+        0.0,
+        0.0,
+        src.w as f32,
+        src.h as f32,
+        w,
+        h,
+        0.0,
+        0.0,
+        w as f32,
+        h as f32,
+    )
+}
+
+/// Caminho do log de loudness: mesma pasta e nome do arquivo + `_loud.txt`.
+pub fn loudness_log_path(out: &std::path::Path) -> PathBuf {
+    let stem = out
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "render".into());
+    out.with_file_name(format!("{stem}_loud.txt"))
+}
+
+/// Mede a loudness da mixagem renderizada (depois dos efeitos, antes do
+/// codec, como no VEGAS) e grava o resumo ao lado do arquivo. Uma falha só
+/// vai para o log: o arquivo renderizado já está pronto.
+// shortcut: só o resumo (integrado, LRA, picos); valores ao longo do tempo se pedirem
+fn write_loudness_log(p: &Project, media: &MediaCache, s: &RenderSettings, prog: &RenderProgress) {
+    let sr = sanitize_render_sr(p.settings.sample_rate);
+    let rep = match crate::engine::loudness::analyze_project_loudness(
+        p,
+        media,
+        Some((s.start, s.end)),
+        sr,
+        &prog.cancel,
+        None,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            crate::util::log_warn(&format!("log de loudness não gerado: {e}"));
+            return;
+        }
+    };
+    use crate::engine::loudness::{format_db, format_lufs};
+    let snap = &rep.snapshot;
+    let name = s
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let text = format!(
+        "Arquivo: {name}\nFormato: {}\nMedição: ITU-R BS.1770 / EBU R128 (estéreo)\n\
+         Loudness integrada: {}\nFaixa de loudness (LRA): {:.1} LU\n\
+         Momentânea máxima: {}\nCurto prazo máxima: {}\n\
+         Pico verdadeiro L: {}\nPico verdadeiro R: {}\n",
+        s.format.name(),
+        format_lufs(snap.integrated_lufs),
+        snap.loudness_range_lu,
+        format_lufs(rep.max_momentary_lufs),
+        format_lufs(rep.max_short_term_lufs),
+        format_db(snap.true_peak_dbtp[0], "dBTP"),
+        format_db(snap.true_peak_dbtp[1], "dBTP"),
+    );
+    if let Err(e) = std::fs::write(loudness_log_path(&s.path), text) {
+        crate::util::log_warn(&format!("log de loudness não gravado: {e}"));
+    }
+}
+
+fn run_inner(
+    p: &Project,
+    media: &MediaCache,
+    s: &RenderSettings,
+    prog: &RenderProgress,
+    opts: &RenderOptions,
+) -> Result<()> {
     // o áudio de sequências aninhadas é mixado em segundo plano: espera ficar pronto
     media.wait_nested_audio();
     let fps = opts.fps_override.unwrap_or(p.settings.fps);
@@ -1281,7 +1388,11 @@ pub fn run_with_options(
                         raw_f = hook(fi, out_t, raw_f);
                     }
                     if raw_f.w != render_w || raw_f.h != render_h {
-                        crate::engine::video::scale_frame_fit(&raw_f, render_w, render_h)
+                        if s.stretch_to_fill {
+                            scale_frame_stretch(&raw_f, render_w, render_h)
+                        } else {
+                            crate::engine::video::scale_frame_fit(&raw_f, render_w, render_h)
+                        }
                     } else {
                         raw_f
                     }
@@ -1855,5 +1966,48 @@ mod wav_tests {
         run(&p, &cache, &s, &RenderProgress::default()).expect("render somente áudio cria pasta");
         assert!(out.exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Opções de renderização do VEGAS: log de loudness ao lado do arquivo,
+    /// esticar sem faixas pretas e o nome do log.
+    #[test]
+    fn opcoes_de_renderizacao_do_vegas() {
+        assert_eq!(
+            loudness_log_path(std::path::Path::new("pasta/saida.mp4")),
+            std::path::Path::new("pasta").join("saida_loud.txt")
+        );
+        // esticar: um quadro 16x8 branco em 16x16 tem imagem na primeira linha;
+        // o encaixe deixa ali uma faixa preta (a borda bilinear escurece um pouco)
+        let src = Frame::filled(16, 8, [1.0, 1.0, 1.0, 1.0]);
+        let row0 = |f: &Frame| f.px.iter().take(f.w).map(|p| p[0]).sum::<f32>() / f.w as f32;
+        let st = scale_frame_stretch(&src, 16, 16);
+        assert_eq!((st.w, st.h), (16, 16));
+        assert!(row0(&st) > 0.4, "sem faixa preta: {}", row0(&st));
+        let fit = crate::engine::video::scale_frame_fit(&src, 16, 16);
+        assert!(row0(&fit) < 0.05, "o encaixe tem faixa: {}", row0(&fit));
+
+        let dir = std::env::temp_dir().join(format!("neoveg_loud_log_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = dir.join("som.wav");
+        let s = RenderSettings {
+            format: RenderFormat::Wav,
+            path: out.clone(),
+            start: Ticks::ZERO,
+            end: Ticks::from_secs_i64(1),
+            include_audio: true,
+            loudness_log: true,
+            ..RenderSettings::default()
+        };
+        run(
+            &Project::new_default(),
+            &MediaCache::default(),
+            &s,
+            &RenderProgress::default(),
+        )
+        .expect("render com log de loudness");
+        let log =
+            std::fs::read_to_string(dir.join("som_loud.txt")).expect("log ao lado do arquivo");
+        assert!(log.contains("som.wav") && log.contains("LUFS"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
