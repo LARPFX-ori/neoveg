@@ -1139,8 +1139,12 @@ impl App {
             }
             QueueAct::Skip => self.encoder.state.set_skipped(iid, sel_out, true),
             QueueAct::Reset => self.encoder.state.reset_status(iid, sel_out),
-            QueueAct::Up => self.encoder.state.move_item(iid, -1),
-            QueueAct::Down => self.encoder.state.move_item(iid, 1),
+            QueueAct::Up => {
+                self.encoder.state.move_item(iid, -1);
+            }
+            QueueAct::Down => {
+                self.encoder.state.move_item(iid, 1);
+            }
             QueueAct::Remove => {
                 if let Some(oid) = sel_out {
                     self.encoder.state.remove_output(iid, oid);
