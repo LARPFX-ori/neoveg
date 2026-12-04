@@ -1028,7 +1028,10 @@ impl App {
         apply_pref_defaults(&mut session.opts, &prefs);
         let media = Arc::new(MediaCache::default());
         media.configure_limits(prefs.frame_cache_cap, prefs.ram_preview_mb);
-        let audio = AudioOut::new(session.snapshot.clone());
+        let audio = AudioOut::with_device(
+            session.snapshot.clone(),
+            &prefs.audio_device.preferred_device,
+        );
         let repaint_ctx = egui_ctx.clone();
         let preview = Preview::new(
             media.clone(),
@@ -3581,6 +3584,7 @@ impl App {
             target_ids.clone(),
             self.cursor,
             out_wav,
+            &self.prefs.audio_device.preferred_input_device,
         ) {
             Ok(rec) => {
                 let msg = format!(

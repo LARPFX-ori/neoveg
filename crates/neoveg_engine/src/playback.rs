@@ -121,14 +121,82 @@ pub(crate) fn ensure_audio_com_keeper() {
 #[cfg(not(windows))]
 pub(crate) fn ensure_audio_com_keeper() {}
 
+/// Nomes das saídas e das entradas de áudio do sistema. Fica guardado por
+/// alguns segundos: consultar os dispositivos é lento demais para cada quadro
+/// da interface.
+pub fn audio_device_names() -> (Vec<String>, Vec<String>) {
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+    type Cached = Option<(Instant, Vec<String>, Vec<String>)>;
+    static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut c = crate::util::lock(cache);
+    if let Some((t, outs, ins)) = c.as_ref() {
+        if t.elapsed() < Duration::from_secs(5) {
+            return (outs.clone(), ins.clone());
+        }
+    }
+    ensure_audio_com_keeper();
+    let host = cpal::default_host();
+    let outs = device_list(host.output_devices())
+        .iter()
+        .filter_map(|d| d.name().ok())
+        .collect::<Vec<_>>();
+    let ins = device_list(host.input_devices())
+        .iter()
+        .filter_map(|d| d.name().ok())
+        .collect::<Vec<_>>();
+    *c = Some((Instant::now(), outs.clone(), ins.clone()));
+    (outs, ins)
+}
+
+/// O dispositivo de nome `preferred`, ou o padrão do sistema (nome vazio ou
+/// dispositivo que sumiu, ex.: fone desconectado); `true` quando caiu no padrão
+/// por não achar o preferido.
+fn device_list<I: Iterator<Item = cpal::Device>, E>(it: Result<I, E>) -> Vec<cpal::Device> {
+    it.map(Iterator::collect).unwrap_or_default()
+}
+
+fn pick_device(
+    devices: Vec<cpal::Device>,
+    default: Option<cpal::Device>,
+    preferred: &str,
+) -> (Option<cpal::Device>, bool) {
+    let preferred = preferred.trim();
+    if preferred.is_empty() {
+        return (default, false);
+    }
+    let found = devices
+        .into_iter()
+        .find(|x| x.name().is_ok_and(|n| n == preferred));
+    match found {
+        Some(d) => (Some(d), false),
+        None => (default, true),
+    }
+}
+
 impl AudioOut {
     pub fn new(project: Arc<Project>) -> Self {
+        Self::with_device(project, "")
+    }
+
+    /// Abre a saída de nome `preferred` (vazio = padrão do sistema).
+    pub fn with_device(project: Arc<Project>, preferred: &str) -> Self {
         ensure_audio_com_keeper();
         let mut sr = 48000;
         let mut device_name = "(sem dispositivo)".to_string();
         let mut error = None;
         let host = cpal::default_host();
-        let device = host.default_output_device();
+        let (device, missing) = pick_device(
+            device_list(host.output_devices()),
+            host.default_output_device(),
+            preferred,
+        );
+        if missing {
+            error = Some(format!(
+                "saída de áudio \"{preferred}\" não encontrada; usando a padrão do sistema"
+            ));
+        }
         let config = device.as_ref().and_then(|d| d.default_output_config().ok());
         if let Some(c) = &config {
             let raw_sr = c.sample_rate().0;
@@ -191,6 +259,39 @@ impl AudioOut {
 
     pub fn has_device(&self) -> bool {
         self._stream.is_some()
+    }
+
+    /// Troca a saída sem perder o projeto, o áudio carregado nem os ajustes de
+    /// monitoração (escurecer, mono, prévia). Para a reprodução.
+    pub fn reopen(&mut self, preferred: &str) {
+        let old = {
+            let s = crate::util::lock(&self.shared);
+            (
+                s.project.clone(),
+                s.audio.clone(),
+                s.dim,
+                s.mono_downmix,
+                s.preview_muted,
+                s.preview_bus_gain,
+                s.mixer.bypass_fx,
+                s.pos,
+            )
+        };
+        // fecha a saída antiga antes de abrir a nova (alguns drivers só deixam uma)
+        self._stream = None;
+        self.mixer_thread = None;
+        let fresh = Self::with_device(old.0, preferred);
+        {
+            let mut s = crate::util::lock(&fresh.shared);
+            s.audio = old.1;
+            s.dim = old.2;
+            s.mono_downmix = old.3;
+            s.preview_muted = old.4;
+            s.preview_bus_gain = old.5;
+            s.mixer.bypass_fx = old.6;
+            s.pos = old.7;
+        }
+        *self = fresh;
     }
 
     /// Posição que está sendo ouvida agora: a mixagem anda à frente do que o
@@ -1098,7 +1199,13 @@ struct RecCapture {
     /// ordem dos valores, então `fetch_max` funciona).
     peak: [AtomicU32; 2],
     stop: AtomicBool,
+    /// Forma de onda da tomada: um pico (|L|, |R| juntos) a cada 1/100 s,
+    /// escrito pela thread de gravação para a timeline desenhar ao vivo.
+    wave: Mutex<Vec<f32>>,
 }
+
+/// Picos da forma de onda ao vivo por segundo.
+pub const REC_WAVE_PER_SEC: u32 = 100;
 
 impl RecCapture {
     fn new(sample_rate: u32) -> Self {
@@ -1109,6 +1216,7 @@ impl RecCapture {
             dropped: AtomicU64::new(0),
             peak: [AtomicU32::new(0), AtomicU32::new(0)],
             stop: AtomicBool::new(false),
+            wave: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1127,6 +1235,9 @@ fn spawn_rec_writer(
             let mut epoch = 0;
             let mut written = 0u64;
             let mut failed = false;
+            let sr = crate::util::lock(&inner).sample_rate;
+            let bucket = (sr / REC_WAVE_PER_SEC).max(1) as usize;
+            let (mut in_bucket, mut bucket_peak) = (0usize, 0f32);
             loop {
                 let n = cap.ring.pop(&mut buf, &mut epoch) & !1;
                 if n == 0 {
@@ -1135,6 +1246,18 @@ fn spawn_rec_writer(
                     }
                     std::thread::park_timeout(std::time::Duration::from_millis(5));
                     continue;
+                }
+                let mut done = Vec::new();
+                for fr in buf[..n].as_chunks::<2>().0 {
+                    bucket_peak = bucket_peak.max(fr[0].abs()).max(fr[1].abs());
+                    in_bucket += 1;
+                    if in_bucket == bucket {
+                        done.push(bucket_peak);
+                        (in_bucket, bucket_peak) = (0, 0.0);
+                    }
+                }
+                if !done.is_empty() {
+                    crate::util::lock(&cap.wave).extend(done);
                 }
                 if failed {
                     continue;
@@ -1178,13 +1301,20 @@ impl AudioRecorder {
         target_tracks: Vec<Id>,
         start_cursor: Ticks,
         out_path: PathBuf,
+        preferred_input: &str,
     ) -> Result<Self, String> {
         if target_tracks.is_empty() {
             return Err("Nenhuma faixa de áudio armada para gravação.".into());
         }
         ensure_audio_com_keeper();
         let host = cpal::default_host();
-        let device = host.default_input_device().ok_or_else(|| {
+        // entrada que sumiu (microfone desconectado): grava pela padrão
+        let (device, _) = pick_device(
+            device_list(host.input_devices()),
+            host.default_input_device(),
+            preferred_input,
+        );
+        let device = device.ok_or_else(|| {
             "Nenhum dispositivo de entrada de áudio (microfone) encontrado.".to_string()
         })?;
         let device_name = device.name().unwrap_or_else(|_| "Entrada de áudio".into());
@@ -1360,6 +1490,19 @@ impl AudioRecorder {
         })
     }
 
+    /// Onde a tomada começa na timeline.
+    pub fn start_cursor(&self) -> Ticks {
+        crate::util::lock(&self.inner).start_cursor
+    }
+
+    /// Picos da forma de onda gravada até agora, `REC_WAVE_PER_SEC` por segundo
+    /// (só a fatia `range`, para a interface não copiar a tomada inteira).
+    pub fn waveform(&self, range: std::ops::Range<usize>) -> Vec<f32> {
+        let w = crate::util::lock(&self.cap.wave);
+        let end = range.end.min(w.len());
+        w.get(range.start.min(end)..end).unwrap_or(&[]).to_vec()
+    }
+
     /// Quantos quadros de áudio já foram gravados e qual a duração aproximada.
     pub fn frames_written(&self) -> u64 {
         self.cap.captured.load(Ordering::Relaxed)
@@ -1457,6 +1600,31 @@ mod tests {
         assert_eq!(decoded.sample_rate, 48000);
         assert_eq!(decoded.samples.len() / 2, clip.frames_written as usize);
         assert!(decoded.samples.iter().all(|s| s.is_finite()));
+        let _ = std::fs::remove_file(&clip.path);
+    }
+
+    /// Forma de onda ao vivo da gravação: um pico a cada 1/100 s, na ordem,
+    /// com o valor do trecho; a fatia pedida fora do fim não falha.
+    #[test]
+    fn gravador_monta_a_forma_de_onda_ao_vivo() {
+        let out_wav =
+            std::env::temp_dir().join(format!("neoveg_rec_wave_{}.wav", std::process::id()));
+        let rec = AudioRecorder::start_synthetic(vec![1], Ticks::ZERO, out_wav, 48_000)
+            .expect("gravador");
+        // 0,1 s em 0,25 e 0,1 s em 0,75
+        rec.push_stereo(&[0.25; 4800 * 2]);
+        rec.push_stereo(&[-0.75; 4800 * 2]);
+        let t0 = std::time::Instant::now();
+        while rec.waveform(0..100).len() < 20 && t0.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let w = rec.waveform(0..100);
+        assert_eq!(w.len(), 20, "100 picos por segundo");
+        assert!(w[..10].iter().all(|v| (*v - 0.25).abs() < 1e-6));
+        assert!(w[10..].iter().all(|v| (*v - 0.75).abs() < 1e-6));
+        assert_eq!(rec.waveform(15..18).len(), 3);
+        assert!(rec.waveform(500..900).is_empty());
+        let clip = rec.stop().expect("fecha");
         let _ = std::fs::remove_file(&clip.path);
     }
 
