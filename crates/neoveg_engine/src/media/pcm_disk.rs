@@ -889,11 +889,12 @@ mod tests {
         // alterado com o projeto aberto: silêncio, não ruído do arquivo novo
         let p = dir.join("muda.wav");
         std::fs::write(&p, wave(2, 16, 1, &s16)).expect("grava");
+        // nada lido ainda além dos picos (que não passam pelo cache)
         let a = open_source(&p, 0).expect("abre").expect("direto");
-        assert_ne!(a.frame(5), (0.0, 0.0));
         let mut outro = wave(2, 16, 1, &s16);
         outro.extend([0u8; 64]);
         std::fs::write(&p, outro).expect("regrava");
+        assert_eq!(a.frame(5), (0.0, 0.0));
         assert_eq!(a.frame(CHUNK_FRAMES + 5), (0.0, 0.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
