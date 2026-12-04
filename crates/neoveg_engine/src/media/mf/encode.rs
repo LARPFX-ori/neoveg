@@ -518,6 +518,55 @@ impl MfSinkEncoder {
         Ok(())
     }
 
+    /// Codificador de vídeo que o Media Foundation escolheu: nome (ou CLSID)
+    /// e se é de hardware. Para o diagnóstico da renderização no log.
+    pub fn video_encoder_info(&self) -> Option<(String, bool)> {
+        use windows::Win32::Media::MediaFoundation::{
+            IMFSinkWriterEx, IMFTransform, MFT_ENUM_HARDWARE_URL_Attribute,
+            MFT_FRIENDLY_NAME_Attribute, MFT_TRANSFORM_CLSID_Attribute, MFT_CATEGORY_VIDEO_ENCODER,
+        };
+        let writer = self.writer.as_ref()?;
+        let idx = self.video_stream?;
+        let ex: IMFSinkWriterEx = writer.cast().ok()?;
+        let mut mft: Option<IMFTransform> = None;
+        for i in 0..8u32 {
+            let mut cat = GUID::zeroed();
+            let mut t: Option<IMFTransform> = None;
+            // SAFETY: ponteiros válidos na pilha; o sink writer já começou a escrever.
+            if unsafe { ex.GetTransformForStream(idx, i, &mut cat, &mut t) }.is_err() {
+                break;
+            }
+            if cat == MFT_CATEGORY_VIDEO_ENCODER {
+                mft = t;
+                break;
+            }
+        }
+        // SAFETY: atributos do MFT válido.
+        let attrs = unsafe { mft?.GetAttributes() }.ok()?;
+        // SAFETY: consulta de tamanho de texto num IMFAttributes válido.
+        let hw = unsafe { attrs.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute) }.is_ok();
+        let mut buf = [0u16; 256];
+        let mut len = 0u32;
+        // SAFETY: buffer na pilha com o tamanho informado.
+        let name = if unsafe {
+            attrs.GetString(
+                &MFT_FRIENDLY_NAME_Attribute,
+                &mut buf,
+                Some(&mut len as *mut u32),
+            )
+        }
+        .is_ok()
+        {
+            String::from_utf16_lossy(buf.get(..len as usize).unwrap_or(&[]))
+        } else {
+            // SAFETY: leitura de GUID num IMFAttributes válido.
+            unsafe { attrs.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }
+                .map(|g| format!("{g:?}"))
+                .unwrap_or_else(|_| "desconhecido".into())
+        };
+        Some((name, hw))
+    }
+
     pub fn finish(mut self) -> Result<()> {
         let writer = self
             .writer
