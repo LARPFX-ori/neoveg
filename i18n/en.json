@@ -3371,5 +3371,6 @@
   "Salvar log de loudness ao lado do arquivo": "Save loudness log file next to media file",
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "Measures the loudness of the mix and writes <name>_loud.txt in the same folder.",
   "Oferecer cópia comprimida e proxy": "Offer compressed copy and proxy",
-  "a partir de": "from"
+  "a partir de": "from",
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render project.neoveg output.mp4 <rate>  video rate: constant:KBPS, variable:AVG:MAX (kbps) or quality:1-100"
 }

@@ -3371,5 +3371,6 @@
   "Salvar log de loudness ao lado do arquivo": "ラウドネスログをファイルの横に保存",
   "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.": "ミックスのラウドネスを測定し、同じフォルダーに <名前>_loud.txt を書き込みます。",
   "Oferecer cópia comprimida e proxy": "圧縮コピーとプロキシを提案",
-  "a partir de": "次のサイズ以上:"
+  "a partir de": "次のサイズ以上:",
+  "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100": "  neoveg --render project.neoveg output.mp4 <レート>  映像レート: constant:KBPS、variable:平均:最大 (kbps)、quality:1-100"
 }
