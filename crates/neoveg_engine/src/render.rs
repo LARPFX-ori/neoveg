@@ -1374,15 +1374,9 @@ fn run_inner(
         .source_size
         .map(|(sw, sh)| (sw.max(2) as usize, sh.max(2) as usize))
         .unwrap_or((render_w, render_h));
-    while i < n_frames {
-        if prog.cancel.load(Ordering::Relaxed) {
-            bail!("cancelado");
-        }
-        wait_if_paused(prog, opts.pause.as_deref())?;
-        let b_end = (i + batch).min(n_frames);
-        // renderiza e codifica um lote de quadros em paralelo
-        let t0 = std::time::Instant::now();
-        let encoded: Vec<Result<Vec<u8>>> = (i..b_end)
+    // monta um lote de quadros em paralelo (decodificar, compor, converter)
+    let compute = |from: u64, to: u64| -> Vec<Result<Vec<u8>>> {
+        (from..to)
             .into_par_iter()
             .map(|fi| {
                 let out_t = s.start + fps.frame_to_ticks(fi as i64);
@@ -1483,8 +1477,10 @@ fn run_inner(
                     }
                 }
             })
-            .collect();
-        t_frames += t0.elapsed();
+            .collect()
+    };
+    // grava um lote em ordem: vídeo no codificador e o áudio, nesta thread
+    let mut write_batch = |i: u64, encoded: Vec<Result<Vec<u8>>>| -> Result<()> {
         for (k, data) in encoded.into_iter().enumerate() {
             let fi = i + k as u64;
             let data = data?;
@@ -1562,7 +1558,45 @@ fn run_inner(
             t_audio += ta.elapsed();
             prog.done.store(fi + 1, Ordering::Relaxed);
         }
-        i = b_end;
+        Ok(())
+    };
+    // enquanto esta thread grava um lote, outra já monta o seguinte: gravar
+    // (codificador e áudio, sequenciais) deixava os outros núcleos parados
+    let mut pending: Option<(u64, Vec<Result<Vec<u8>>>)> = None;
+    while i < n_frames || pending.is_some() {
+        if prog.cancel.load(Ordering::Relaxed) {
+            bail!("cancelado");
+        }
+        wait_if_paused(prog, opts.pause.as_deref())?;
+        let b_end = (i + batch).min(n_frames);
+        let has_next = i < n_frames;
+        let (next, written) = std::thread::scope(|sc| {
+            let job = has_next.then(|| {
+                sc.spawn(|| {
+                    let t0 = std::time::Instant::now();
+                    let v = compute(i, b_end);
+                    (v, t0.elapsed())
+                })
+            });
+            let written = match pending.take() {
+                Some((start, enc)) => write_batch(start, enc),
+                None => Ok(()),
+            };
+            (job.map(|j| j.join()), written)
+        });
+        written?;
+        match next {
+            Some(Ok((enc, dt))) => {
+                t_frames += dt;
+                pending = Some((i, enc));
+            }
+            // §0.6: um pânico ao montar os quadros vira erro, sem derrubar o programa
+            Some(Err(_)) => bail!("falha interna ao montar os quadros da renderização"),
+            None => {}
+        }
+        if has_next {
+            i = b_end;
+        }
     }
     #[cfg(windows)]
     let encoder = match &sink {
