@@ -533,7 +533,9 @@ impl MfSinkEncoder {
             let mut cat = GUID::zeroed();
             let mut t: Option<IMFTransform> = None;
             // SAFETY: ponteiros válidos na pilha; o sink writer já começou a escrever.
-            if unsafe { ex.GetTransformForStream(idx, i, &mut cat, &mut t) }.is_err() {
+            if unsafe { ex.GetTransformForStream(idx, i, Some(&mut cat as *mut GUID), &mut t) }
+                .is_err()
+            {
                 break;
             }
             if cat == MFT_CATEGORY_VIDEO_ENCODER {

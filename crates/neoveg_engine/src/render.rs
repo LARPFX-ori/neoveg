@@ -1565,11 +1565,12 @@ fn run_inner(
     let encoder = match &sink {
         Sink::Mf(wr) => wr
             .video_encoder_info()
-            .map(|(n, hw)| format!("{n} ({})", if hw { "hardware" } else { "software" })),
-        _ => None,
+            .map(|(n, hw)| format!("{n} ({})", if hw { "hardware" } else { "software" }))
+            .unwrap_or_else(|| "—".into()),
+        _ => "—".to_string(),
     };
     #[cfg(not(windows))]
-    let encoder: Option<String> = None;
+    let encoder = "—";
     let wall = t_start.elapsed().as_secs_f64().max(1e-6);
     crate::util::log_info(&format!(
         "render {}: {n_frames} quadros {}x{} em {wall:.1} s ({:.1} q/s); lotes paralelos {:.1} s, \
@@ -1582,7 +1583,7 @@ fn run_inner(
         t_video.as_secs_f64(),
         t_audio.as_secs_f64(),
         rayon::current_num_threads(),
-        encoder.unwrap_or_else(|| "—".into()),
+        encoder,
     ));
     match sink {
         Sink::Avi(wr) => (*wr).finish()?,
