@@ -3412,5 +3412,17 @@
   "— (aparece depois da primeira renderização neste formato)": "— (affiché après le premier rendu dans ce format)",
   "{elapsed} decorrido | faltam {eta}": "{elapsed} écoulé | reste {eta}",
   " | termina às {at}": " | se termine à {at}",
-  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Durée estimée d'après la vitesse des derniers rendus dans ce format."
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Durée estimée d'après la vitesse des derniers rendus dans ce format.",
+  "Matiz × Matiz": "Teinte / Teinte",
+  "Matiz × Saturação": "Teinte / Saturation",
+  "Matiz × Luminância": "Teinte / Luminance",
+  "LUT de Câmera": "LUT caméra",
+  "LUT de Look": "LUT de style",
+  "Sombras": "Ombres",
+  "Médios": "Tons moyens",
+  "Realces": "Hautes lumières",
+  "Balanço de branco": "Balance des blancs",
+  "Curvas de Cor": "Courbes de couleur",
+  "Curvas HSL": "Courbes TSL",
+  "Arraste na roda para ajustar cor; duplo clique zera": "Faites glisser sur la roue pour ajuster la couleur ; double-clic réinitialise"
 }

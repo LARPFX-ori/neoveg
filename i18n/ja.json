@@ -3412,5 +3412,17 @@
   "— (aparece depois da primeira renderização neste formato)": "—（この形式で一度レンダリングすると表示されます）",
   "{elapsed} decorrido | faltam {eta}": "経過 {elapsed} | 残り {eta}",
   " | termina às {at}": " | {at} に終了",
-  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "この形式の最近のレンダリング速度に基づく推定時間です。"
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "この形式の最近のレンダリング速度に基づく推定時間です。",
+  "Matiz × Matiz": "色相 vs 色相",
+  "Matiz × Saturação": "色相 vs 彩度",
+  "Matiz × Luminância": "色相 vs 輝度",
+  "LUT de Câmera": "カメラ LUT",
+  "LUT de Look": "ルック LUT",
+  "Sombras": "シャドウ",
+  "Médios": "ミッドトーン",
+  "Realces": "ハイライト",
+  "Balanço de branco": "ホワイトバランス",
+  "Curvas de Cor": "カラーカーブ",
+  "Curvas HSL": "HSL カーブ",
+  "Arraste na roda para ajustar cor; duplo clique zera": "ホイールをドラッグして色を調整（ダブルクリックでリセット）"
 }

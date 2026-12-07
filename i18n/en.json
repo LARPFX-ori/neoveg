@@ -3412,5 +3412,17 @@
   "— (aparece depois da primeira renderização neste formato)": "— (shown after the first render in this format)",
   "{elapsed} decorrido | faltam {eta}": "{elapsed} elapsed | {eta} left",
   " | termina às {at}": " | finishes at {at}",
-  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Estimated time based on the speed of recent renders in this format."
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Estimated time based on the speed of recent renders in this format.",
+  "Matiz × Matiz": "Hue vs. Hue",
+  "Matiz × Saturação": "Hue vs. Saturation",
+  "Matiz × Luminância": "Hue vs. Luminance",
+  "LUT de Câmera": "Camera LUT",
+  "LUT de Look": "Look LUT",
+  "Sombras": "Shadows",
+  "Médios": "Midtones",
+  "Realces": "Highlights",
+  "Balanço de branco": "White Balance",
+  "Curvas de Cor": "Color Curves",
+  "Curvas HSL": "HSL Curves",
+  "Arraste na roda para ajustar cor; duplo clique zera": "Drag on wheel to adjust color; double-click resets"
 }

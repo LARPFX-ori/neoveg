@@ -3412,5 +3412,17 @@
   "— (aparece depois da primeira renderização neste formato)": "— (aparece depois da primeira renderização neste formato)",
   "{elapsed} decorrido | faltam {eta}": "{elapsed} decorrido | faltam {eta}",
   " | termina às {at}": " | termina às {at}",
-  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Tempo estimado pela velocidade das últimas renderizações neste formato."
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Tempo estimado pela velocidade das últimas renderizações neste formato.",
+  "Matiz × Matiz": "Matiz × Matiz",
+  "Matiz × Saturação": "Matiz × Saturação",
+  "Matiz × Luminância": "Matiz × Luminância",
+  "LUT de Câmera": "LUT de Câmera",
+  "LUT de Look": "LUT de Look",
+  "Sombras": "Sombras",
+  "Médios": "Médios",
+  "Realces": "Realces",
+  "Balanço de branco": "Balanço de branco",
+  "Curvas de Cor": "Curvas de Cor",
+  "Curvas HSL": "Curvas HSL",
+  "Arraste na roda para ajustar cor; duplo clique zera": "Arraste na roda para ajustar cor; duplo clique zera"
 }

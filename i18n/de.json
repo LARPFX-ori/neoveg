@@ -3412,5 +3412,17 @@
   "— (aparece depois da primeira renderização neste formato)": "— (erscheint nach dem ersten Rendering in diesem Format)",
   "{elapsed} decorrido | faltam {eta}": "{elapsed} vergangen | noch {eta}",
   " | termina às {at}": " | fertig um {at}",
-  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Geschätzte Dauer nach der Geschwindigkeit der letzten Renderings in diesem Format."
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Geschätzte Dauer nach der Geschwindigkeit der letzten Renderings in diesem Format.",
+  "Matiz × Matiz": "Farbton vs. Farbton",
+  "Matiz × Saturação": "Farbton vs. Sättigung",
+  "Matiz × Luminância": "Farbton vs. Luminanz",
+  "LUT de Câmera": "Kamera-LUT",
+  "LUT de Look": "Look-LUT",
+  "Sombras": "Schatten",
+  "Médios": "Mitteltöne",
+  "Realces": "Lichter",
+  "Balanço de branco": "Weißabgleich",
+  "Curvas de Cor": "Farbkurven",
+  "Curvas HSL": "HSL-Kurven",
+  "Arraste na roda para ajustar cor; duplo clique zera": "Im Rad ziehen, um Farbe anzupassen; Doppelklick setzt zurück"
 }
