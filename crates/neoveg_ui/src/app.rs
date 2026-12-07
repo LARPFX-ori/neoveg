@@ -497,6 +497,8 @@ pub struct App {
     pub(crate) encoder: crate::encoder_panel::EncoderPanelState,
     pub(crate) capture: crate::capture_panel::CapturePanelState,
     pub(crate) recorder: Option<neoveg_engine::playback::AudioRecorder>,
+    /// Impede a suspensão do PC enquanto renderiza, grava ou captura.
+    keep_awake: Option<neoveg_engine::power::KeepAwake>,
     pub(crate) recorder_tracks: Vec<Id>,
     pub(crate) recording_peaks: HashMap<Id, [f32; 2]>,
     pub project_media: crate::project_media::ProjectMediaState,
@@ -1187,6 +1189,7 @@ impl App {
             encoder: crate::encoder_panel::EncoderPanelState::load_from_disk(),
             capture: crate::capture_panel::CapturePanelState::load_from_disk(),
             recorder: None,
+            keep_awake: None,
             recorder_tracks: Vec::new(),
             recording_peaks: HashMap::new(),
             project_media: crate::project_media::ProjectMediaState::default(),
@@ -6427,6 +6430,15 @@ impl App {
         self.handle_shortcuts(ctx);
         self.trimmer.visible_this_frame = false;
         self.update_meters(dt as f32);
+        // render, pré-render, gravação, captura ou fila do Encoder: o PC não suspende
+        let busy = self.render_job.is_some()
+            || self.prerender_job.is_some()
+            || self.recorder.is_some()
+            || self.capture.is_recording()
+            || self.encoder.runtime.is_running();
+        if busy != self.keep_awake.is_some() {
+            self.keep_awake = busy.then(neoveg_engine::power::KeepAwake::acquire);
+        }
         if let Some(rec) = &self.recorder {
             let pk = rec.take_peaks();
             let err = rec.last_error();

@@ -66,7 +66,8 @@ Editores de vídeo gerenciam horas de trabalho do usuário. Um arquivo de mídia
 3. **Política estrita de `unsafe`:** O workspace adota `unsafe_code = "forbid"` por padrão. As únicas exceções permitidas são módulos isolados de fronteira FFI (`#[allow(unsafe_code)]`) devidamente encapsulados em APIs seguras que retornam `Result`:
    - Bindings Rust das APIs de mídia do sistema operacional para decodificação/codificação por hardware (GPU);
    - Ponte de interoperabilidade `.NET Host` (`neoveg_scripting` / `ScriptPortal.Vegas`);
-   - Handles de sistema operacional para áudio/janela (`cpal` / Win32 /Wayland) e hosts isolados de plug-ins (VST3 / OFX).
+   - Handles de sistema operacional para áudio/janela (`cpal` / Win32 /Wayland) e hosts isolados de plug-ins (VST3 / OFX);
+   - Energia do sistema operacional (`power`): impedir a suspensão durante render, gravação e captura.
    - Todo bloco `unsafe` exige comentário `// SAFETY:` justificando as pré-condições.
 4. **Toda entrada externa é hostil.** Arquivos de mídia, contêineres `.neoveg` (ZIP/JSON), arquivos de intercâmbio (EDL CMX 3600, FCP7 XML, FCPXML, OTIO, AAF, SRT/WebVTT), presets, scripts C#, parâmetros CLI e estado de UI não são confiáveis:
    - Indexe e fatie slices com `.get(...)` e strings apenas em limites válidos de caractere;
