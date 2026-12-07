@@ -3415,5 +3415,17 @@
   "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Geschätzte Dauer nach der Geschwindigkeit der letzten Renderings in diesem Format.",
   "Saída principal": "Hauptausgang",
   "Zerar picos": "Spitzen zurücksetzen",
-  "Zerar todos os indicadores de pico do console": "Alle Spitzenwertanzeigen der Mischkonsole zurücksetzen"
+  "Zerar todos os indicadores de pico do console": "Alle Spitzenwertanzeigen der Mischkonsole zurücksetzen",
+  "Matiz × Matiz": "Farbton vs. Farbton",
+  "Matiz × Saturação": "Farbton vs. Sättigung",
+  "Matiz × Luminância": "Farbton vs. Luminanz",
+  "LUT de Câmera": "Kamera-LUT",
+  "LUT de Look": "Look-LUT",
+  "Sombras": "Schatten",
+  "Médios": "Mitteltöne",
+  "Realces": "Lichter",
+  "Balanço de branco": "Weißabgleich",
+  "Curvas de Cor": "Farbkurven",
+  "Curvas HSL": "HSL-Kurven",
+  "Arraste na roda para ajustar cor; duplo clique zera": "Im Rad ziehen, um Farbe anzupassen; Doppelklick setzt zurück"
 }

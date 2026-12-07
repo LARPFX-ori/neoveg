@@ -157,45 +157,6 @@ impl App {
         let local_t = resolved.local_t;
         let tol = self.project.settings.frame_dur().div_i64(2);
 
-        ui.horizontal_wrapped(|ui| {
-            icons::icon_label(
-                ui,
-                Icon::ColorWheels,
-                15.0,
-                tr(lang, "Color Grading"),
-                &self.theme,
-            );
-            ui.separator();
-            ui.label(egui::RichText::new(&resolved.label).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::small_icon_button(
-                    ui,
-                    Icon::ScopesWave,
-                    Some(tr(lang, "Escopos")),
-                    self.is_panel_open(DockTab::Scopes),
-                    &self.theme,
-                )
-                .on_hover_text(tr(lang, "Abrir painel de Escopos"))
-                .clicked()
-                {
-                    self.exec_cmd(Some(ui.ctx()), "view.tab.scopes");
-                }
-                if icons::small_icon_button(
-                    ui,
-                    Icon::FxSparkle,
-                    Some(tr(lang, "Cadeia FX...")),
-                    self.dlg.fx_target == Some(target),
-                    &self.theme,
-                )
-                .on_hover_text(tr(lang, "Abrir cadeia completa de efeitos do alvo"))
-                .clicked()
-                {
-                    self.dlg.fx_target = Some(target);
-                }
-            });
-        });
-        ui.separator();
-
         let existing_idx = self.fx_chain_mut(target).and_then(|chain| {
             chain
                 .iter()
@@ -230,7 +191,19 @@ impl App {
         let mut remove_fx = false;
         let mut checkpoint_op = false;
 
+        // Barra superior única e enxuta estilo VEGAS Pro 2026: alvo + ativo +
+        // predefinições rápidas à esquerda, ferramentas (Escopos, Cadeia FX, Zerar, Remover) à direita.
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            icons::icon_label(
+                ui,
+                Icon::ColorWheels,
+                15.0,
+                tr(lang, "Color Grading"),
+                &self.theme,
+            );
+            ui.separator();
+            ui.label(egui::RichText::new(&resolved.label).strong());
             if ui
                 .checkbox(&mut fx_work.enabled, tr(lang, "Ativo (Color Corrector)"))
                 .changed()
@@ -239,11 +212,6 @@ impl App {
                 modified = true;
             }
             ui.separator();
-            ui.label(
-                egui::RichText::new(tr(lang, "Predefinições:"))
-                    .small()
-                    .weak(),
-            );
             for preset in GRADING_PRESETS {
                 if ui.small_button(tr(lang, preset.label)).clicked() {
                     for (i, &pv) in preset.values.iter().enumerate() {
@@ -255,32 +223,60 @@ impl App {
                     modified = true;
                 }
             }
-            if icons::small_icon_button(
-                ui,
-                Icon::ResetSpin,
-                Some(tr(lang, "Zerar")),
-                false,
-                &self.theme,
-            )
-            .on_hover_text(tr(lang, "Restaurar valores neutros de cor"))
-            .clicked()
-            {
-                reset_all = true;
-            }
-            if fx_idx.is_some()
-                && icons::small_icon_button(
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if fx_idx.is_some()
+                    && icons::small_icon_button(
+                        ui,
+                        Icon::CloseX,
+                        Some(tr(lang, "Remover")),
+                        false,
+                        &self.theme,
+                    )
+                    .on_hover_text(tr(lang, "Remover Color Corrector da cadeia"))
+                    .clicked()
+                {
+                    remove_fx = true;
+                }
+                if icons::small_icon_button(
                     ui,
-                    Icon::CloseX,
-                    Some(tr(lang, "Remover")),
+                    Icon::ResetSpin,
+                    Some(tr(lang, "Zerar")),
                     false,
                     &self.theme,
                 )
-                .on_hover_text(tr(lang, "Remover Color Corrector da cadeia"))
+                .on_hover_text(tr(lang, "Restaurar valores neutros de cor"))
                 .clicked()
-            {
-                remove_fx = true;
-            }
+                {
+                    reset_all = true;
+                }
+                if icons::small_icon_button(
+                    ui,
+                    Icon::ScopesWave,
+                    Some(tr(lang, "Escopos")),
+                    self.is_panel_open(DockTab::Scopes),
+                    &self.theme,
+                )
+                .on_hover_text(tr(lang, "Abrir painel de Escopos"))
+                .clicked()
+                {
+                    self.exec_cmd(Some(ui.ctx()), "view.tab.scopes");
+                }
+                if icons::small_icon_button(
+                    ui,
+                    Icon::FxSparkle,
+                    Some(tr(lang, "Cadeia FX...")),
+                    self.dlg.fx_target == Some(target),
+                    &self.theme,
+                )
+                .on_hover_text(tr(lang, "Abrir cadeia completa de efeitos do alvo"))
+                .clicked()
+                {
+                    self.dlg.fx_target = Some(target);
+                }
+            });
         });
+        ui.separator();
 
         if remove_fx {
             self.checkpoint();
@@ -338,38 +334,38 @@ impl App {
                 .any(|b| b[0].abs() > 1e-4 || b[1].abs() > 1e-4 || b[2].abs() > 1e-4)
         });
 
-        ui.add_space(4.0);
-        let mut render_content = |ui: &mut egui::Ui, active_sec: ColorGradingSection| {
+        ui.add_space(2.0);
+        let theme = self.theme.clone();
+        let avail_total_w = ui.available_width();
+        let show_right_curves = section == ColorGradingSection::All && avail_total_w >= 680.0;
+
+        let render_main_column = |ui: &mut egui::Ui,
+                                  active_sec: ColorGradingSection,
+                                  fx_work: &mut FxInstance,
+                                  vals: &mut [f32],
+                                  modified: &mut bool,
+                                  checkpoint_op: &mut bool| {
             egui::ScrollArea::vertical()
                 .id_salt("cg_content_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let avail_w = ui.available_width();
                     if active_sec.show_wheels() {
-                        // Grade explícita para as 4 rodas tonais (Lift, Gamma, Gain, Offset)
-                        // e o pad Temp × Tinta, mantendo o Histograma logo abaixo sem esticar
-                        // a primeira roda em `horizontal_wrapped`.
-                        let wheel_d = 78.0_f32;
-                        let avail_w = ui.available_width();
-                        let cols = if avail_w >= 560.0 {
-                            5
+                        // Grade 2×2 estilo VEGAS Pro 2026 para Lift, Gamma, Gain e Offset
+                        let wheel_d = if avail_w >= 460.0 {
+                            104.0_f32
                         } else if avail_w >= 340.0 {
-                            3
+                            88.0_f32
                         } else {
-                            2
+                            74.0_f32
                         };
-                        let mut cell_i = 0usize;
-                        let mut end_cell = |ui: &mut egui::Ui| {
-                            cell_i += 1;
-                            if cell_i.is_multiple_of(cols) {
-                                ui.end_row();
-                            }
-                        };
+                        let cols = if avail_w >= 260.0 { 2 } else { 1 };
                         egui::Grid::new("cg_wheels_grid")
                             .num_columns(cols)
                             .spacing([8.0, 8.0])
                             .show(ui, |ui| {
                                 if let Some(spec) = specs.first() {
-                                    modified |= draw_tone_wheel(
+                                    *modified |= draw_tone_wheel(
                                         ui,
                                         lang,
                                         "tone_lift",
@@ -380,12 +376,14 @@ impl App {
                                         spec.default,
                                         Color32::from_rgb(90, 145, 225),
                                         wheel_d,
-                                        &self.theme,
+                                        &theme,
                                     );
-                                    end_cell(ui);
+                                }
+                                if cols == 1 {
+                                    ui.end_row();
                                 }
                                 if let Some(spec) = specs.get(1) {
-                                    modified |= draw_tone_wheel(
+                                    *modified |= draw_tone_wheel(
                                         ui,
                                         lang,
                                         "tone_gamma",
@@ -396,12 +394,12 @@ impl App {
                                         spec.default,
                                         Color32::from_rgb(95, 200, 145),
                                         wheel_d,
-                                        &self.theme,
+                                        &theme,
                                     );
-                                    end_cell(ui);
                                 }
+                                ui.end_row();
                                 if let Some(spec) = specs.get(2) {
-                                    modified |= draw_tone_wheel(
+                                    *modified |= draw_tone_wheel(
                                         ui,
                                         lang,
                                         "tone_gain",
@@ -412,9 +410,11 @@ impl App {
                                         spec.default,
                                         Color32::from_rgb(235, 175, 80),
                                         wheel_d,
-                                        &self.theme,
+                                        &theme,
                                     );
-                                    end_cell(ui);
+                                }
+                                if cols == 1 {
+                                    ui.end_row();
                                 }
                                 let mut offset_lum = fx_work
                                     .color_grade
@@ -432,7 +432,7 @@ impl App {
                                     0.0,
                                     Color32::from_rgb(185, 130, 235),
                                     wheel_d,
-                                    &self.theme,
+                                    &theme,
                                 ) {
                                     let cg =
                                         fx_work.color_grade.get_or_insert_with(Default::default);
@@ -441,110 +441,89 @@ impl App {
                                     if cg.is_identity() {
                                         fx_work.color_grade = None;
                                     }
-                                    modified = true;
-                                }
-                                end_cell(ui);
-                                let mut temp = vals[3];
-                                let mut tint = vals[4];
-                                if draw_balance_pad(
-                                    ui,
-                                    lang,
-                                    &mut temp,
-                                    &mut tint,
-                                    wheel_d,
-                                    &self.theme,
-                                ) {
-                                    vals[3] = temp;
-                                    vals[4] = tint;
-                                    modified = true;
+                                    *modified = true;
                                 }
                                 ui.end_row();
                             });
 
-                        if let Some(sc_tex) = &self.scopes_tex {
-                            ui.add_space(6.0);
-                            ui.group(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(tr(lang, "Histograma")).small().weak(),
-                                    );
-                                    let s = sc_tex[0].size_vec2();
-                                    let w = if avail_w.is_finite() {
-                                        (avail_w - 24.0).clamp(114.0, 256.0)
-                                    } else {
-                                        180.0
-                                    };
-                                    let aspect = if s.x.is_finite()
-                                        && s.x > 1.0
-                                        && s.y.is_finite()
-                                        && s.y > 0.0
-                                    {
-                                        s.y / s.x
-                                    } else {
-                                        120.0 / 256.0
-                                    };
-                                    let h = (w * aspect).clamp(60.0, 96.0);
-                                    ui.image((sc_tex[0].id(), vec2(w, h)));
-                                });
-                            });
-                        }
-
                         ui.add_space(6.0);
-                        egui::Grid::new("cg_sliders")
-                            .num_columns(3)
-                            .spacing([8.0, 4.0])
-                            .show(ui, |ui| {
-                                for (i, spec) in specs.iter().enumerate() {
-                                    let Some(val) = vals.get_mut(i) else {
-                                        continue;
-                                    };
-                                    ui.label(spec.name_in(lang));
-                                    let mut cur = *val;
-                                    let r = ui.add(
-                                        egui::Slider::new(&mut cur, spec.min..=spec.max)
-                                            .fixed_decimals(2),
-                                    );
-                                    if r.changed() && cur.is_finite() {
-                                        *val = cur.clamp(spec.min, spec.max);
-                                        modified = true;
-                                    }
-                                    let def_str = format!("{:.2}", spec.default);
-                                    if ui
-                                        .small_button(tr(lang, "Padrão"))
-                                        .on_hover_text(tr_args(
-                                            lang,
-                                            "Restaurar para {val}",
-                                            &[("val", &def_str)],
-                                        ))
-                                        .clicked()
-                                    {
-                                        *val = spec.default;
-                                        checkpoint_op = true;
-                                        modified = true;
-                                    }
-                                    ui.end_row();
-                                }
+                        ui.horizontal_top(|ui| {
+                            let mut temp = vals[3];
+                            let mut tint = vals[4];
+                            if draw_balance_pad(ui, lang, &mut temp, &mut tint, 84.0, &theme) {
+                                vals[3] = temp;
+                                vals[4] = tint;
+                                *modified = true;
+                            }
+                            ui.vertical(|ui| {
+                                egui::Grid::new("cg_sliders")
+                                    .num_columns(3)
+                                    .spacing([6.0, 3.0])
+                                    .show(ui, |ui| {
+                                        for (i, spec) in specs.iter().enumerate() {
+                                            let Some(val) = vals.get_mut(i) else {
+                                                continue;
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(spec.name_in(lang)).small(),
+                                            );
+                                            let mut cur = *val;
+                                            let r = ui.add(
+                                                egui::Slider::new(&mut cur, spec.min..=spec.max)
+                                                    .fixed_decimals(2),
+                                            );
+                                            if r.changed() && cur.is_finite() {
+                                                *val = cur.clamp(spec.min, spec.max);
+                                                *modified = true;
+                                            }
+                                            let def_str = format!("{:.2}", spec.default);
+                                            if ui
+                                                .small_button(tr(lang, "Padrão"))
+                                                .on_hover_text(tr_args(
+                                                    lang,
+                                                    "Restaurar para {val}",
+                                                    &[("val", &def_str)],
+                                                ))
+                                                .clicked()
+                                            {
+                                                *val = spec.default;
+                                                *checkpoint_op = true;
+                                                *modified = true;
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
                             });
+                        });
                     }
 
+                    let show_curves_inline = !show_right_curves && active_sec.show_curves();
+                    let show_hsl_inline = !show_right_curves && active_sec.show_hsl();
                     if active_sec.show_rl_wheels()
                         || active_sec.show_utilities()
                         || active_sec.show_luts()
-                        || active_sec.show_curves()
-                        || active_sec.show_hsl()
+                        || show_curves_inline
+                        || show_hsl_inline
                     {
                         if active_sec.show_wheels() {
                             ui.add_space(6.0);
                             ui.separator();
                         }
                         let mut cg = fx_work.color_grade.take().unwrap_or_default();
-                        let (cg_changed, cg_ckpt) =
-                            draw_lut_curves_hsl_section(ui, lang, active_sec, &mut cg, &self.theme);
+                        let (cg_changed, cg_ckpt) = draw_lut_curves_hsl_section_opts(
+                            ui,
+                            lang,
+                            active_sec,
+                            &mut cg,
+                            &theme,
+                            show_curves_inline,
+                            show_hsl_inline,
+                        );
                         if cg_changed {
                             cg.sanitize();
-                            modified = true;
+                            *modified = true;
                             if cg_ckpt {
-                                checkpoint_op = true;
+                                *checkpoint_op = true;
                             }
                         }
                         fx_work.color_grade = (!cg.is_identity()).then_some(cg);
@@ -552,54 +531,187 @@ impl App {
                 });
         };
 
-        if ui.available_width() >= 420.0 {
+        if avail_total_w >= 420.0 {
             ui.horizontal_top(|ui| {
                 let h = ui.available_height().max(120.0);
+                // 1. Árvore lateral expansível estilo VEGAS Pro 2026
                 ui.allocate_ui_with_layout(
-                    vec2(124.0, h),
+                    vec2(134.0, h),
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
-                        for sec in ColorGradingSection::ALL {
-                            let has_edit = match sec {
-                                ColorGradingSection::All => {
-                                    wheels_active
-                                        || rl_active
-                                        || util_active
-                                        || lut_active
-                                        || curves_active
-                                        || hsl_active
-                                }
-                                ColorGradingSection::Wheels => wheels_active,
-                                ColorGradingSection::RlWheels => rl_active,
-                                ColorGradingSection::Utilities => util_active,
-                                ColorGradingSection::Luts => lut_active,
-                                ColorGradingSection::Curves => curves_active,
-                                ColorGradingSection::Hsl => hsl_active,
-                            };
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .selectable_label(section == sec, sec.label_in(lang))
-                                    .clicked()
-                                {
-                                    section = sec;
-                                }
-                                if has_edit {
-                                    let (dot_r, _) =
-                                        ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-                                    ui.painter().circle_filled(
-                                        dot_r.center(),
-                                        2.5_f32,
-                                        self.theme.accent,
-                                    );
+                        egui::ScrollArea::vertical()
+                            .id_salt("cg_sidebar_tree")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                let edit_flags = [
+                                    (
+                                        ColorGradingSection::All,
+                                        wheels_active
+                                            || rl_active
+                                            || util_active
+                                            || lut_active
+                                            || curves_active
+                                            || hsl_active,
+                                    ),
+                                    (ColorGradingSection::Luts, lut_active),
+                                    (ColorGradingSection::Wheels, wheels_active),
+                                    (ColorGradingSection::RlWheels, rl_active),
+                                    (ColorGradingSection::Utilities, util_active),
+                                    (ColorGradingSection::Curves, curves_active),
+                                    (ColorGradingSection::Hsl, hsl_active),
+                                ];
+                                for (sec, has_edit) in edit_flags {
+                                    let children: &[&str] = match sec {
+                                        ColorGradingSection::Luts => {
+                                            &["LUT de Câmera", "LUT de Look"]
+                                        }
+                                        ColorGradingSection::Wheels => {
+                                            &["Lift", "Gamma", "Gain", "Offset"]
+                                        }
+                                        ColorGradingSection::RlWheels => {
+                                            &["Sombras", "Médios", "Realces", "Offset"]
+                                        }
+                                        ColorGradingSection::Utilities => &[
+                                            "Exposição (EV)",
+                                            "Contraste",
+                                            "Balanço de branco",
+                                            "Saturação",
+                                        ],
+                                        ColorGradingSection::Curves => &["Curvas de Cor"],
+                                        ColorGradingSection::Hsl => &["Curvas HSL"],
+                                        ColorGradingSection::All => &[],
+                                    };
+                                    let exp_id = egui::Id::new(("cg_tree_exp", sec as u8));
+                                    let mut expanded = ui.ctx().data_mut(|d| {
+                                        d.get_temp::<bool>(exp_id).unwrap_or(matches!(
+                                            sec,
+                                            ColorGradingSection::Wheels
+                                                | ColorGradingSection::RlWheels
+                                        ))
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if !children.is_empty() {
+                                            let glyph = if expanded { "▾" } else { "▸" };
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(glyph)
+                                                            .small()
+                                                            .color(theme.text_muted),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .clicked()
+                                            {
+                                                expanded = !expanded;
+                                            }
+                                        } else {
+                                            ui.add_space(12.0);
+                                        }
+                                        if ui
+                                            .selectable_label(section == sec, sec.label_in(lang))
+                                            .clicked()
+                                        {
+                                            section = sec;
+                                        }
+                                        if has_edit {
+                                            let (dot_r, _) = ui.allocate_exact_size(
+                                                vec2(8.0, 14.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(
+                                                dot_r.center(),
+                                                2.5_f32,
+                                                theme.accent,
+                                            );
+                                        }
+                                    });
+                                    if expanded && !children.is_empty() {
+                                        for &child in children {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(18.0);
+                                                let lbl = egui::RichText::new(tr(lang, child))
+                                                    .small()
+                                                    .color(if section == sec {
+                                                        theme.text_primary
+                                                    } else {
+                                                        theme.text_muted
+                                                    });
+                                                if ui
+                                                    .add(egui::Button::new(lbl).frame(false))
+                                                    .clicked()
+                                                {
+                                                    section = sec;
+                                                }
+                                            });
+                                        }
+                                    }
+                                    ui.ctx().data_mut(|d| d.insert_temp(exp_id, expanded));
                                 }
                             });
-                        }
                     },
                 );
                 ui.separator();
-                ui.vertical(|ui| {
-                    render_content(ui, section);
-                });
+
+                if show_right_curves {
+                    let right_w = ((avail_total_w - 150.0) * 0.36).clamp(220.0, 310.0);
+                    let center_w = (avail_total_w - 156.0 - right_w).max(260.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(center_w, h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            render_main_column(
+                                ui,
+                                section,
+                                &mut fx_work,
+                                &mut vals,
+                                &mut modified,
+                                &mut checkpoint_op,
+                            );
+                        },
+                    );
+                    ui.separator();
+                    // 3. Coluna direita acoplada simultaneamente: Curvas RGB + Curvas HSL (espectro)
+                    ui.allocate_ui_with_layout(
+                        vec2(right_w, h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("cg_right_curves_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let mut cg = fx_work.color_grade.take().unwrap_or_default();
+                                    let (c_chg, c_ckpt) =
+                                        draw_rgb_curves_panel(ui, lang, &mut cg, &theme);
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    let (h_chg, h_ckpt) =
+                                        draw_hsl_spectrum_panel(ui, lang, &mut cg, &theme);
+                                    if c_chg || h_chg {
+                                        cg.sanitize();
+                                        modified = true;
+                                        if c_ckpt || h_ckpt {
+                                            checkpoint_op = true;
+                                        }
+                                    }
+                                    fx_work.color_grade = (!cg.is_identity()).then_some(cg);
+                                });
+                        },
+                    );
+                } else {
+                    ui.vertical(|ui| {
+                        render_main_column(
+                            ui,
+                            section,
+                            &mut fx_work,
+                            &mut vals,
+                            &mut modified,
+                            &mut checkpoint_op,
+                        );
+                    });
+                }
             });
         } else {
             ui.horizontal_wrapped(|ui| {
@@ -613,7 +725,14 @@ impl App {
                 }
             });
             ui.separator();
-            render_content(ui, section);
+            render_main_column(
+                ui,
+                section,
+                &mut fx_work,
+                &mut vals,
+                &mut modified,
+                &mut checkpoint_op,
+            );
         }
         ui.ctx().data_mut(|d| d.insert_temp(sec_id, section));
 
@@ -1092,13 +1211,436 @@ fn lut_display_name(lut_path: Option<&str>, lang: Language) -> String {
         .unwrap_or_else(|| p.to_string())
 }
 
+/// Projeção matemática de deslocamento cromático `[r, g, b]` (`-1..1`) para
+/// coordenadas `(x, y)` no disco unitário da roda de cor (vermelho a 0°,
+/// verde a 120°, azul a 240°).
+fn rgb_to_wheel_xy(rgb: [f32; 3]) -> (f32, f32) {
+    let r = if rgb[0].is_finite() {
+        rgb[0].clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let g = if rgb[1].is_finite() {
+        rgb[1].clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let b = if rgb[2].is_finite() {
+        rgb[2].clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let mut x = (r - 0.5 * g - 0.5 * b) / 1.5;
+    let mut y = (0.866_025_4 * (g - b)) / 1.5;
+    let len = (x * x + y * y).sqrt();
+    if len > 1.0 && len.is_finite() {
+        x /= len;
+        y /= len;
+    }
+    (x, y)
+}
+
+/// Conversão inversa do disco unitário `(x, y)` para deslocamento cromático
+/// `[r, g, b]` com soma zero (sem alterar a luminância `Y`).
+fn wheel_xy_to_rgb(x: f32, y: f32) -> [f32; 3] {
+    let mut x = if x.is_finite() { x } else { 0.0 };
+    let mut y = if y.is_finite() { y } else { 0.0 };
+    let len = (x * x + y * y).sqrt();
+    if len > 1.0 && len.is_finite() {
+        x /= len;
+        y /= len;
+    }
+    let r = x.clamp(-1.0, 1.0);
+    let g = (-0.5 * x + 0.866_025_4 * y).clamp(-1.0, 1.0);
+    let b = (-0.5 * x - 0.866_025_4 * y).clamp(-1.0, 1.0);
+    [r, g, b]
+}
+
+/// Barra vertical de duplo cursor *Limiar* (Threshold) das Rodas RL, como no
+/// painel Color Grading do VEGAS Pro 2026: realces no topo, sombras na base.
+fn draw_rl_threshold_bar(
+    ui: &mut egui::Ui,
+    lang: Language,
+    shadow_thresh: &mut f32,
+    highlight_thresh: &mut f32,
+    height: f32,
+    theme: &ThemeColors,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut ckpt = false;
+    let mut sh = if shadow_thresh.is_finite() {
+        (*shadow_thresh).clamp(0.05, 0.60)
+    } else {
+        0.33
+    };
+    let mut hi = if highlight_thresh.is_finite() {
+        (*highlight_thresh).clamp(0.40, 0.95)
+    } else {
+        0.67
+    };
+    if hi < sh + 0.05 {
+        hi = (sh + 0.05).min(0.95);
+    }
+
+    ui.vertical(|ui| {
+        ui.set_width(52.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.label(
+            egui::RichText::new(tr(lang, "Limiar"))
+                .small()
+                .strong()
+                .color(theme.text_muted),
+        );
+        if ui
+            .add(
+                egui::DragValue::new(&mut hi)
+                    .range(0.40..=0.95)
+                    .speed(0.005)
+                    .fixed_decimals(3),
+            )
+            .on_hover_text(tr(lang, "Limiar de realces:"))
+            .changed()
+        {
+            changed = true;
+        }
+        let rail_h = height.clamp(110.0, 260.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(44.0, rail_h), Sense::click_and_drag());
+        let top_y = rect.top() + 8.0;
+        let bot_y = (rect.bottom() - 8.0).max(top_y + 1.0);
+        let span_y = (bot_y - top_y).max(1.0);
+        let to_y = |v: f32| bot_y - v.clamp(0.0, 1.0) * span_y;
+        let hi_y = to_y(hi);
+        let sh_y = to_y(sh);
+
+        let drag_id = ui.id().with("cg_rl_thresh_drag");
+        if resp.drag_started() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let which = if (pos.y - hi_y).abs() <= (pos.y - sh_y).abs() {
+                    1u8
+                } else {
+                    0u8
+                };
+                ui.ctx().data_mut(|d| d.insert_temp(drag_id, which));
+            }
+            ckpt = true;
+        }
+        if resp.dragged() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let which = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<u8>(drag_id).unwrap_or(0));
+                let v = ((bot_y - pos.y) / span_y).clamp(0.0, 1.0);
+                if which == 1 {
+                    let nv = v.clamp((sh + 0.05).max(0.40), 0.95);
+                    if (nv - hi).abs() > 1e-4 {
+                        hi = nv;
+                        changed = true;
+                    }
+                } else {
+                    let nv = v.clamp(0.05, (hi - 0.05).min(0.60));
+                    if (nv - sh).abs() > 1e-4 {
+                        sh = nv;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if resp.double_clicked() {
+            sh = 0.33;
+            hi = 0.67;
+            changed = true;
+            ckpt = true;
+        }
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            let cx = rect.center().x;
+            p.line_segment(
+                [pos2(cx, top_y), pos2(cx, bot_y)],
+                Stroke::new(2.0_f32, theme.border),
+            );
+            // Faixa de médios destacada entre os dois limiares
+            p.line_segment(
+                [pos2(cx, hi_y), pos2(cx, sh_y)],
+                Stroke::new(3.0_f32, theme.accent),
+            );
+            for (ty, side) in [(hi_y, -1.0_f32), (sh_y, 1.0_f32)] {
+                let thumb = Rect::from_center_size(pos2(cx + side * 6.0, ty), vec2(12.0, 8.0));
+                p.rect_filled(thumb, 1.5, theme.text_primary);
+                p.line_segment(
+                    [
+                        pos2(thumb.left() + 2.5, thumb.center().y - 1.2),
+                        pos2(thumb.right() - 2.5, thumb.center().y - 1.2),
+                    ],
+                    Stroke::new(1.0_f32, theme.extreme_bg),
+                );
+                p.line_segment(
+                    [
+                        pos2(thumb.left() + 2.5, thumb.center().y + 1.2),
+                        pos2(thumb.right() - 2.5, thumb.center().y + 1.2),
+                    ],
+                    Stroke::new(1.0_f32, theme.extreme_bg),
+                );
+            }
+        }
+        if ui
+            .add(
+                egui::DragValue::new(&mut sh)
+                    .range(0.05..=0.60)
+                    .speed(0.005)
+                    .fixed_decimals(3),
+            )
+            .on_hover_text(tr(lang, "Limiar de sombras:"))
+            .changed()
+        {
+            changed = true;
+        }
+    });
+
+    if changed {
+        *shadow_thresh = sh.clamp(0.05, 0.60);
+        *highlight_thresh = hi.clamp((sh + 0.05).max(0.40), 0.95);
+    }
+    (changed, ckpt)
+}
+
+/// Roda de cor cromática 2D estilo VEGAS Pro 2026 com campos numéricos `R/G/B`,
+/// barra vertical de luminância `Y`, redefinição individual e vetor cromático.
+fn draw_rl_color_wheel(
+    ui: &mut egui::Ui,
+    lang: Language,
+    id_salt: &str,
+    title: &str,
+    rgba: &mut [f32; 4],
+    diameter: f32,
+    theme: &ThemeColors,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut ckpt = false;
+    let d = if diameter.is_finite() {
+        diameter.clamp(68.0, 140.0)
+    } else {
+        92.0
+    };
+    let is_modified = rgba.iter().any(|v| v.is_finite() && v.abs() > 1e-4);
+
+    ui.group(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(title).small().strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let reset_lbl = tr_args(lang, "Redefinir {name}", &[("name", &title)]);
+                    if icons::icon_button_named(
+                        ui,
+                        Icon::ResetSpin,
+                        &reset_lbl,
+                        false,
+                        is_modified,
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        *rgba = [0.0; 4];
+                        changed = true;
+                        ckpt = true;
+                    }
+                });
+            });
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // Disco cromático interativo 2D
+                let (rect, resp) = ui.allocate_exact_size(vec2(d, d), Sense::click_and_drag());
+                let _ = ui.id().with(id_salt);
+                let center = rect.center();
+                let radius = (d * 0.45).max(12.0);
+                if resp.drag_started() {
+                    ckpt = true;
+                }
+                if resp.dragged() || resp.clicked() {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let dx = (pos.x - center.x) / radius;
+                        let dy = -(pos.y - center.y) / radius;
+                        let [nr, ng, nb] = wheel_xy_to_rgb(dx, dy);
+                        rgba[0] = nr;
+                        rgba[1] = ng;
+                        rgba[2] = nb;
+                        changed = true;
+                    }
+                }
+                if resp.double_clicked() {
+                    rgba[0] = 0.0;
+                    rgba[1] = 0.0;
+                    rgba[2] = 0.0;
+                    changed = true;
+                    ckpt = true;
+                }
+                if ui.is_rect_visible(rect) {
+                    let p = ui.painter();
+                    let face = if theme.high_contrast {
+                        theme.extreme_bg
+                    } else {
+                        theme.extreme_bg.gamma_multiply(0.92)
+                    };
+                    p.circle_filled(center, radius, face);
+                    if theme.high_contrast {
+                        p.circle_stroke(center, radius, Stroke::new(1.5_f32, theme.border));
+                    } else {
+                        paint_chromatic_ring(p, center, radius, 2.6_f32);
+                    }
+                    // Mira central sutil
+                    let cross = theme.border.gamma_multiply(0.45);
+                    p.line_segment(
+                        [
+                            pos2(center.x - radius * 0.85, center.y),
+                            pos2(center.x + radius * 0.85, center.y),
+                        ],
+                        Stroke::new(0.75_f32, cross),
+                    );
+                    p.line_segment(
+                        [
+                            pos2(center.x, center.y - radius * 0.85),
+                            pos2(center.x, center.y + radius * 0.85),
+                        ],
+                        Stroke::new(0.75_f32, cross),
+                    );
+                    // Vetor cromático + ponto branco
+                    let (wx, wy) = rgb_to_wheel_xy([rgba[0], rgba[1], rgba[2]]);
+                    let dot = pos2(center.x + wx * radius * 0.88, center.y - wy * radius * 0.88);
+                    let ang =
+                        wy.atan2(wx).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                    let vec_col = if wx * wx + wy * wy > 0.002 {
+                        hue_to_rgb(ang)
+                    } else {
+                        theme.text_muted
+                    };
+                    p.line_segment([center, dot], Stroke::new(2.0_f32, vec_col));
+                    p.circle_filled(dot, 3.8_f32, theme.text_primary);
+                    p.circle_stroke(dot, 3.8_f32, Stroke::new(1.0_f32, theme.extreme_bg));
+                }
+                resp.on_hover_text(tr(
+                    lang,
+                    "Arraste na roda para ajustar cor; duplo clique zera",
+                ));
+
+                // Coluna à direita da roda: R / G / B + barra vertical Y + valor Y
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (idx, lbl) in [(0usize, "R:"), (1, "G:"), (2, "B:")] {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.label(
+                                egui::RichText::new(lbl)
+                                    .small()
+                                    .monospace()
+                                    .color(theme.text_muted),
+                            );
+                            let mut v = if rgba[idx].is_finite() {
+                                rgba[idx].clamp(-1.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let dr = ui.add(
+                                egui::DragValue::new(&mut v)
+                                    .range(-1.0..=1.0)
+                                    .speed(0.005)
+                                    .fixed_decimals(3),
+                            );
+                            if dr.drag_started() {
+                                ckpt = true;
+                            }
+                            if dr.changed() {
+                                rgba[idx] = v;
+                                changed = true;
+                            }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        ui.label(
+                            egui::RichText::new("Y:")
+                                .small()
+                                .monospace()
+                                .color(theme.text_muted),
+                        );
+                        let mut yv = if rgba[3].is_finite() {
+                            rgba[3].clamp(-1.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let yr = ui.add(
+                            egui::DragValue::new(&mut yv)
+                                .range(-1.0..=1.0)
+                                .speed(0.005)
+                                .fixed_decimals(3),
+                        );
+                        if yr.drag_started() {
+                            ckpt = true;
+                        }
+                        if yr.changed() {
+                            rgba[3] = yv;
+                            changed = true;
+                        }
+                    });
+                });
+                // Barra vertical dedicada de luminância Y
+                ui.scope(|ui| {
+                    ui.spacing_mut().slider_width = (d - 8.0).max(48.0);
+                    let mut yv = if rgba[3].is_finite() {
+                        rgba[3].clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let sr = ui.add(
+                        egui::Slider::new(&mut yv, -1.0..=1.0)
+                            .vertical()
+                            .show_value(false),
+                    );
+                    if sr.drag_started() {
+                        ckpt = true;
+                    }
+                    if sr.double_clicked() {
+                        rgba[3] = 0.0;
+                        changed = true;
+                        ckpt = true;
+                    } else if sr.changed() && yv.is_finite() {
+                        rgba[3] = yv.clamp(-1.0, 1.0);
+                        changed = true;
+                    }
+                });
+            });
+        });
+    });
+    (changed, ckpt)
+}
+
 /// Seção de LUT (.cube ou integrada), Curvas RGB e 6 bandas HSL no painel Color Grading.
+#[cfg_attr(not(test), allow(dead_code))]
 fn draw_lut_curves_hsl_section(
     ui: &mut egui::Ui,
     lang: Language,
     section: ColorGradingSection,
     cg: &mut ColorGradeCurves,
     theme: &ThemeColors,
+) -> (bool, bool) {
+    draw_lut_curves_hsl_section_opts(
+        ui,
+        lang,
+        section,
+        cg,
+        theme,
+        section.show_curves(),
+        section.show_hsl(),
+    )
+}
+
+fn draw_lut_curves_hsl_section_opts(
+    ui: &mut egui::Ui,
+    lang: Language,
+    section: ColorGradingSection,
+    cg: &mut ColorGradeCurves,
+    theme: &ThemeColors,
+    show_curves: bool,
+    show_hsl: bool,
 ) -> (bool, bool) {
     let mut changed = false;
     let mut ckpt = false;
@@ -1118,56 +1660,86 @@ fn draw_lut_curves_hsl_section(
                 ckpt = true;
             }
         });
-        egui::Grid::new("cg_rl_thresholds")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.label(tr(lang, "Limiar de sombras:"));
-                changed |= ui
-                    .add(egui::Slider::new(&mut cg.rl_shadow_thresh, 0.05..=0.60).fixed_decimals(2))
-                    .changed();
-                ui.end_row();
-                ui.label(tr(lang, "Limiar de realces:"));
-                changed |= ui
-                    .add(
-                        egui::Slider::new(&mut cg.rl_highlight_thresh, 0.40..=0.95)
-                            .fixed_decimals(2),
-                    )
-                    .changed();
-                ui.end_row();
-            });
         ui.add_space(4.0);
-        let bands: [(&str, &mut [f32; 4]); 4] = [
-            (tr(lang, "Sombras RL"), &mut cg.rl_shadows),
-            (tr(lang, "Médios RL"), &mut cg.rl_midtones),
-            (tr(lang, "Realces RL"), &mut cg.rl_highlights),
-            (tr(lang, "Offset RL"), &mut cg.rl_offset),
-        ];
-        egui::Grid::new("cg_rl_wheels_grid")
-            .num_columns(5)
-            .spacing([6.0, 4.0])
-            .show(ui, |ui| {
-                ui.label("");
-                ui.label(egui::RichText::new("R").small().strong());
-                ui.label(egui::RichText::new("G").small().strong());
-                ui.label(egui::RichText::new("B").small().strong());
-                ui.label(egui::RichText::new("Lum").small().strong());
-                ui.end_row();
-                for (name, arr) in bands {
-                    ui.label(name);
-                    for v in arr.iter_mut() {
-                        changed |= ui
-                            .add(
-                                egui::DragValue::new(v)
-                                    .range(-1.0..=1.0)
-                                    .speed(0.01)
-                                    .fixed_decimals(2),
-                            )
-                            .changed();
+        let avail_w = ui.available_width();
+        let wheel_d = if avail_w >= 480.0 {
+            96.0_f32
+        } else if avail_w >= 360.0 {
+            82.0_f32
+        } else {
+            70.0_f32
+        };
+        ui.horizontal_top(|ui| {
+            let (t_chg, t_ckpt) = draw_rl_threshold_bar(
+                ui,
+                lang,
+                &mut cg.rl_shadow_thresh,
+                &mut cg.rl_highlight_thresh,
+                wheel_d * 2.0 + 36.0,
+                theme,
+            );
+            changed |= t_chg;
+            ckpt |= t_ckpt;
+
+            let cols = if avail_w >= 360.0 { 2 } else { 1 };
+            egui::Grid::new("cg_rl_wheels_grid")
+                .num_columns(cols)
+                .spacing([6.0, 6.0])
+                .show(ui, |ui| {
+                    let (c0, k0) = draw_rl_color_wheel(
+                        ui,
+                        lang,
+                        "rl_shadows",
+                        tr(lang, "Sombras RL"),
+                        &mut cg.rl_shadows,
+                        wheel_d,
+                        theme,
+                    );
+                    changed |= c0;
+                    ckpt |= k0;
+                    if cols == 1 {
+                        ui.end_row();
                     }
+                    let (c1, k1) = draw_rl_color_wheel(
+                        ui,
+                        lang,
+                        "rl_midtones",
+                        tr(lang, "Médios RL"),
+                        &mut cg.rl_midtones,
+                        wheel_d,
+                        theme,
+                    );
+                    changed |= c1;
+                    ckpt |= k1;
                     ui.end_row();
-                }
-            });
+                    let (c2, k2) = draw_rl_color_wheel(
+                        ui,
+                        lang,
+                        "rl_highlights",
+                        tr(lang, "Realces RL"),
+                        &mut cg.rl_highlights,
+                        wheel_d,
+                        theme,
+                    );
+                    changed |= c2;
+                    ckpt |= k2;
+                    if cols == 1 {
+                        ui.end_row();
+                    }
+                    let (c3, k3) = draw_rl_color_wheel(
+                        ui,
+                        lang,
+                        "rl_offset",
+                        tr(lang, "Offset RL"),
+                        &mut cg.rl_offset,
+                        wheel_d,
+                        theme,
+                    );
+                    changed |= c3;
+                    ckpt |= k3;
+                    ui.end_row();
+                });
+        });
         drew_prev = true;
     }
 
@@ -1284,142 +1856,341 @@ fn draw_lut_curves_hsl_section(
         drew_prev = true;
     }
 
-    if section.show_curves() {
+    if show_curves {
         if drew_prev {
             ui.add_space(4.0);
             ui.separator();
         }
-        ui.strong(tr(lang, "Curvas RGB"));
-        let ch_id = egui::Id::new("cg_curve_channel_state");
-        let mut active_ch = ui
-            .ctx()
-            .data_mut(|d| d.get_temp::<usize>(ch_id).unwrap_or(0));
-        let channels = [
-            (0usize, tr(lang, "Master"), theme.text_primary),
-            (1, tr(lang, "Vermelho"), Color32::from_rgb(235, 95, 95)),
-            (2, tr(lang, "Verde"), Color32::from_rgb(95, 220, 120)),
-            (3, tr(lang, "Azul"), Color32::from_rgb(95, 165, 240)),
-        ];
-        ui.horizontal_wrapped(|ui| {
-            for &(ci, name, col) in &channels {
-                let text = egui::RichText::new(name).color(if active_ch == ci {
-                    theme.accent
-                } else {
-                    col
-                });
-                if ui.selectable_label(active_ch == ci, text).clicked() {
-                    active_ch = ci;
-                }
-            }
-            if ui.small_button(tr(lang, "Redefinir curva")).clicked() {
-                match active_ch {
-                    1 => cg.red.clear(),
-                    2 => cg.green.clear(),
-                    3 => cg.blue.clear(),
-                    _ => cg.master.clear(),
-                }
-                changed = true;
-                ckpt = true;
-            }
-            if ui.small_button(tr(lang, "Zerar curvas")).clicked() {
-                cg.master.clear();
-                cg.red.clear();
-                cg.green.clear();
-                cg.blue.clear();
-                changed = true;
-                ckpt = true;
-            }
-        });
-        ui.ctx().data_mut(|d| d.insert_temp(ch_id, active_ch));
-
-        let line_col = channels
-            .get(active_ch)
-            .map(|c| c.2)
-            .unwrap_or(theme.text_primary);
-        let curve_pts = match active_ch {
-            1 => &mut cg.red,
-            2 => &mut cg.green,
-            3 => &mut cg.blue,
-            _ => &mut cg.master,
-        };
-        if draw_rgb_curve_editor(ui, lang, curve_pts, line_col, theme) {
-            changed = true;
-        }
+        let (c_chg, c_ckpt) = draw_rgb_curves_panel(ui, lang, cg, theme);
+        changed |= c_chg;
+        ckpt |= c_ckpt;
         drew_prev = true;
     }
 
-    if section.show_hsl() {
+    if show_hsl {
         if drew_prev {
             ui.add_space(4.0);
             ui.separator();
         }
+        let (h_chg, h_ckpt) = draw_hsl_spectrum_panel(ui, lang, cg, theme);
+        changed |= h_chg;
+        ckpt |= h_ckpt;
+    }
+
+    (changed, ckpt)
+}
+
+/// Painel *Curvas RGB* com sobreposição visual dos 4 canais (Master, R, G, B).
+fn draw_rgb_curves_panel(
+    ui: &mut egui::Ui,
+    lang: Language,
+    cg: &mut ColorGradeCurves,
+    theme: &ThemeColors,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut ckpt = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(tr(lang, "Curvas RGB"));
+        if ui.small_button(tr(lang, "Zerar curvas")).clicked() {
+            cg.master.clear();
+            cg.red.clear();
+            cg.green.clear();
+            cg.blue.clear();
+            changed = true;
+            ckpt = true;
+        }
+    });
+    let ch_id = egui::Id::new("cg_curve_channel_state");
+    let mut active_ch = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<usize>(ch_id).unwrap_or(0));
+    let channels = [
+        (0usize, tr(lang, "Master"), theme.text_primary),
+        (1, tr(lang, "Vermelho"), Color32::from_rgb(235, 95, 95)),
+        (2, tr(lang, "Verde"), Color32::from_rgb(95, 220, 120)),
+        (3, tr(lang, "Azul"), Color32::from_rgb(95, 165, 240)),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for &(ci, name, col) in &channels {
+            let text = egui::RichText::new(name).small().color(if active_ch == ci {
+                theme.accent
+            } else {
+                col
+            });
+            if ui.selectable_label(active_ch == ci, text).clicked() {
+                active_ch = ci;
+            }
+        }
+        if ui.small_button(tr(lang, "Redefinir curva")).clicked() {
+            match active_ch {
+                1 => cg.red.clear(),
+                2 => cg.green.clear(),
+                3 => cg.blue.clear(),
+                _ => cg.master.clear(),
+            }
+            changed = true;
+            ckpt = true;
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(ch_id, active_ch));
+
+    // Cópias das curvas inativas para exibir sobreposição simultânea (VEGAS 2026)
+    let ghosts: [(Vec<[f32; 2]>, Color32); 3] = match active_ch {
+        1 => [
+            (cg.master.clone(), channels[0].2),
+            (cg.green.clone(), channels[2].2),
+            (cg.blue.clone(), channels[3].2),
+        ],
+        2 => [
+            (cg.master.clone(), channels[0].2),
+            (cg.red.clone(), channels[1].2),
+            (cg.blue.clone(), channels[3].2),
+        ],
+        3 => [
+            (cg.master.clone(), channels[0].2),
+            (cg.red.clone(), channels[1].2),
+            (cg.green.clone(), channels[2].2),
+        ],
+        _ => [
+            (cg.red.clone(), channels[1].2),
+            (cg.green.clone(), channels[2].2),
+            (cg.blue.clone(), channels[3].2),
+        ],
+    };
+
+    let line_col = channels
+        .get(active_ch)
+        .map(|c| c.2)
+        .unwrap_or(theme.text_primary);
+    let curve_pts = match active_ch {
+        1 => &mut cg.red,
+        2 => &mut cg.green,
+        3 => &mut cg.blue,
+        _ => &mut cg.master,
+    };
+    if draw_rgb_curve_editor(ui, lang, curve_pts, line_col, &ghosts, theme) {
+        changed = true;
+    }
+    (changed, ckpt)
+}
+
+/// Painel *Curvas HSL (6 setores)* com gráfico interativo de espectro cromático
+/// (Matiz × Matiz / Matiz × Saturação / Matiz × Luminância) estilo VEGAS Pro 2026.
+fn draw_hsl_spectrum_panel(
+    ui: &mut egui::Ui,
+    lang: Language,
+    cg: &mut ColorGradeCurves,
+    theme: &ThemeColors,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut ckpt = false;
+    let mode_id = egui::Id::new("cg_hsl_curve_mode");
+    let mut mode = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<usize>(mode_id).unwrap_or(0))
+        .min(2);
+    let mode_names = [
+        tr(lang, "Matiz × Matiz"),
+        tr(lang, "Matiz × Saturação"),
+        tr(lang, "Matiz × Luminância"),
+    ];
+    ui.horizontal_wrapped(|ui| {
         ui.strong(tr(lang, "Curvas HSL (6 setores)"));
-        let band_id = egui::Id::new("cg_hsl_band_state");
-        let mut active_band = ui
-            .ctx()
-            .data_mut(|d| d.get_temp::<usize>(band_id).unwrap_or(0))
-            .min(5);
-        let band_colors = [
-            Color32::from_rgb(235, 80, 80),
-            Color32::from_rgb(235, 210, 75),
-            Color32::from_rgb(80, 210, 110),
-            Color32::from_rgb(75, 210, 225),
-            Color32::from_rgb(85, 135, 235),
-            Color32::from_rgb(220, 85, 200),
-        ];
-        ui.horizontal_wrapped(|ui| {
-            for (bi, &name) in ColorGradeCurves::HSL_BAND_NAMES.iter().enumerate() {
-                let bcol = band_colors.get(bi).copied().unwrap_or(theme.text_primary);
-                let lbl = egui::RichText::new(tr(lang, name)).color(if active_band == bi {
+        if ui.small_button(tr(lang, "Zerar HSL")).clicked() {
+            cg.hsl_bands.clear();
+            changed = true;
+            ckpt = true;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (mi, &mname) in mode_names.iter().enumerate() {
+            if ui
+                .selectable_label(mode == mi, egui::RichText::new(mname).small())
+                .clicked()
+            {
+                mode = mi;
+            }
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(mode_id, mode));
+
+    let band_id = egui::Id::new("cg_hsl_band_state");
+    let mut active_band = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<usize>(band_id).unwrap_or(0))
+        .min(5);
+    let band_colors = [
+        Color32::from_rgb(235, 80, 80),
+        Color32::from_rgb(235, 210, 75),
+        Color32::from_rgb(80, 210, 110),
+        Color32::from_rgb(75, 210, 225),
+        Color32::from_rgb(85, 135, 235),
+        Color32::from_rgb(220, 85, 200),
+    ];
+
+    // Gráfico espectral interativo (6 nós distribuídos no arco-íris)
+    let w = ui.available_width().clamp(140.0, 290.0);
+    let h = 112.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
+    let max_abs = if mode == 0 { 0.5_f32 } else { 1.0_f32 };
+    let sector_x = |i: usize| -> f32 { rect.left() + ((i as f32 + 0.5) / 6.0) * rect.width() };
+    let val_y = |v: f32| -> f32 {
+        let n = (v / max_abs).clamp(-1.0, 1.0);
+        rect.center().y - n * (rect.height() * 0.42)
+    };
+    let drag_band_id = ui.id().with("cg_hsl_drag_band");
+    if resp.drag_started() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let best = (0..6usize)
+                .min_by(|&a, &b| {
+                    (sector_x(a) - pos.x)
+                        .abs()
+                        .total_cmp(&(sector_x(b) - pos.x).abs())
+                })
+                .unwrap_or(0);
+            active_band = best;
+            ui.ctx().data_mut(|d| d.insert_temp(drag_band_id, best));
+            if resp.drag_started() {
+                ckpt = true;
+            }
+        }
+    }
+    if resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let bi = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<usize>(drag_band_id).unwrap_or(active_band))
+                .min(5);
+            active_band = bi;
+            let norm =
+                ((rect.center().y - pos.y) / (rect.height() * 0.42).max(1.0)).clamp(-1.0, 1.0);
+            let new_val = norm * max_abs;
+            if cg.hsl_bands.len() < 6 {
+                cg.hsl_bands.resize(6, [0.0, 0.0, 0.0]);
+            }
+            if let Some(slot) = cg.hsl_bands.get_mut(bi) {
+                slot[mode] = new_val;
+                changed = true;
+            }
+        }
+    }
+    if resp.double_clicked() {
+        if let Some(slot) = cg.hsl_bands.get_mut(active_band) {
+            slot[mode] = 0.0;
+            changed = true;
+            ckpt = true;
+        }
+    }
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 2.0, theme.extreme_bg);
+        // Fundo com faixas suaves do espectro cromático
+        if !theme.high_contrast {
+            const STRIPS: usize = 36;
+            let sw = rect.width() / STRIPS as f32;
+            for i in 0..STRIPS {
+                let col = hue_to_rgb(i as f32 / STRIPS as f32).gamma_multiply(0.24);
+                let sr = Rect::from_min_size(
+                    pos2(rect.left() + i as f32 * sw, rect.top()),
+                    vec2(sw + 1.0, rect.height()),
+                );
+                p.rect_filled(sr, 0.0, col);
+            }
+        }
+        p.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(1.0_f32, theme.border),
+            StrokeKind::Inside,
+        );
+        // Linha central de identidade
+        p.line_segment(
+            [
+                pos2(rect.left(), rect.center().y),
+                pos2(rect.right(), rect.center().y),
+            ],
+            Stroke::new(1.0_f32, theme.border.gamma_multiply(0.8)),
+        );
+        // Curva suave passando pelos 6 setores
+        let mut pts = Vec::with_capacity(6);
+        for bi in 0..6usize {
+            let v = cg.hsl_bands.get(bi).map(|b| b[mode]).unwrap_or(0.0);
+            let pt = pos2(sector_x(bi), val_y(v));
+            let bcol = band_colors.get(bi).copied().unwrap_or(theme.text_primary);
+            if bi == active_band || v.abs() > 1e-4 {
+                p.line_segment(
+                    [pos2(pt.x, rect.top()), pos2(pt.x, rect.bottom())],
+                    Stroke::new(1.0_f32, bcol.gamma_multiply(0.65)),
+                );
+            }
+            pts.push(pt);
+        }
+        if pts.len() >= 2 {
+            p.add(egui::Shape::line(
+                pts.clone(),
+                Stroke::new(1.8_f32, theme.text_primary),
+            ));
+        }
+        for (bi, pt) in pts.into_iter().enumerate() {
+            let bcol = band_colors.get(bi).copied().unwrap_or(theme.text_primary);
+            let r = if bi == active_band { 4.8_f32 } else { 3.6_f32 };
+            p.circle_filled(pt, r, bcol);
+            p.circle_stroke(pt, r, Stroke::new(1.1_f32, theme.text_primary));
+        }
+    }
+
+    // Seletor de setor + sliders precisos
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for (bi, &name) in ColorGradeCurves::HSL_BAND_NAMES.iter().enumerate() {
+            let bcol = band_colors.get(bi).copied().unwrap_or(theme.text_primary);
+            let lbl = egui::RichText::new(tr(lang, name))
+                .small()
+                .color(if active_band == bi {
                     theme.accent
                 } else {
                     bcol
                 });
-                if ui.selectable_label(active_band == bi, lbl).clicked() {
-                    active_band = bi;
-                }
+            if ui.selectable_label(active_band == bi, lbl).clicked() {
+                active_band = bi;
             }
-            if ui.small_button(tr(lang, "Zerar HSL")).clicked() {
-                cg.hsl_bands.clear();
-                changed = true;
-                ckpt = true;
-            }
-        });
-        ui.ctx().data_mut(|d| d.insert_temp(band_id, active_band));
-
-        let mut band = cg.hsl_bands.get(active_band).copied().unwrap_or([0.0; 3]);
-        let mut band_changed = false;
-        egui::Grid::new("cg_hsl_sliders")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.label(tr(lang, "Matiz"));
-                band_changed |= ui
-                    .add(egui::Slider::new(&mut band[0], -0.5..=0.5).fixed_decimals(2))
-                    .changed();
-                ui.end_row();
-                ui.label(tr(lang, "Saturação"));
-                band_changed |= ui
-                    .add(egui::Slider::new(&mut band[1], -1.0..=1.0).fixed_decimals(2))
-                    .changed();
-                ui.end_row();
-                ui.label(tr(lang, "Luminância"));
-                band_changed |= ui
-                    .add(egui::Slider::new(&mut band[2], -1.0..=1.0).fixed_decimals(2))
-                    .changed();
-                ui.end_row();
-            });
-        if band_changed {
-            if cg.hsl_bands.len() < 6 {
-                cg.hsl_bands.resize(6, [0.0, 0.0, 0.0]);
-            }
-            if let Some(slot) = cg.hsl_bands.get_mut(active_band) {
-                *slot = band;
-            }
-            changed = true;
         }
-    }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(band_id, active_band));
 
+    let mut band = cg.hsl_bands.get(active_band).copied().unwrap_or([0.0; 3]);
+    let mut band_changed = false;
+    egui::Grid::new("cg_hsl_sliders")
+        .num_columns(2)
+        .spacing([6.0, 3.0])
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(tr(lang, "Matiz")).small());
+            band_changed |= ui
+                .add(egui::Slider::new(&mut band[0], -0.5..=0.5).fixed_decimals(2))
+                .changed();
+            ui.end_row();
+            ui.label(egui::RichText::new(tr(lang, "Saturação")).small());
+            band_changed |= ui
+                .add(egui::Slider::new(&mut band[1], -1.0..=1.0).fixed_decimals(2))
+                .changed();
+            ui.end_row();
+            ui.label(egui::RichText::new(tr(lang, "Luminância")).small());
+            band_changed |= ui
+                .add(egui::Slider::new(&mut band[2], -1.0..=1.0).fixed_decimals(2))
+                .changed();
+            ui.end_row();
+        });
+    if band_changed {
+        if cg.hsl_bands.len() < 6 {
+            cg.hsl_bands.resize(6, [0.0, 0.0, 0.0]);
+        }
+        if let Some(slot) = cg.hsl_bands.get_mut(active_band) {
+            *slot = band;
+        }
+        changed = true;
+    }
     (changed, ckpt)
 }
 
@@ -1428,9 +2199,10 @@ fn draw_rgb_curve_editor(
     lang: Language,
     pts: &mut Vec<[f32; 2]>,
     line_col: Color32,
+    ghosts: &[(Vec<[f32; 2]>, Color32)],
     theme: &ThemeColors,
 ) -> bool {
-    let side = ui.available_width().clamp(96.0, 172.0);
+    let side = ui.available_width().clamp(110.0, 210.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, theme.tl_ruler_bg);
@@ -1528,6 +2300,25 @@ fn draw_rgb_curve_editor(
                 pts.remove(i);
                 changed = true;
             }
+        }
+    }
+
+    // Curvas dos outros canais editados desenhadas ao fundo (sobreposição RGB)
+    for (g_pts, g_col) in ghosts {
+        if g_pts.is_empty() {
+            continue;
+        }
+        let mut g_samp = Vec::with_capacity(33);
+        for s in 0..=32 {
+            let x = s as f32 / 32.0;
+            let y = ColorGradeCurves::eval_curve(g_pts, x);
+            g_samp.push(to_screen(x, y));
+        }
+        for w in g_samp.windows(2) {
+            painter.line_segment(
+                [w[0], w[1]],
+                Stroke::new(1.1_f32, g_col.gamma_multiply(0.65)),
+            );
         }
     }
 
@@ -1647,5 +2438,31 @@ mod tests {
             lut_display_name(Some("builtin:rec709"), Language::En),
             "Camera: Log -> Rec.709"
         );
+    }
+
+    #[test]
+    fn roda_cromatica_rgb_ida_e_volta_e_entradas_hostis() {
+        for (x, y) in [(0.0_f32, 0.0), (0.6, 0.0), (-0.3, 0.5), (0.25, -0.4)] {
+            let rgb = wheel_xy_to_rgb(x, y);
+            let sum = rgb[0] + rgb[1] + rgb[2];
+            assert!(
+                sum.abs() < 1e-4,
+                "deslocamento cromático deve ter soma zero: {sum}"
+            );
+            let (rx, ry) = rgb_to_wheel_xy(rgb);
+            assert!(
+                (rx - x).abs() < 1e-4 && (ry - y).abs() < 1e-4,
+                "{x},{y} -> {rx},{ry}"
+            );
+        }
+        // Fora do disco unitário é projetado no limite e entradas hostis nunca entram em pânico
+        let clamped = wheel_xy_to_rgb(10.0, -10.0);
+        assert!(clamped
+            .iter()
+            .all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+        let (hx, hy) = rgb_to_wheel_xy([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]);
+        assert!(hx.is_finite() && hy.is_finite());
+        let h_rgb = wheel_xy_to_rgb(f32::NAN, f32::INFINITY);
+        assert_eq!(h_rgb, [0.0, 0.0, 0.0]);
     }
 }
