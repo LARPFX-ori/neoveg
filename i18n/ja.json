@@ -3415,5 +3415,7 @@
   "Tempo estimado pela velocidade das últimas renderizações neste formato.": "この形式の最近のレンダリング速度に基づく推定時間です。",
   "Saída principal": "メイン出力",
   "Zerar picos": "ピークをリセット",
-  "Zerar todos os indicadores de pico do console": "コンソールのすべてのピーク表示をリセット"
+  "Zerar todos os indicadores de pico do console": "コンソールのすべてのピーク表示をリセット",
+  "Desvio padrão": "標準偏差",
+  "RGB + Luma": "RGB + 輝度"
 }

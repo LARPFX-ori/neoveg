@@ -3415,5 +3415,7 @@
   "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Estimated time based on the speed of recent renders in this format.",
   "Saída principal": "Main Output",
   "Zerar picos": "Reset Peaks",
-  "Zerar todos os indicadores de pico do console": "Reset all console peak hold indicators"
+  "Zerar todos os indicadores de pico do console": "Reset all console peak hold indicators",
+  "Desvio padrão": "Std. dev.",
+  "RGB + Luma": "RGB + Luma"
 }

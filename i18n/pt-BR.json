@@ -3415,5 +3415,7 @@
   "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Tempo estimado pela velocidade das últimas renderizações neste formato.",
   "Saída principal": "Saída principal",
   "Zerar picos": "Zerar picos",
-  "Zerar todos os indicadores de pico do console": "Zerar todos os indicadores de pico do console"
+  "Zerar todos os indicadores de pico do console": "Zerar todos os indicadores de pico do console",
+  "Desvio padrão": "Desvio padrão",
+  "RGB + Luma": "RGB + Luma"
 }

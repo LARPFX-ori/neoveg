@@ -3415,5 +3415,7 @@
   "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Geschätzte Dauer nach der Geschwindigkeit der letzten Renderings in diesem Format.",
   "Saída principal": "Hauptausgang",
   "Zerar picos": "Spitzen zurücksetzen",
-  "Zerar todos os indicadores de pico do console": "Alle Spitzenwertanzeigen der Mischkonsole zurücksetzen"
+  "Zerar todos os indicadores de pico do console": "Alle Spitzenwertanzeigen der Mischkonsole zurücksetzen",
+  "Desvio padrão": "Std.-Abw.",
+  "RGB + Luma": "RGB + Luma"
 }

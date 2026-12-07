@@ -6225,7 +6225,9 @@ impl App {
             return;
         };
 
-        // Ordem dos 4 quadrantes fiel ao VEGAS Pro 21 (p. 61):
+        let (hist_mean, hist_std_dev) = self.scopes_hist_stats;
+        let theme = self.theme.clone();
+        // Ordem dos 4 quadrantes fiel ao VEGAS Pro 21/2026:
         // [0] Vectorscope (tex 2) | [1] Waveform (tex 1)
         // [2] Histograma  (tex 0) | [3] RGB Parade (tex 3)
         let draw_scope_tile = |ui: &mut egui::Ui,
@@ -6235,6 +6237,8 @@ impl App {
                                tile_w: f32,
                                max_h: f32| {
             ui.vertical(|ui| {
+                ui.set_width(tile_w);
+                ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| match kind {
                     ScopeViewLayout::Vectorscope => {
                         ui.label(
@@ -6243,7 +6247,7 @@ impl App {
                                 .strong(),
                         );
                         egui::ComboBox::from_id_salt("sc_vec_targets")
-                            .width(58.0)
+                            .width(56.0)
                             .selected_text(cfg.vectorscope_targets.label())
                             .show_ui(ui, |ui| {
                                 if ui
@@ -6300,11 +6304,24 @@ impl App {
                             });
                     }
                     ScopeViewLayout::Histogram => {
-                        ui.label(
-                            egui::RichText::new(tr(lang, "Histograma (RGB + luma)"))
-                                .small()
-                                .strong(),
-                        );
+                        ui.label(egui::RichText::new(tr(lang, "Histograma")).small().strong());
+                        egui::ComboBox::from_id_salt("sc_hist_ch")
+                            .width(92.0)
+                            .selected_text(tr(lang, cfg.histogram_channel.label()))
+                            .show_ui(ui, |ui| {
+                                for ch in neoveg_engine::scopes::HistogramChannel::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut cfg.histogram_channel,
+                                            ch,
+                                            tr(lang, ch.label()),
+                                        )
+                                        .changed()
+                                    {
+                                        *changed = true;
+                                    }
+                                }
+                            });
                     }
                     ScopeViewLayout::RgbParade => {
                         let lbl = match cfg.parade_mode {
@@ -6337,17 +6354,50 @@ impl App {
                     ScopeViewLayout::Vectorscope => 2,
                     ScopeViewLayout::RgbParade | ScopeViewLayout::All => 3,
                 };
-                let s = t[tex_idx].size_vec2();
+                let footer_h = if kind == ScopeViewLayout::Histogram {
+                    15.0
+                } else {
+                    0.0
+                };
+                let plot_h = (max_h - footer_h).max(36.0);
                 let is_vec = kind == ScopeViewLayout::Vectorscope;
-                // cada quadro cabe na altura visível que sobrou (os 4 aparecem inteiros)
-                let img_resp =
-                    ui.image((t[tex_idx].id(), fit_scope_image(s, tile_w, max_h, is_vec)));
-                paint_scope_graticule_labels(
-                    ui.painter_at(img_resp.rect),
-                    img_resp.rect,
-                    kind,
-                    cfg,
+                let (box_rect, _) = ui.allocate_exact_size(vec2(tile_w, plot_h), Sense::hover());
+                let p = ui.painter_at(box_rect);
+                p.rect_filled(box_rect, 1.0, Color32::from_rgb(12, 12, 14));
+                p.rect_stroke(
+                    box_rect,
+                    1.0,
+                    Stroke::new(1.0_f32, theme.border),
+                    StrokeKind::Inside,
                 );
+                let draw_size = fill_scope_tile_size(tile_w, plot_h, is_vec);
+                let img_rect = Rect::from_center_size(box_rect.center(), draw_size);
+                p.image(
+                    t[tex_idx].id(),
+                    img_rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                paint_scope_graticule_labels(ui.painter_at(img_rect), img_rect, kind, cfg);
+                if kind == ScopeViewLayout::Histogram {
+                    let mean_s = format!("{hist_mean:.2}");
+                    let sd_s = format!("{hist_std_dev:.2}");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.label(
+                            egui::RichText::new(format!("{}: {mean_s}", tr(lang, "Média")))
+                                .small()
+                                .monospace()
+                                .color(theme.text_muted),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("{}: {sd_s}", tr(lang, "Desvio padrão")))
+                                .small()
+                                .monospace()
+                                .color(theme.text_muted),
+                        );
+                    });
+                }
             });
         };
 
@@ -6358,46 +6408,49 @@ impl App {
         let vis_h = (ui.clip_rect().bottom() - ui.cursor().top()).max(120.0);
         let avail_h = ui.available_height().min(vis_h);
         if self.scopes_layout == ScopeViewLayout::All {
-            let w = ((avail - 24.0) / 2.0).max(80.0);
+            let w = ((avail - 16.0) / 2.0).max(80.0);
             let max_h = ((avail_h - 2.0 * title_h - 10.0) / 2.0).max(48.0);
-            egui::Grid::new("scopes").num_columns(2).show(ui, |ui| {
-                draw_scope_tile(
-                    ui,
-                    &mut self.scopes_config,
-                    &mut changed,
-                    ScopeViewLayout::Vectorscope,
-                    w,
-                    max_h,
-                );
-                draw_scope_tile(
-                    ui,
-                    &mut self.scopes_config,
-                    &mut changed,
-                    ScopeViewLayout::Waveform,
-                    w,
-                    max_h,
-                );
-                ui.end_row();
-                draw_scope_tile(
-                    ui,
-                    &mut self.scopes_config,
-                    &mut changed,
-                    ScopeViewLayout::Histogram,
-                    w,
-                    max_h,
-                );
-                draw_scope_tile(
-                    ui,
-                    &mut self.scopes_config,
-                    &mut changed,
-                    ScopeViewLayout::RgbParade,
-                    w,
-                    max_h,
-                );
-                ui.end_row();
-            });
+            egui::Grid::new("scopes")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    draw_scope_tile(
+                        ui,
+                        &mut self.scopes_config,
+                        &mut changed,
+                        ScopeViewLayout::Vectorscope,
+                        w,
+                        max_h,
+                    );
+                    draw_scope_tile(
+                        ui,
+                        &mut self.scopes_config,
+                        &mut changed,
+                        ScopeViewLayout::Waveform,
+                        w,
+                        max_h,
+                    );
+                    ui.end_row();
+                    draw_scope_tile(
+                        ui,
+                        &mut self.scopes_config,
+                        &mut changed,
+                        ScopeViewLayout::Histogram,
+                        w,
+                        max_h,
+                    );
+                    draw_scope_tile(
+                        ui,
+                        &mut self.scopes_config,
+                        &mut changed,
+                        ScopeViewLayout::RgbParade,
+                        w,
+                        max_h,
+                    );
+                    ui.end_row();
+                });
         } else {
-            let w = (avail - 16.0).max(120.0);
+            let w = (avail - 8.0).max(120.0);
             let max_h = (avail_h - title_h - 4.0).max(48.0);
             let chosen = self.scopes_layout;
             draw_scope_tile(ui, &mut self.scopes_config, &mut changed, chosen, w, max_h);
@@ -6409,9 +6462,9 @@ impl App {
     }
 }
 
-/// Desenha os rótulos âmbar das gratículas dos escopos de vídeo (Vectorscope
-/// R/Mg/B/Cy/G/Yl, escala IRE/mV/8-bit/Float na Waveform e Parade, e 0/128/255
-/// no Histograma), mantendo o visual canônico do VEGAS Pro.
+/// Desenha os rótulos das gratículas dos escopos de vídeo (Vectorscope com
+/// graduações 20–100 e alvos coloridos R/Mg/B/Cy/G/Yl, escala na Waveform e
+/// Parade, e 0/64/128/192/255 no Histograma), mantendo o visual do VEGAS Pro.
 fn paint_scope_graticule_labels(
     p: egui::Painter,
     r: Rect,
@@ -6421,22 +6474,43 @@ fn paint_scope_graticule_labels(
     if !r.is_finite() || r.width() < 44.0 || r.height() < 32.0 {
         return;
     }
-    let amber = Color32::from_rgba_unmultiplied(212, 168, 72, 205);
+    let amber = Color32::from_rgba_unmultiplied(212, 168, 72, 215);
     let font = egui::FontId::monospace(8.0);
     match kind {
         ScopeViewLayout::Vectorscope => {
             let amp = cfg.vectorscope_targets.amplitude();
             let (wr, wg, wb) = cfg.matrix.luma_weights();
-            // 6 alvos primários/complementares (Cb, Cr) na mesma projeção de scopes.rs
-            let targets: [(&str, f32, f32, f32); 6] = [
-                ("R", amp, 0.0, 0.0),
-                ("Mg", amp, 0.0, amp),
-                ("B", 0.0, 0.0, amp),
-                ("Cy", 0.0, amp, amp),
-                ("G", 0.0, amp, 0.0),
-                ("Yl", amp, amp, 0.0),
+            // Graduações radiais 20/40/60/80/100 ao longo do eixo vertical superior
+            let c = r.center();
+            let outer_r = (r.width().min(r.height()) * 0.48).max(10.0);
+            if outer_r >= 46.0 {
+                for (frac, txt) in [
+                    (0.2_f32, "20"),
+                    (0.4, "40"),
+                    (0.6, "60"),
+                    (0.8, "80"),
+                    (1.0, "100"),
+                ] {
+                    let y = c.y - outer_r * frac;
+                    p.text(
+                        pos2(c.x + 3.0, y),
+                        egui::Align2::LEFT_CENTER,
+                        txt,
+                        egui::FontId::monospace(7.5),
+                        Color32::from_rgba_unmultiplied(195, 195, 200, 195),
+                    );
+                }
+            }
+            // 6 alvos primários/complementares (Cb, Cr) coloridos como no VEGAS Pro
+            let targets: [(&str, f32, f32, f32, Color32); 6] = [
+                ("R", amp, 0.0, 0.0, Color32::from_rgb(240, 82, 82)),
+                ("Mg", amp, 0.0, amp, Color32::from_rgb(235, 92, 225)),
+                ("B", 0.0, 0.0, amp, Color32::from_rgb(95, 145, 248)),
+                ("Cy", 0.0, amp, amp, Color32::from_rgb(78, 228, 238)),
+                ("G", 0.0, amp, 0.0, Color32::from_rgb(82, 228, 108)),
+                ("Yl", amp, amp, 0.0, Color32::from_rgb(242, 224, 78)),
             ];
-            for (lbl, rr, gg, bb) in targets {
+            for (lbl, rr, gg, bb, col) in targets {
                 let l = wr * rr + wg * gg + wb * bb;
                 let cb = (bb - l) * 0.5389;
                 let cr = (rr - l) * 0.6350;
@@ -6447,7 +6521,7 @@ fn paint_scope_graticule_labels(
                     egui::Align2::CENTER_CENTER,
                     lbl,
                     font.clone(),
-                    amber,
+                    col,
                 );
             }
         }
@@ -6458,12 +6532,14 @@ fn paint_scope_graticule_labels(
         }
         ScopeViewLayout::Histogram => {
             for (lbl, frac, align) in [
-                ("0", 0.02_f32, egui::Align2::LEFT_BOTTOM),
-                ("128", 0.50_f32, egui::Align2::CENTER_BOTTOM),
-                ("255", 0.98_f32, egui::Align2::RIGHT_BOTTOM),
+                ("0", 0.01_f32, egui::Align2::LEFT_TOP),
+                ("64", 0.25_f32, egui::Align2::CENTER_TOP),
+                ("128", 0.50_f32, egui::Align2::CENTER_TOP),
+                ("192", 0.75_f32, egui::Align2::CENTER_TOP),
+                ("255", 0.99_f32, egui::Align2::RIGHT_TOP),
             ] {
                 p.text(
-                    pos2(r.left() + r.width() * frac, r.bottom() - 2.0),
+                    pos2(r.left() + r.width() * frac, r.top() + 2.0),
                     align,
                     lbl,
                     font.clone(),
@@ -7187,6 +7263,7 @@ pub(crate) fn preview_footer_scaled_flags(
 
 /// Tamanho de um quadro da aba Escopos: cabe em `tile_w` × `max_h`
 /// mantendo a proporção da textura; o vectorscope é quadrado.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn fit_scope_image(tex: Vec2, tile_w: f32, max_h: f32, square: bool) -> Vec2 {
     let tile_w = if tile_w.is_finite() {
         tile_w.max(1.0)
@@ -7214,6 +7291,28 @@ pub(crate) fn fit_scope_image(tex: Vec2, tile_w: f32, max_h: f32, square: bool) 
         w = h * aspect;
     }
     vec2(w, h)
+}
+
+/// Tamanho de exibição de um escopo no quadrante: Vectorscope permanece quadrado
+/// (círculo polar sem distorção); Waveform, Histograma e RGB Parade preenchem
+/// toda a largura e altura do quadrante, como no VEGAS Pro.
+pub(crate) fn fill_scope_tile_size(tile_w: f32, max_h: f32, square: bool) -> Vec2 {
+    let w = if tile_w.is_finite() {
+        tile_w.max(1.0)
+    } else {
+        1.0
+    };
+    let h = if max_h.is_finite() {
+        max_h.max(1.0)
+    } else {
+        1.0
+    };
+    if square {
+        let side = w.min(h);
+        vec2(side, side)
+    } else {
+        vec2(w, h)
+    }
 }
 
 /// Maior retângulo de proporção `aspect` (largura/altura) centrado em `r`.
@@ -7640,6 +7739,29 @@ mod safe_guide_tests {
             let l = MixerBandLayout::compute(bad, all, true, true, true);
             assert!(l.fader_h.is_finite());
             assert!((102.0..=640.0).contains(&l.fader_h));
+        }
+    }
+
+    #[test]
+    fn fill_scope_tile_size_preenche_quadrante_e_preserva_vectorscope_quadrado() {
+        // Waveform / Histograma / RGB Parade preenchem largura e altura do quadrante
+        let rect_sz = fill_scope_tile_size(320.0, 140.0, false);
+        assert_eq!(rect_sz, vec2(320.0, 140.0));
+
+        // Vectorscope permanece perfeitamente quadrado dentro do menor eixo
+        let vec_sz = fill_scope_tile_size(320.0, 140.0, true);
+        assert_eq!(vec_sz, vec2(140.0, 140.0));
+
+        // Entradas hostis nunca entram em pânico nem retornam NaN ou <= 0
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -10.0, 0.0] {
+            for sq in [false, true] {
+                let s = fill_scope_tile_size(bad, 120.0, sq);
+                assert!(s.x.is_finite() && s.y.is_finite());
+                assert!(s.x >= 1.0 && s.y >= 1.0);
+                let s2 = fill_scope_tile_size(240.0, bad, sq);
+                assert!(s2.x.is_finite() && s2.y.is_finite());
+                assert!(s2.x >= 1.0 && s2.y >= 1.0);
+            }
         }
     }
 }
