@@ -3412,5 +3412,8 @@
   "— (aparece depois da primeira renderização neste formato)": "—（この形式で一度レンダリングすると表示されます）",
   "{elapsed} decorrido | faltam {eta}": "経過 {elapsed} | 残り {eta}",
   " | termina às {at}": " | {at} に終了",
-  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "この形式の最近のレンダリング速度に基づく推定時間です。"
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "この形式の最近のレンダリング速度に基づく推定時間です。",
+  "Saída principal": "メイン出力",
+  "Zerar picos": "ピークをリセット",
+  "Zerar todos os indicadores de pico do console": "コンソールのすべてのピーク表示をリセット"
 }

@@ -3412,5 +3412,8 @@
   "— (aparece depois da primeira renderização neste formato)": "— (aparece después del primer renderizado en este formato)",
   "{elapsed} decorrido | faltam {eta}": "{elapsed} transcurrido | faltan {eta}",
   " | termina às {at}": " | termina a las {at}",
-  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Tiempo estimado según la velocidad de los últimos renderizados en este formato."
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Tiempo estimado según la velocidad de los últimos renderizados en este formato.",
+  "Saída principal": "Salida principal",
+  "Zerar picos": "Restablecer picos",
+  "Zerar todos os indicadores de pico do console": "Restablecer todos los indicadores de pico de la consola"
 }

@@ -84,6 +84,7 @@ pub struct MixerConsoleState {
     pub hidden_tracks: HashSet<Id>,
     pub hidden_buses: HashSet<Id>,
     pub hide_master: bool,
+    pub hide_preview: bool,
     pub show_io: bool,
     /// Seção *Inserir FX* (cadeia de efeitos do canal), como no VEGAS Pro.
     pub show_insert_fx: bool,
@@ -111,6 +112,7 @@ impl Default for MixerConsoleState {
             hidden_tracks: HashSet::new(),
             hidden_buses: HashSet::new(),
             hide_master: false,
+            hide_preview: false,
             show_io: true,
             show_insert_fx: true,
             show_sends: true,
@@ -237,6 +239,7 @@ impl MixerConsoleState {
         self.hidden_tracks.clear();
         self.hidden_buses.clear();
         self.hide_master = false;
+        self.hide_preview = false;
         self.channel_filter = MixerChannelFilter::All;
     }
 
@@ -3636,16 +3639,254 @@ impl App {
     /// Canais dos barramentos de entrada no Console de Mixagem: nome, mudo,
     /// fase, cadeia de efeitos, volume e o nível da entrada durante a
     /// gravação (o maior entre as trilhas armadas que gravam dele).
-    fn mixer_input_bus_strips(
+    /// Moldura enxuta de uma tira do Console de Mixagem (bordas coladas sem
+    /// folga entre canais, como numa mesa de som do VEGAS Pro).
+    fn mixer_strip_frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.theme.panel_fill)
+            .stroke(Stroke::new(1.0_f32, self.theme.border))
+            .inner_margin(egui::Margin::ZERO)
+    }
+
+    /// Banda *Inserir FX* com altura fixa (`lay.insert_fx_h`) no topo de cada tira.
+    fn mixer_insert_fx_band(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: Option<FxTarget>,
+        strip_w: f32,
+        lay: MixerBandLayout,
+    ) {
+        if lay.insert_fx_h <= 0.0 {
+            return;
+        }
+        let lang = self.lang();
+        let theme = self.theme.clone();
+        let names: Vec<(String, bool)> = target
+            .and_then(|tgt| {
+                self.fx_chain_mut(tgt).map(|c| {
+                    c.iter()
+                        .map(|f| {
+                            let name = match f.kind {
+                                FxKind::Ofx | FxKind::Vst3 => f.display_name(),
+                                k => k.name_in(lang).to_string(),
+                            };
+                            (name, f.enabled)
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        let salt = format!("{target:?}");
+        let mut open = false;
+        mixer_band_slot(ui, strip_w, lay.insert_fx_h, &theme, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let w = (strip_w - 6.0).max(52.0);
+            if target.is_none() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(egui::RichText::new("—").small().color(theme.text_muted));
+                });
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .id_salt(("mix_fx_slot", salt))
+                .max_height((lay.insert_fx_h - 6.0).max(20.0))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for (name, enabled) in &names {
+                        let text = egui::RichText::new(name).small();
+                        let text = if *enabled {
+                            text
+                        } else {
+                            text.weak().strikethrough()
+                        };
+                        if ui
+                            .add_sized([w, 15.0], egui::Button::new(text).truncate())
+                            .on_hover_text(name)
+                            .clicked()
+                        {
+                            open = true;
+                        }
+                    }
+                    if ui
+                        .add_sized(
+                            [w, 15.0],
+                            egui::Button::new(egui::RichText::new("+ FX").small().weak()),
+                        )
+                        .on_hover_text(tr(lang, "Inserir efeito no canal"))
+                        .clicked()
+                    {
+                        open = true;
+                    }
+                });
+        });
+        if open {
+            if let Some(tgt) = target {
+                self.open_fx_target(tgt);
+            }
+        }
+    }
+
+    /// Banda *VU* vertical duplo (L | R) alinhada horizontalmente entre tiras.
+    fn mixer_vu_band(&self, ui: &mut egui::Ui, rms: [f32; 2], strip_w: f32, lay: MixerBandLayout) {
+        if lay.vu_h <= 0.0 {
+            return;
+        }
+        let theme = self.theme.clone();
+        mixer_band_slot(ui, strip_w, lay.vu_h, &theme, |ui| {
+            let (r, resp) = ui.allocate_exact_size(
+                vec2((strip_w - 6.0).max(36.0), (lay.vu_h - 4.0).max(24.0)),
+                Sense::hover(),
+            );
+            draw_vu_meter_vertical(ui.painter(), r, rms, &theme);
+            let vu_l = vu_from_rms(rms[0]);
+            let vu_r = vu_from_rms(rms[1]);
+            resp.on_hover_text(format!("VU  L {vu_l:+.1}  R {vu_r:+.1}  (0 VU = -18 dBFS)"));
+        });
+    }
+
+    /// Tira do barramento Preview no Console de Mixagem (à esquerda, como no VEGAS Pro).
+    fn mixer_preview_strip(
         &mut self,
         ui: &mut egui::Ui,
         strip_w: f32,
-        fader_h: f32,
-        show_insert_fx: bool,
+        lay: MixerBandLayout,
         show_faders: bool,
         show_meters: bool,
     ) {
         let lang = self.lang();
+        let theme = self.theme.clone();
+        let mut monitor_changed = false;
+        let mut vol = self.master_preview_vol_db;
+        let lv = self.master_hold;
+        self.mixer_strip_frame().show(ui, |ui| {
+            ui.set_width(strip_w);
+            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            ui.vertical(|ui| {
+                // Cabeçalho
+                mixer_band_slot(ui, strip_w, lay.header_h, &theme, |ui| {
+                    let (r, _) = ui.allocate_exact_size(
+                        vec2((strip_w - 4.0).max(40.0), lay.header_h - 4.0),
+                        Sense::hover(),
+                    );
+                    ui.painter().rect_filled(r, 1.0, theme.tl_header_bg);
+                    ui.painter().text(
+                        pos2(r.left() + 5.0, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        tr(lang, "Prévia"),
+                        egui::FontId::proportional(10.5),
+                        theme.text_primary,
+                    );
+                });
+                // Insert FX (espaçador alinhado)
+                self.mixer_insert_fx_band(ui, None, strip_w, lay);
+                // Envios (espaçador alinhado)
+                mixer_band_slot(ui, strip_w, lay.sends_h, &theme, |_| {});
+                // I/O
+                mixer_band_slot(ui, strip_w, lay.io_h, &theme, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr(lang, "Prévia"))
+                                .small()
+                                .color(theme.text_muted),
+                        );
+                    });
+                });
+                // VU
+                self.mixer_vu_band(ui, [0.0; 2], strip_w, lay);
+                // Automação e Pan (espaçadores alinhados)
+                mixer_band_slot(ui, strip_w, lay.auto_h, &theme, |_| {});
+                mixer_band_slot(ui, strip_w, lay.pan_h, &theme, |_| {});
+                // Corpo: coluna de botão M + Fader + Medidor
+                if show_faders || show_meters {
+                    let body_h = lay.fader_h + 36.0;
+                    mixer_band_slot(ui, strip_w, body_h, &theme, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.allocate_exact_size(
+                            vec2((strip_w - 6.0).max(40.0), 14.0),
+                            Sense::hover(),
+                        );
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.vertical(|ui| {
+                                ui.set_width(24.0);
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                if mixer_chan_btn(
+                                    ui,
+                                    "M",
+                                    self.master_preview_mute,
+                                    Color32::from_rgb(198, 56, 56),
+                                    &theme,
+                                    tr(lang, "Silenciar barramento Preview"),
+                                )
+                                .clicked()
+                                {
+                                    self.master_preview_mute = !self.master_preview_mute;
+                                    monitor_changed = true;
+                                }
+                            });
+                            if show_faders {
+                                let r = ui
+                                    .scope(|ui| {
+                                        ui.spacing_mut().slider_width =
+                                            (lay.fader_h - 4.0).max(40.0);
+                                        ui.add_sized(
+                                            [22.0, lay.fader_h],
+                                            egui::Slider::new(&mut vol, -60.0..=12.0)
+                                                .vertical()
+                                                .show_value(false),
+                                        )
+                                    })
+                                    .inner;
+                                paint_fader_unity_tick(ui.painter(), r.rect, &theme);
+                                if r.double_clicked() {
+                                    vol = 0.0;
+                                    monitor_changed = true;
+                                } else if r.changed() {
+                                    monitor_changed = true;
+                                }
+                            }
+                            if show_meters {
+                                let (mr, _) =
+                                    ui.allocate_exact_size(vec2(14.0, lay.fader_h), Sense::hover());
+                                draw_meter(ui.painter(), mr, [lv[0] * 0.0, lv[1] * 0.0]);
+                                if strip_w >= 96.0 {
+                                    let (sr, _) = ui.allocate_exact_size(
+                                        vec2(20.0, lay.fader_h),
+                                        Sense::hover(),
+                                    );
+                                    draw_db_scale(ui.painter(), sr, theme.text_muted);
+                                }
+                            }
+                        });
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(format!("{vol:+.1} dB"))
+                                    .small()
+                                    .monospace(),
+                            );
+                        });
+                    });
+                }
+                mixer_strip_footer(ui, strip_w, tr(lang, "Prévia"), &theme);
+            });
+        });
+        if monitor_changed {
+            self.master_preview_vol_db = vol;
+            self.sync_master_monitor_audio();
+        }
+    }
+
+    /// Canais dos barramentos de entrada no Console de Mixagem (bandas alinhadas).
+    fn mixer_input_bus_strips(
+        &mut self,
+        ui: &mut egui::Ui,
+        strip_w: f32,
+        lay: MixerBandLayout,
+        show_faders: bool,
+        show_meters: bool,
+    ) {
+        let lang = self.lang();
+        let theme = self.theme.clone();
         let ids: Vec<Id> = self.project.input_buses.iter().map(|b| b.id).collect();
         for id in ids {
             let Some(bus) = self.project.input_bus(id).cloned() else {
@@ -3658,6 +3899,7 @@ impl App {
                 .filter(|t| t.input_bus == Some(id))
                 .filter_map(|t| self.recording_peaks.get(&t.id))
                 .fold([0f32; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])]);
+            let pk_db = lin_to_db(level[0].max(level[1]));
             let mut vol = bus.volume_db;
             let mut toggle_mute = false;
             let mut toggle_phase = false;
@@ -3666,78 +3908,145 @@ impl App {
             let mut vol_changed = false;
             let mut vol_started = false;
             let mut vol_reset = false;
-            ui.group(|ui| {
+            self.mixer_strip_frame().show(ui, |ui| {
                 ui.set_width(strip_w);
+                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("IN")
-                                .small()
-                                .strong()
-                                .color(self.theme.accent),
-                        )
-                        .on_hover_text(tr(lang, "Barramento de entrada"));
-                        ui.add(egui::Label::new(egui::RichText::new(&bus.name).small()).truncate());
-                    });
-                    ui.horizontal(|ui| {
-                        toggle_mute = ui
-                            .selectable_label(bus.mute, "M")
-                            .on_hover_text(tr(lang, "Silenciar"))
-                            .clicked();
-                        toggle_phase = ui
-                            .selectable_label(bus.invert_phase, "Ø")
-                            .on_hover_text(tr(lang, "Inverter fase"))
-                            .clicked();
-                        open_fx = ui
-                            .small_button("FX")
-                            .on_hover_text(tr(lang, "Efeitos do barramento de entrada"))
-                            .clicked();
-                        remove = ui
-                            .small_button("×")
-                            .on_hover_text(tr(lang, "Remover barramento de entrada"))
-                            .clicked();
-                    });
-                    if show_insert_fx {
-                        self.mixer_insert_fx(ui, FxTarget::InputBus(id), strip_w);
-                    }
-                    if show_faders || show_meters {
+                    mixer_band_slot(ui, strip_w, lay.header_h, &theme, |ui| {
                         ui.horizontal(|ui| {
-                            if show_faders {
-                                let r = ui
-                                    .scope(|ui| {
-                                        ui.spacing_mut().slider_width = (fader_h - 4.0).max(40.0);
-                                        ui.add_sized(
-                                            [22.0, fader_h],
-                                            egui::Slider::new(&mut vol, -60.0..=12.0)
-                                                .vertical()
-                                                .show_value(false),
-                                        )
-                                    })
-                                    .inner;
-                                vol_started = r.drag_started();
-                                if r.double_clicked() {
-                                    vol = 0.0;
-                                    vol_changed = true;
-                                    vol_reset = true;
-                                } else if r.changed() {
-                                    vol_changed = true;
+                            ui.label(
+                                egui::RichText::new("IN")
+                                    .small()
+                                    .strong()
+                                    .color(theme.accent),
+                            )
+                            .on_hover_text(tr(lang, "Barramento de entrada"));
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&bus.name).small()).truncate(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    remove = ui
+                                        .small_button("×")
+                                        .on_hover_text(tr(lang, "Remover barramento de entrada"))
+                                        .clicked();
+                                },
+                            );
+                        });
+                    });
+                    self.mixer_insert_fx_band(ui, Some(FxTarget::InputBus(id)), strip_w, lay);
+                    mixer_band_slot(ui, strip_w, lay.sends_h, &theme, |_| {});
+                    mixer_band_slot(ui, strip_w, lay.io_h, &theme, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                egui::RichText::new(tr(lang, "Entrada"))
+                                    .small()
+                                    .color(theme.text_muted),
+                            );
+                        });
+                    });
+                    self.mixer_vu_band(ui, level, strip_w, lay);
+                    mixer_band_slot(ui, strip_w, lay.auto_h, &theme, |_| {});
+                    mixer_band_slot(ui, strip_w, lay.pan_h, &theme, |_| {});
+                    if show_faders || show_meters {
+                        let body_h = lay.fader_h + 36.0;
+                        mixer_band_slot(ui, strip_w, body_h, &theme, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let pk_txt = if !pk_db.is_finite() || pk_db < -100.0 {
+                                "-inf".to_string()
+                            } else {
+                                format!("{pk_db:+.1}")
+                            };
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                                ui.label(
+                                    egui::RichText::new(pk_txt)
+                                        .monospace()
+                                        .small()
+                                        .color(theme.text_muted),
+                                );
+                            });
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                ui.vertical(|ui| {
+                                    ui.set_width(24.0);
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    toggle_mute = mixer_chan_btn(
+                                        ui,
+                                        "M",
+                                        bus.mute,
+                                        Color32::from_rgb(198, 56, 56),
+                                        &theme,
+                                        tr(lang, "Silenciar"),
+                                    )
+                                    .clicked();
+                                    open_fx = mixer_chan_btn(
+                                        ui,
+                                        "FX",
+                                        !bus.fx.is_empty(),
+                                        theme.accent,
+                                        &theme,
+                                        tr(lang, "Efeitos do barramento de entrada"),
+                                    )
+                                    .clicked();
+                                    toggle_phase = mixer_chan_btn(
+                                        ui,
+                                        "Ø",
+                                        bus.invert_phase,
+                                        theme.accent,
+                                        &theme,
+                                        tr(lang, "Inverter fase"),
+                                    )
+                                    .clicked();
+                                });
+                                if show_faders {
+                                    let r = ui
+                                        .scope(|ui| {
+                                            ui.spacing_mut().slider_width =
+                                                (lay.fader_h - 4.0).max(40.0);
+                                            ui.add_sized(
+                                                [22.0, lay.fader_h],
+                                                egui::Slider::new(&mut vol, -60.0..=12.0)
+                                                    .vertical()
+                                                    .show_value(false),
+                                            )
+                                        })
+                                        .inner;
+                                    paint_fader_unity_tick(ui.painter(), r.rect, &theme);
+                                    vol_started = r.drag_started();
+                                    if r.double_clicked() {
+                                        vol = 0.0;
+                                        vol_changed = true;
+                                        vol_reset = true;
+                                    } else if r.changed() {
+                                        vol_changed = true;
+                                    }
                                 }
-                            }
-                            if show_meters {
-                                let (mr, _) =
-                                    ui.allocate_exact_size(vec2(14.0, fader_h), Sense::hover());
-                                draw_meter(ui.painter(), mr, level);
-                                let (sr, _) =
-                                    ui.allocate_exact_size(vec2(20.0, fader_h), Sense::hover());
-                                draw_db_scale(ui.painter(), sr, self.theme.text_muted);
-                            }
+                                if show_meters {
+                                    let (mr, _) = ui.allocate_exact_size(
+                                        vec2(14.0, lay.fader_h),
+                                        Sense::hover(),
+                                    );
+                                    draw_meter(ui.painter(), mr, level);
+                                    if strip_w >= 96.0 {
+                                        let (sr, _) = ui.allocate_exact_size(
+                                            vec2(20.0, lay.fader_h),
+                                            Sense::hover(),
+                                        );
+                                        draw_db_scale(ui.painter(), sr, theme.text_muted);
+                                    }
+                                }
+                            });
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("{vol:+.1} dB"))
+                                        .small()
+                                        .monospace(),
+                                );
+                            });
                         });
                     }
-                    ui.label(
-                        egui::RichText::new(format!("{vol:+.1} dB"))
-                            .small()
-                            .monospace(),
-                    );
+                    mixer_strip_footer(ui, strip_w, &bus.name, &theme);
                 });
             });
             if open_fx {
@@ -3768,71 +4077,245 @@ impl App {
         }
     }
 
-    fn mixer_insert_fx(&mut self, ui: &mut egui::Ui, target: FxTarget, strip_w: f32) {
+    /// Tira do Master Bus integrada à grade de bandas alinhadas do Console.
+    fn mixer_master_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        strip_w: f32,
+        lay: MixerBandLayout,
+        show_faders: bool,
+        show_meters: bool,
+    ) {
         let lang = self.lang();
-        let names: Vec<(String, bool)> = self
-            .fx_chain_mut(target)
-            .map(|c| {
-                c.iter()
-                    .map(|f| {
-                        let name = match f.kind {
-                            FxKind::Ofx | FxKind::Vst3 => f.display_name(),
-                            k => k.name_in(lang).to_string(),
-                        };
-                        (name, f.enabled)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let w = (strip_w - 10.0).max(60.0);
-        let mut open = false;
-        for (name, enabled) in names.iter().take(MIXER_FX_ROWS) {
-            let text = egui::RichText::new(name).small();
-            let text = if *enabled {
-                text
-            } else {
-                text.weak().strikethrough()
-            };
-            if ui
-                .add_sized([w, 16.0], egui::Button::new(text).truncate())
-                .on_hover_text(name)
-                .clicked()
-            {
-                open = true;
-            }
-        }
-        if names.len() > MIXER_FX_ROWS {
-            let more = (names.len() - MIXER_FX_ROWS).to_string();
-            ui.label(
-                egui::RichText::new(tr_args(lang, "+{n} efeitos", &[("n", &more)]))
-                    .small()
-                    .weak(),
-            );
-        }
-        if ui
-            .add_sized(
-                [w, 16.0],
-                egui::Button::new(egui::RichText::new("+ FX").small()),
-            )
-            .on_hover_text(tr(lang, "Inserir efeito no canal"))
-            .clicked()
-        {
-            open = true;
-        }
-        if open {
-            self.open_fx_target(target);
-        }
-    }
+        let theme = self.theme.clone();
+        let lv = self.master_hold;
+        let pk_db = lin_to_db(lv[0].max(lv[1]));
+        let mut vol = self.project.master.volume_db;
+        let mut vol_changed = false;
+        let mut vol_started = false;
+        let mut vol_reset = false;
+        let mut toggle_mute = false;
+        let mut open_fx = false;
+        let mut monitor_changed = false;
+        let mut clear_peak = false;
+        let m_mute = self.project.master.mute;
+        let m_has_fx = !self.project.master.fx.is_empty();
 
-    /// Linha do medidor VU de um canal do console (trilha ou barramento).
-    fn mixer_vu_row(&self, ui: &mut egui::Ui, id: Id, strip_w: f32) {
-        let lv = self.vu_levels.get(&id).copied().unwrap_or([0.0; 2]);
-        let (r, resp) =
-            ui.allocate_exact_size(vec2((strip_w - 8.0).max(40.0), VU_ROW_H), Sense::hover());
-        draw_vu_meter(ui.painter(), r, lv, &self.theme);
-        let vu_l = vu_from_rms(lv[0]);
-        let vu_r = vu_from_rms(lv[1]);
-        resp.on_hover_text(format!("VU  L {vu_l:+.1}  R {vu_r:+.1}  (0 VU = -18 dBFS)"));
+        self.mixer_strip_frame().show(ui, |ui| {
+            ui.set_width(strip_w.max(108.0));
+            let w = strip_w.max(108.0);
+            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            ui.vertical(|ui| {
+                // Cabeçalho
+                mixer_band_slot(ui, w, lay.header_h, &theme, |ui| {
+                    let (r, _) = ui.allocate_exact_size(
+                        vec2((w - 4.0).max(40.0), lay.header_h - 4.0),
+                        Sense::hover(),
+                    );
+                    ui.painter().rect_filled(r, 1.0, theme.tl_header_bg);
+                    // Mini símbolo quadrado do Master (como no VEGAS Pro)
+                    let sq = Rect::from_min_size(
+                        pos2(r.left() + 4.0, r.center().y - 5.0),
+                        vec2(10.0, 10.0),
+                    );
+                    ui.painter().rect_stroke(
+                        sq,
+                        1.0,
+                        Stroke::new(1.2_f32, theme.text_primary),
+                        StrokeKind::Inside,
+                    );
+                    ui.painter()
+                        .rect_filled(sq.shrink(3.0), 0.0, theme.text_primary);
+                    ui.painter().text(
+                        pos2(r.left() + 18.0, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        tr(lang, "Master"),
+                        egui::FontId::proportional(10.5),
+                        theme.text_primary,
+                    );
+                });
+                // Insert FX do Master
+                self.mixer_insert_fx_band(ui, Some(FxTarget::MasterAudio), w, lay);
+                // Envios (espaçador alinhado)
+                mixer_band_slot(ui, w, lay.sends_h, &theme, |_| {});
+                // I/O
+                mixer_band_slot(ui, w, lay.io_h, &theme, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr(lang, "Saída principal"))
+                                .small()
+                                .color(theme.text_muted),
+                        );
+                    });
+                });
+                // VU
+                self.mixer_vu_band(ui, lv, w, lay);
+                // Automação (Master: indicador Read)
+                mixer_band_slot(ui, w, lay.auto_h, &theme, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(egui::RichText::new("Read").small().color(theme.text_muted));
+                    });
+                });
+                // Pan slot: controles de monitoração Mono / Dim do Master
+                mixer_band_slot(ui, w, lay.pan_h, &theme, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            if ui
+                                .selectable_label(self.master_mono, "Mono")
+                                .on_hover_text(tr(lang, "Downmix Stereo -> Mono na monitoração"))
+                                .clicked()
+                            {
+                                self.master_mono = !self.master_mono;
+                                monitor_changed = true;
+                            }
+                            if ui
+                                .selectable_label(self.master_dim, "Dim")
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Atenuar saída de monitoração em -20 dB (Dim Output)",
+                                ))
+                                .clicked()
+                            {
+                                self.master_dim = !self.master_dim;
+                                monitor_changed = true;
+                            }
+                        });
+                    });
+                });
+                // Corpo: M/FX/Cadeado + Fader Master + Medidor L/R + Escala
+                if show_faders || show_meters {
+                    let body_h = lay.fader_h + 36.0;
+                    mixer_band_slot(ui, w, body_h, &theme, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let pk_txt = if !pk_db.is_finite() || pk_db < -100.0 {
+                            "-inf".to_string()
+                        } else {
+                            format!("{pk_db:+.1}")
+                        };
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                            if ui
+                                .label(egui::RichText::new(pk_txt).monospace().small().color(
+                                    if pk_db > -0.1 {
+                                        theme.offline_fg
+                                    } else {
+                                        theme.text_muted
+                                    },
+                                ))
+                                .interact(Sense::click())
+                                .on_hover_text(tr(lang, "Clique para zerar os picos retidos"))
+                                .clicked()
+                            {
+                                clear_peak = true;
+                            }
+                        });
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.vertical(|ui| {
+                                ui.set_width(24.0);
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                toggle_mute = mixer_chan_btn(
+                                    ui,
+                                    "M",
+                                    m_mute,
+                                    Color32::from_rgb(198, 56, 56),
+                                    &theme,
+                                    tr(lang, "Silenciar Master Bus (Mute)"),
+                                )
+                                .clicked();
+                                open_fx = mixer_chan_btn(
+                                    ui,
+                                    "FX",
+                                    m_has_fx,
+                                    theme.accent,
+                                    &theme,
+                                    tr(lang, "Efeitos do Master Bus (áudio)"),
+                                )
+                                .clicked();
+                                let lock_tip = if self.master_channels_locked {
+                                    tr(lang, "Travar canais L/R juntos")
+                                } else {
+                                    tr(lang, "Destravar canais L/R")
+                                };
+                                if icons::small_icon_button(
+                                    ui,
+                                    Icon::LockClosed,
+                                    None,
+                                    self.master_channels_locked,
+                                    &theme,
+                                )
+                                .on_hover_text(lock_tip)
+                                .clicked()
+                                {
+                                    self.master_channels_locked = !self.master_channels_locked;
+                                }
+                            });
+                            if show_faders {
+                                let r = ui
+                                    .scope(|ui| {
+                                        ui.spacing_mut().slider_width =
+                                            (lay.fader_h - 4.0).max(40.0);
+                                        ui.add_sized(
+                                            [22.0, lay.fader_h],
+                                            egui::Slider::new(&mut vol, -60.0..=12.0)
+                                                .vertical()
+                                                .show_value(false),
+                                        )
+                                    })
+                                    .inner;
+                                paint_fader_unity_tick(ui.painter(), r.rect, &theme);
+                                vol_started = r.drag_started();
+                                if r.double_clicked() {
+                                    vol = 0.0;
+                                    vol_changed = true;
+                                    vol_reset = true;
+                                } else if r.changed() {
+                                    vol_changed = true;
+                                }
+                            }
+                            if show_meters {
+                                let (mr, _) =
+                                    ui.allocate_exact_size(vec2(16.0, lay.fader_h), Sense::hover());
+                                draw_meter(ui.painter(), mr, lv);
+                                let (sr, _) =
+                                    ui.allocate_exact_size(vec2(22.0, lay.fader_h), Sense::hover());
+                                draw_db_scale(ui.painter(), sr, theme.text_muted);
+                            }
+                        });
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(format!("{vol:+.1} dB"))
+                                    .small()
+                                    .monospace(),
+                            );
+                        });
+                    });
+                }
+                mixer_strip_footer(ui, w, tr(lang, "Master"), &theme);
+            });
+        });
+
+        if clear_peak {
+            self.master_hold = [0.0; 2];
+        }
+        if open_fx {
+            self.open_fx_target(FxTarget::MasterAudio);
+        }
+        if monitor_changed {
+            self.sync_master_monitor_audio();
+        }
+        if toggle_mute || vol_started || vol_reset {
+            self.checkpoint();
+        }
+        if toggle_mute || vol_changed {
+            if toggle_mute {
+                self.project.master.mute = !self.project.master.mute;
+            }
+            if vol_changed {
+                self.project.master.volume_db = vol;
+            }
+            self.changed();
+        }
     }
 
     fn mixer_tab(&mut self, ui: &mut egui::Ui) {
@@ -3972,6 +4455,14 @@ impl App {
                 .color(self.theme.text_muted),
             );
             ui.separator();
+            if ui
+                .button(tr(lang, "Zerar picos"))
+                .on_hover_text(tr(lang, "Zerar todos os indicadores de pico do console"))
+                .clicked()
+            {
+                self.meters_hold.clear();
+                self.master_hold = [0.0; 2];
+            }
             let mut bypass = self.opts.bypass_all_audio_fx;
             if ui
                 .toggle_value(&mut bypass, "Bypass FX")
@@ -4006,37 +4497,23 @@ impl App {
         let mut remove_bus: Option<Id> = None;
 
         let show_sidebar = self.mixer_ui.sidebar_open && ui.available_width() >= 440.0;
+        let theme = self.theme.clone();
 
         ui.horizontal_top(|ui| {
             if show_sidebar {
                 ui.vertical(|ui| {
-                    ui.set_width(168.0);
-                    ui.label(
-                        egui::RichText::new(tr(lang, "Visibilidade"))
-                            .small()
-                            .strong(),
-                    );
-                    // filtros empilhados, como na lateral do VEGAS Pro
-                    for f in MixerChannelFilter::ALL {
-                        if ui
-                            .add_sized(
-                                [160.0, 18.0],
-                                egui::SelectableLabel::new(
-                                    self.mixer_ui.channel_filter == f,
-                                    egui::RichText::new(f.label_in(lang)).small(),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            self.mixer_ui.channel_filter = f;
-                        }
-                    }
-                    ui.add_space(4.0);
+                    ui.set_width(158.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    // Lista de canais no topo (como no Console de Mixagem do VEGAS Pro)
                     egui::ScrollArea::vertical()
                         .id_salt("mixer_sidebar_list")
-                        .max_height(110.0)
+                        .max_height(106.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
+                            let mut pv_vis = !self.mixer_ui.hide_preview;
+                            if ui.checkbox(&mut pv_vis, tr(lang, "Prévia")).changed() {
+                                self.mixer_ui.hide_preview = !pv_vis;
+                            }
                             let mut audio_idx = 0usize;
                             for t in &self.session.project.tracks {
                                 if t.kind != TrackKind::Audio {
@@ -4084,13 +4561,40 @@ impl App {
                     if (!self.mixer_ui.hidden_tracks.is_empty()
                         || !self.mixer_ui.hidden_buses.is_empty()
                         || self.mixer_ui.hide_master
+                        || self.mixer_ui.hide_preview
                         || self.mixer_ui.channel_filter != MixerChannelFilter::All)
                         && ui.small_button(tr(lang, "Mostrar todos")).clicked()
                     {
                         self.mixer_ui.show_all_channels();
                     }
                     ui.separator();
-                    ui.label(egui::RichText::new(tr(lang, "Seções")).small().strong());
+                    ui.label(
+                        egui::RichText::new(tr(lang, "Visibilidade"))
+                            .small()
+                            .strong()
+                            .color(theme.text_muted),
+                    );
+                    // Filtros empilhados discretos estilo VEGAS Pro
+                    for f in MixerChannelFilter::ALL {
+                        if mixer_sidebar_toggle(
+                            ui,
+                            152.0,
+                            self.mixer_ui.channel_filter == f,
+                            f.label_in(lang),
+                            &theme,
+                        )
+                        .clicked()
+                        {
+                            self.mixer_ui.channel_filter = f;
+                        }
+                    }
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(tr(lang, "Seções"))
+                            .small()
+                            .strong()
+                            .color(theme.text_muted),
+                    );
                     {
                         let st = &mut self.mixer_ui;
                         for (v, label) in [
@@ -4103,16 +4607,7 @@ impl App {
                             (&mut st.show_meters, tr(lang, "Medidores")),
                             (&mut st.show_faders, tr(lang, "Faders")),
                         ] {
-                            if ui
-                                .add_sized(
-                                    [160.0, 18.0],
-                                    egui::SelectableLabel::new(
-                                        *v,
-                                        egui::RichText::new(label).small(),
-                                    ),
-                                )
-                                .clicked()
-                            {
+                            if mixer_sidebar_toggle(ui, 152.0, *v, label, &theme).clicked() {
                                 *v = !*v;
                             }
                         }
@@ -4125,7 +4620,7 @@ impl App {
                                 (self.mixer_ui.strip_width - 12.0).clamp(84.0, 156.0);
                         }
                         ui.add_sized(
-                            [68.0, 16.0],
+                            [62.0, 16.0],
                             egui::Slider::new(&mut self.mixer_ui.strip_width, 84.0..=156.0)
                                 .show_value(false),
                         );
@@ -4148,9 +4643,10 @@ impl App {
             let show_vu = self.mixer_ui.show_vu;
             let show_insert_fx = self.mixer_ui.show_insert_fx;
             let filter = self.mixer_ui.channel_filter;
-            // o fader e o medidor ocupam a altura visível que sobra no painel
+            let has_input_buses = !self.project.input_buses.is_empty();
+            // Alturas fixas de banda compartilhadas por todas as tiras
             let vis_h = (ui.clip_rect().bottom() - ui.cursor().top()).max(180.0);
-            let fader_h = mixer_fader_height(
+            let lay = MixerBandLayout::compute(
                 ui.available_height().min(vis_h),
                 MixerSections {
                     io: show_io,
@@ -4160,12 +4656,18 @@ impl App {
                     pan: show_pan,
                     vu: show_vu,
                 },
+                has_input_buses,
+                show_faders,
+                show_meters,
             );
 
             egui::ScrollArea::horizontal()
                 .id_salt("mixer_channels_scroll")
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let show_preview = !self.mixer_ui.hide_preview
+                            && filter == MixerChannelFilter::All;
                         let show_tracks = matches!(
                             filter,
                             MixerChannelFilter::All | MixerChannelFilter::AudioTracks
@@ -4181,6 +4683,10 @@ impl App {
                                 filter,
                                 MixerChannelFilter::All | MixerChannelFilter::MasterOnly
                             );
+
+                        if show_preview {
+                            self.mixer_preview_strip(ui, strip_w, lay, show_faders, show_meters);
+                        }
 
                         if show_tracks {
                             let n = self.project.tracks.len();
@@ -4214,111 +4720,230 @@ impl App {
                                 let mut vol_reset = false;
                                 let mut pan_reset = false;
                                 let mut toggle_send_bus: Option<Id> = None;
-                                ui.group(|ui| {
+                                let mut open_track_fx = false;
+                                let mut clear_track_peak = false;
+                                let vu_lv = self.vu_levels.get(&tid).copied().unwrap_or([0.0; 2]);
+                                let t_name = self.project.tracks[ti].name.clone();
+                                let t_col = self.project.tracks[ti].color;
+                                let t_mute = self.project.tracks[ti].mute;
+                                let t_solo = self.project.tracks[ti].solo;
+                                let t_phase = self.project.tracks[ti].invert_phase;
+                                let t_rec = self.project.tracks[ti].record_armed;
+                                let t_has_fx = !self.project.tracks[ti].fx.is_empty();
+                                let send_count = self.project.tracks[ti].sends.len();
+                                let mut vol = self.project.tracks[ti].volume_db;
+                                let mut vol_new: Option<f32> = None;
+                                self.mixer_strip_frame().show(ui, |ui| {
                                     ui.set_width(strip_w);
+                                    ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
                                     ui.vertical(|ui| {
-                                        let t_name = self.project.tracks[ti].name.clone();
-                                        let t_col = self.project.tracks[ti].color;
-                                        let t_mute = self.project.tracks[ti].mute;
-                                        let t_solo = self.project.tracks[ti].solo;
-                                        let t_phase = self.project.tracks[ti].invert_phase;
-                                        let t_rec = self.project.tracks[ti].record_armed;
-                                        let send_count = self.project.tracks[ti].sends.len();
-                                        // Cabeçalho colorido numerado estilo VEGAS Pro (p. 63)
-                                        let hdr_col = if self.theme.high_contrast {
-                                            self.theme.selection_bg
-                                        } else {
-                                            Color32::from_rgb(t_col[0], t_col[1], t_col[2])
-                                        };
-                                        let hdr_fg = crate::theme::contrast_on(hdr_col);
-                                        let (hdr_r, _) = ui.allocate_exact_size(
-                                            vec2((strip_w - 6.0).max(60.0), 18.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().rect_filled(hdr_r, 2.0, hdr_col);
-                                        ui.painter().text(
-                                            pos2(hdr_r.left() + 4.0, hdr_r.center().y),
-                                            egui::Align2::LEFT_CENTER,
-                                            format!("{audio_num}  {t_name}"),
-                                            egui::FontId::proportional(10.5),
-                                            hdr_fg,
+                                        // 1. Cabeçalho colorido numerado estilo VEGAS Pro
+                                        mixer_band_slot(ui, strip_w, lay.header_h, &theme, |ui| {
+                                            let hdr_col = if theme.high_contrast {
+                                                theme.selection_bg
+                                            } else {
+                                                Color32::from_rgb(t_col[0], t_col[1], t_col[2])
+                                            };
+                                            let hdr_fg = crate::theme::contrast_on(hdr_col);
+                                            let (hdr_r, _) = ui.allocate_exact_size(
+                                                vec2((strip_w - 4.0).max(48.0), lay.header_h - 4.0),
+                                                Sense::hover(),
+                                            );
+                                            let badge_w = 20.0;
+                                            let badge_r = Rect::from_min_size(
+                                                hdr_r.left_top(),
+                                                vec2(badge_w, hdr_r.height()),
+                                            );
+                                            ui.painter().rect_filled(hdr_r, 1.0, theme.tl_header_bg);
+                                            ui.painter().rect_filled(badge_r, 1.0, hdr_col);
+                                            ui.painter().text(
+                                                badge_r.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                format!("{audio_num}"),
+                                                egui::FontId::proportional(10.0),
+                                                hdr_fg,
+                                            );
+                                            let clipped = ui.painter_at(Rect::from_min_max(
+                                                pos2(badge_r.right() + 3.0, hdr_r.top()),
+                                                hdr_r.right_bottom(),
+                                            ));
+                                            clipped.text(
+                                                pos2(badge_r.right() + 4.0, hdr_r.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                &t_name,
+                                                egui::FontId::proportional(10.5),
+                                                theme.text_primary,
+                                            );
+                                        });
+
+                                        // 2. Insert FX no topo da tira (alinhado com todos os canais)
+                                        self.mixer_insert_fx_band(
+                                            ui,
+                                            Some(FxTarget::Track(tid)),
+                                            strip_w,
+                                            lay,
                                         );
 
-                                        if show_io && !input_choices.is_empty() {
-                                            let in_lbl = pending_input
-                                                .and_then(|bid| {
-                                                    input_choices
-                                                        .iter()
-                                                        .find(|(id, _)| *id == bid)
-                                                        .map(|(_, nm)| nm.as_str())
-                                                })
-                                                .unwrap_or_else(|| tr(lang, "Entrada do sistema"));
-                                            let before_in = pending_input;
-                                            egui::ComboBox::from_id_salt(("mix_trk_in", tid))
-                                                .width((strip_w - 10.0).max(64.0))
-                                                .selected_text(in_lbl)
-                                                .show_ui(ui, |ui| {
-                                                    ui.selectable_value(
-                                                        &mut pending_input,
-                                                        None,
-                                                        tr(lang, "Entrada do sistema"),
-                                                    );
-                                                    for (bid, bname) in &input_choices {
-                                                        ui.selectable_value(
-                                                            &mut pending_input,
-                                                            Some(*bid),
-                                                            bname,
-                                                        );
-                                                    }
-                                                })
-                                                .response
-                                                .on_hover_text(tr(
-                                                    lang,
-                                                    "Entrada de gravação da trilha",
-                                                ));
-                                            if pending_input != before_in {
-                                                checkpoint_needed = true;
-                                                changed = true;
-                                            }
-                                        }
-
-                                        if show_io && !bus_choices.is_empty() {
-                                            let sel_lbl = pending_output
-                                                .and_then(|bid| {
-                                                    bus_choices
-                                                        .iter()
-                                                        .find(|(id, _)| *id == bid)
-                                                        .map(|(_, nm)| nm.as_str())
-                                                })
-                                                .unwrap_or_else(|| tr(lang, "Master"));
-                                            let before = pending_output;
-                                            egui::ComboBox::from_id_salt(("mix_trk_bus", tid))
-                                                .width((strip_w - 10.0).max(64.0))
-                                                .selected_text(sel_lbl)
-                                                .show_ui(ui, |ui| {
-                                                    ui.selectable_value(
-                                                        &mut pending_output,
-                                                        None,
-                                                        tr(lang, "Master"),
-                                                    );
+                                        // 3. Envios (Sends)
+                                        mixer_band_slot(ui, strip_w, lay.sends_h, &theme, |ui| {
+                                            if !bus_choices.is_empty() {
+                                                let send_lbl = if send_count > 0 {
+                                                    let sc_s = send_count.to_string();
+                                                    tr_args(lang, "Send ({n})", &[("n", &sc_s)])
+                                                } else {
+                                                    tr(lang, "Send").into()
+                                                };
+                                                ui.menu_button(send_lbl, |ui| {
                                                     for (bid, bname) in &bus_choices {
-                                                        ui.selectable_value(
-                                                            &mut pending_output,
-                                                            Some(*bid),
-                                                            bname,
+                                                        let active = self.session.project.tracks[ti]
+                                                            .sends
+                                                            .iter()
+                                                            .any(|s| s.bus_id == *bid);
+                                                        if ui.selectable_label(active, bname).clicked() {
+                                                            toggle_send_bus = Some(*bid);
+                                                        }
+                                                    }
+                                                    let sc =
+                                                        self.session.project.tracks[ti].sends.len();
+                                                    for si in 0..sc {
+                                                        ui.separator();
+                                                        let bid = self.session.project.tracks[ti]
+                                                            .sends[si]
+                                                            .bus_id;
+                                                        let bn = bus_choices
+                                                            .iter()
+                                                            .find(|(id, _)| *id == bid)
+                                                            .map(|(_, nm)| nm.as_str())
+                                                            .unwrap_or_else(|| tr(lang, "Bus"));
+                                                        let mut pre = self.session.project.tracks[ti]
+                                                            .sends[si]
+                                                            .pre_fader;
+                                                        let mut sdb = self.session.project.tracks[ti]
+                                                            .sends[si]
+                                                            .level_db;
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(egui::RichText::new(bn).small());
+                                                            if ui
+                                                                .toggle_value(&mut pre, tr(lang, "Pré"))
+                                                                .changed()
+                                                            {
+                                                                self.checkpoint();
+                                                                self.session.project.tracks[ti].sends
+                                                                    [si]
+                                                                    .pre_fader = pre;
+                                                                changed = true;
+                                                            }
+                                                        });
+                                                        let sr = ui.add(
+                                                            egui::Slider::new(&mut sdb, -60.0..=12.0)
+                                                                .suffix(" dB")
+                                                                .fixed_decimals(1),
                                                         );
+                                                        if sr.drag_started() {
+                                                            self.checkpoint();
+                                                        }
+                                                        if sr.changed() {
+                                                            self.session.project.tracks[ti].sends[si]
+                                                                .level_db = sdb;
+                                                            changed = true;
+                                                        }
                                                     }
                                                 });
-                                            if pending_output != before {
-                                                checkpoint_needed = true;
-                                                changed = true;
                                             }
-                                        }
+                                        });
 
-                                        if show_automation {
+                                        // 4. I/O (Entrada + Saída)
+                                        mixer_band_slot(ui, strip_w, lay.io_h, &theme, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            if !input_choices.is_empty() {
+                                                let in_lbl = pending_input
+                                                    .and_then(|bid| {
+                                                        input_choices
+                                                            .iter()
+                                                            .find(|(id, _)| *id == bid)
+                                                            .map(|(_, nm)| nm.as_str())
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        tr(lang, "Entrada do sistema")
+                                                    });
+                                                let before_in = pending_input;
+                                                egui::ComboBox::from_id_salt(("mix_trk_in", tid))
+                                                    .width((strip_w - 8.0).max(58.0))
+                                                    .selected_text(in_lbl)
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(
+                                                            &mut pending_input,
+                                                            None,
+                                                            tr(lang, "Entrada do sistema"),
+                                                        );
+                                                        for (bid, bname) in &input_choices {
+                                                            ui.selectable_value(
+                                                                &mut pending_input,
+                                                                Some(*bid),
+                                                                bname,
+                                                            );
+                                                        }
+                                                    })
+                                                    .response
+                                                    .on_hover_text(tr(
+                                                        lang,
+                                                        "Entrada de gravação da trilha",
+                                                    ));
+                                                if pending_input != before_in {
+                                                    checkpoint_needed = true;
+                                                    changed = true;
+                                                }
+                                            }
+                                            if !bus_choices.is_empty() {
+                                                let sel_lbl = pending_output
+                                                    .and_then(|bid| {
+                                                        bus_choices
+                                                            .iter()
+                                                            .find(|(id, _)| *id == bid)
+                                                            .map(|(_, nm)| nm.as_str())
+                                                    })
+                                                    .unwrap_or_else(|| tr(lang, "Master"));
+                                                let before = pending_output;
+                                                egui::ComboBox::from_id_salt(("mix_trk_bus", tid))
+                                                    .width((strip_w - 8.0).max(58.0))
+                                                    .selected_text(sel_lbl)
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(
+                                                            &mut pending_output,
+                                                            None,
+                                                            tr(lang, "Master"),
+                                                        );
+                                                        for (bid, bname) in &bus_choices {
+                                                            ui.selectable_value(
+                                                                &mut pending_output,
+                                                                Some(*bid),
+                                                                bname,
+                                                            );
+                                                        }
+                                                    });
+                                                if pending_output != before {
+                                                    checkpoint_needed = true;
+                                                    changed = true;
+                                                }
+                                            } else {
+                                                ui.centered_and_justified(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(tr(lang, "Master"))
+                                                            .small()
+                                                            .color(theme.text_muted),
+                                                    );
+                                                });
+                                            }
+                                        });
+
+                                        // 5. Medidor VU vertical duplo (quando ativo)
+                                        self.mixer_vu_band(ui, vu_lv, strip_w, lay);
+
+                                        // 6. Automação
+                                        mixer_band_slot(ui, strip_w, lay.auto_h, &theme, |ui| {
                                             let before_a = pending_auto;
                                             egui::ComboBox::from_id_salt(("mix_trk_auto", tid))
-                                                .width((strip_w - 10.0).max(64.0))
+                                                .width((strip_w - 8.0).max(58.0))
                                                 .selected_text(pending_auto.short_label())
                                                 .show_ui(ui, |ui| {
                                                     for am in AutomationMode::ALL {
@@ -4333,230 +4958,234 @@ impl App {
                                                 checkpoint_needed = true;
                                                 changed = true;
                                             }
-                                        }
+                                        });
 
-                                        if show_pan {
+                                        // 7. Pan estilo VEGAS Pro (ponteiro triangular ▼)
+                                        mixer_band_slot(ui, strip_w, lay.pan_h, &theme, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
                                             let mut pan = self.project.tracks[ti].pan;
-                                            let pan_r = ui.add_sized(
-                                                [(strip_w - 10.0).max(60.0), 16.0],
-                                                egui::Slider::new(&mut pan, -1.0..=1.0)
-                                                    .show_value(false),
+                                            let (p_start, p_chg, p_rst) = mixer_pan_slider(
+                                                ui,
+                                                egui::Id::new(("mix_trk_pan", tid)),
+                                                (strip_w - 6.0).max(54.0),
+                                                &mut pan,
+                                                &theme,
                                             );
-                                            if pan_r.drag_started() {
+                                            if p_start {
                                                 checkpoint_needed = true;
                                             }
-                                            if pan_r.double_clicked() {
+                                            if p_rst {
                                                 checkpoint_needed = true;
-                                                pan = 0.0;
                                                 pan_reset = true;
-                                            } else if pan_r.changed() {
+                                            } else if p_chg {
                                                 self.session.project.tracks[ti].pan = pan;
                                                 changed = true;
                                             }
-                                            ui.label(
-                                                egui::RichText::new(EnvKind::Pan.format(pan))
-                                                    .small()
-                                                    .monospace()
-                                                    .color(self.theme.text_muted),
+                                            ui.with_layout(
+                                                egui::Layout::top_down(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(EnvKind::Pan.format(pan))
+                                                            .small()
+                                                            .monospace()
+                                                            .color(theme.text_muted),
+                                                    );
+                                                },
                                             );
-                                        }
-
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 2.0;
-                                            if ui.selectable_label(t_mute, "M").clicked() {
-                                                checkpoint_needed = true;
-                                                pending_toggle_mute = true;
-                                            }
-                                            if ui.selectable_label(t_solo, "S").clicked() {
-                                                checkpoint_needed = true;
-                                                pending_toggle_solo = true;
-                                            }
-                                            if ui.small_button("FX").clicked() {
-                                                self.open_fx_target(FxTarget::Track(tid));
-                                            }
-                                            if ui
-                                                .selectable_label(t_phase, "Ø")
-                                                .on_hover_text(tr(lang, "Inverter fase (180°)"))
-                                                .clicked()
-                                            {
-                                                checkpoint_needed = true;
-                                                pending_toggle_phase = true;
-                                            }
-                                            if ui
-                                                .selectable_label(t_rec, "Rec")
-                                                .on_hover_text(tr(
-                                                    lang,
-                                                    "Armar trilha para gravação (Rec)",
-                                                ))
-                                                .clicked()
-                                            {
-                                                checkpoint_needed = true;
-                                                pending_toggle_rec = true;
-                                            }
                                         });
 
-                                        if show_meters {
-                                            let pk_txt = if !pk_db.is_finite() || pk_db < -100.0 {
-                                                "-inf".to_string()
-                                            } else {
-                                                format!("{pk_db:+.1}")
-                                            };
-                                            let pk_resp = ui
-                                                .label(
-                                                    egui::RichText::new(pk_txt)
-                                                        .monospace()
-                                                        .small()
-                                                        .color(if pk_db > -0.1 {
-                                                            self.theme.offline_fg
-                                                        } else {
-                                                            self.theme.text_muted
-                                                        }),
-                                                )
-                                                .interact(Sense::click())
-                                                .on_hover_text(tr(
-                                                    lang,
-                                                    "Clique para zerar os picos retidos",
-                                                ));
-                                            if pk_resp.clicked() {
-                                                self.meters_hold.insert(tid, [0.0; 2]);
-                                            }
-                                        }
-
-                                        if show_vu {
-                                            self.mixer_vu_row(ui, tid, strip_w);
-                                        }
-                                        let mut vol = self.project.tracks[ti].volume_db;
-                                        let mut vol_new: Option<f32> = None;
-                                        if show_insert_fx {
-                                            self.mixer_insert_fx(ui, FxTarget::Track(tid), strip_w);
-                                        }
+                                        // 8. Coluna vertical M/S/FX/Ø/Rec + Fader + Medidor + dB
                                         if show_faders || show_meters {
-                                            ui.horizontal(|ui| {
-                                                if show_faders {
-                                                    let r = ui
-                                                        .scope(|ui| {
-                                                            ui.spacing_mut().slider_width =
-                                                                (fader_h - 4.0).max(40.0);
-                                                            ui.add_sized(
-                                                                [22.0, fader_h],
-                                                                egui::Slider::new(
-                                                                    &mut vol,
-                                                                    -60.0..=12.0,
-                                                                )
-                                                                .vertical()
-                                                                .show_value(false),
-                                                            )
-                                                        })
-                                                        .inner;
-                                                    if r.drag_started() {
-                                                        checkpoint_needed = true;
-                                                    }
-                                                    if r.double_clicked() {
-                                                        checkpoint_needed = true;
-                                                        vol = 0.0;
-                                                        vol_reset = true;
-                                                    } else if r.changed() {
-                                                        vol_new = Some(vol);
-                                                    }
-                                                }
-                                                if show_meters {
-                                                    let (mr, _) = ui.allocate_exact_size(
-                                                        vec2(14.0, fader_h),
-                                                        Sense::hover(),
-                                                    );
-                                                    draw_meter(ui.painter(), mr, lv);
-                                                    let (sr, _) = ui.allocate_exact_size(
-                                                        vec2(20.0, fader_h),
-                                                        Sense::hover(),
-                                                    );
-                                                    draw_db_scale(
-                                                        ui.painter(),
-                                                        sr,
-                                                        self.theme.text_muted,
-                                                    );
-                                                }
-                                            });
-                                        }
-                                        ui.label(
-                                            egui::RichText::new(format!("{vol:+.1} dB"))
-                                                .small()
-                                                .monospace(),
-                                        );
-
-                                        if show_sends && !bus_choices.is_empty() {
-                                            let send_lbl = if send_count > 0 {
-                                                let sc_s = send_count.to_string();
-                                                tr_args(lang, "Send ({n})", &[("n", &sc_s)])
-                                            } else {
-                                                tr(lang, "Send").into()
-                                            };
-                                            ui.menu_button(send_lbl, |ui| {
-                                                for (bid, bname) in &bus_choices {
-                                                    let active = self.session.project.tracks[ti]
-                                                        .sends
-                                                        .iter()
-                                                        .any(|s| s.bus_id == *bid);
-                                                    if ui.selectable_label(active, bname).clicked()
-                                                    {
-                                                        toggle_send_bus = Some(*bid);
-                                                    }
-                                                }
-                                                let sc =
-                                                    self.session.project.tracks[ti].sends.len();
-                                                for si in 0..sc {
-                                                    ui.separator();
-                                                    let bid = self.session.project.tracks[ti].sends
-                                                        [si]
-                                                        .bus_id;
-                                                    let bn = bus_choices
-                                                        .iter()
-                                                        .find(|(id, _)| *id == bid)
-                                                        .map(|(_, nm)| nm.as_str())
-                                                        .unwrap_or_else(|| tr(lang, "Bus"));
-                                                    let mut pre = self.session.project.tracks[ti]
-                                                        .sends[si]
-                                                        .pre_fader;
-                                                    let mut sdb = self.session.project.tracks[ti]
-                                                        .sends[si]
-                                                        .level_db;
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(egui::RichText::new(bn).small());
+                                            let body_h = lay.fader_h + 36.0;
+                                            mixer_band_slot(ui, strip_w, body_h, &theme, |ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                let pk_txt = if !pk_db.is_finite() || pk_db < -100.0
+                                                {
+                                                    "-inf".to_string()
+                                                } else {
+                                                    format!("{pk_db:+.1}")
+                                                };
+                                                ui.with_layout(
+                                                    egui::Layout::top_down(egui::Align::Max),
+                                                    |ui| {
                                                         if ui
-                                                            .toggle_value(&mut pre, tr(lang, "Pré"))
-                                                            .changed()
+                                                            .label(
+                                                                egui::RichText::new(pk_txt)
+                                                                    .monospace()
+                                                                    .small()
+                                                                    .color(if pk_db > -0.1 {
+                                                                        theme.offline_fg
+                                                                    } else {
+                                                                        theme.text_muted
+                                                                    }),
+                                                            )
+                                                            .interact(Sense::click())
+                                                            .on_hover_text(tr(
+                                                                lang,
+                                                                "Clique para zerar os picos retidos",
+                                                            ))
+                                                            .clicked()
                                                         {
-                                                            self.checkpoint();
-                                                            self.session.project.tracks[ti].sends
-                                                                [si]
-                                                                .pre_fader = pre;
-                                                            changed = true;
+                                                            clear_track_peak = true;
+                                                        }
+                                                    },
+                                                );
+                                                ui.horizontal_top(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                                    ui.vertical(|ui| {
+                                                        ui.set_width(24.0);
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "M",
+                                                            t_mute,
+                                                            Color32::from_rgb(198, 56, 56),
+                                                            &theme,
+                                                            tr(lang, "Mudo (Z)"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            checkpoint_needed = true;
+                                                            pending_toggle_mute = true;
+                                                        }
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "S",
+                                                            t_solo,
+                                                            Color32::from_rgb(208, 166, 36),
+                                                            &theme,
+                                                            tr(lang, "Solo (X)"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            checkpoint_needed = true;
+                                                            pending_toggle_solo = true;
+                                                        }
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "FX",
+                                                            t_has_fx,
+                                                            theme.accent,
+                                                            &theme,
+                                                            tr(lang, "Efeitos da trilha"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            open_track_fx = true;
+                                                        }
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "Ø",
+                                                            t_phase,
+                                                            theme.accent,
+                                                            &theme,
+                                                            tr(lang, "Inverter fase (180°)"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            checkpoint_needed = true;
+                                                            pending_toggle_phase = true;
+                                                        }
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "Rec",
+                                                            t_rec,
+                                                            Color32::from_rgb(212, 48, 48),
+                                                            &theme,
+                                                            tr(
+                                                                lang,
+                                                                "Armar trilha para gravação (Rec)",
+                                                            ),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            checkpoint_needed = true;
+                                                            pending_toggle_rec = true;
                                                         }
                                                     });
-                                                    let sr = ui.add(
-                                                        egui::Slider::new(&mut sdb, -60.0..=12.0)
-                                                            .suffix(" dB")
-                                                            .fixed_decimals(1),
-                                                    );
-                                                    if sr.drag_started() {
-                                                        self.checkpoint();
+                                                    if show_faders {
+                                                        let r = ui
+                                                            .scope(|ui| {
+                                                                ui.spacing_mut().slider_width =
+                                                                    (lay.fader_h - 4.0).max(40.0);
+                                                                ui.add_sized(
+                                                                    [22.0, lay.fader_h],
+                                                                    egui::Slider::new(
+                                                                        &mut vol,
+                                                                        -60.0..=12.0,
+                                                                    )
+                                                                    .vertical()
+                                                                    .show_value(false),
+                                                                )
+                                                            })
+                                                            .inner;
+                                                        paint_fader_unity_tick(
+                                                            ui.painter(),
+                                                            r.rect,
+                                                            &theme,
+                                                        );
+                                                        if r.drag_started() {
+                                                            checkpoint_needed = true;
+                                                        }
+                                                        if r.double_clicked() {
+                                                            checkpoint_needed = true;
+                                                            vol = 0.0;
+                                                            vol_reset = true;
+                                                        } else if r.changed() {
+                                                            vol_new = Some(vol);
+                                                        }
                                                     }
-                                                    if sr.changed() {
-                                                        self.session.project.tracks[ti].sends[si]
-                                                            .level_db = sdb;
-                                                        changed = true;
+                                                    if show_meters {
+                                                        let (mr, _) = ui.allocate_exact_size(
+                                                            vec2(14.0, lay.fader_h),
+                                                            Sense::hover(),
+                                                        );
+                                                        draw_meter(ui.painter(), mr, lv);
+                                                        if strip_w >= 96.0 {
+                                                            let (sr, _) = ui.allocate_exact_size(
+                                                                vec2(20.0, lay.fader_h),
+                                                                Sense::hover(),
+                                                            );
+                                                            draw_db_scale(
+                                                                ui.painter(),
+                                                                sr,
+                                                                theme.text_muted,
+                                                            );
+                                                        }
                                                     }
-                                                }
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::top_down(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "{vol:+.1} dB"
+                                                            ))
+                                                            .small()
+                                                            .monospace(),
+                                                        );
+                                                    },
+                                                );
                                             });
                                         }
-                                        if let Some(v) = vol_new {
-                                            if !checkpoint_needed {
-                                                self.checkpoint();
-                                            }
-                                            self.session.project.tracks[ti].volume_db = v;
-                                            changed = true;
-                                        }
+
+                                        // 9. Rodapé da tira
+                                        mixer_strip_footer(ui, strip_w, &t_name, &theme);
                                     });
                                 });
+                                if clear_track_peak {
+                                    self.meters_hold.insert(tid, [0.0; 2]);
+                                }
+                                if open_track_fx {
+                                    self.open_fx_target(FxTarget::Track(tid));
+                                }
+                                if let Some(v) = vol_new {
+                                    if !checkpoint_needed {
+                                        self.checkpoint();
+                                    }
+                                    self.session.project.tracks[ti].volume_db = v;
+                                    changed = true;
+                                }
                                 if checkpoint_needed {
                                     self.checkpoint();
                                 }
@@ -4629,14 +5258,13 @@ impl App {
                             self.mixer_input_bus_strips(
                                 ui,
                                 strip_w,
-                                fader_h,
-                                show_insert_fx,
+                                lay,
                                 show_faders,
                                 show_meters,
                             );
                         }
 
-                        // Barramentos auxiliares (Bus A .. Bus Z)
+                        // Barramentos auxiliares (Bus A .. Bus Z) e FX atribuível
                         if show_buses {
                             let nb = self.project.audio_buses.len();
                             for bi in 0..nb {
@@ -4648,6 +5276,7 @@ impl App {
                                     continue;
                                 }
                                 let lv = self.meters_hold.get(&bid).cloned().unwrap_or([0.0; 2]);
+                                let vu_lv = self.vu_levels.get(&bid).copied().unwrap_or([0.0; 2]);
                                 let pk_db = lin_to_db(lv[0].max(lv[1]));
                                 let valid_targets: Vec<(Id, String)> = bus_choices
                                     .iter()
@@ -4665,6 +5294,8 @@ impl App {
                                 let mut toggle_mute = false;
                                 let mut toggle_solo = false;
                                 let mut toggle_phase = false;
+                                let mut open_bus_fx = false;
+                                let mut clear_bus_peak = false;
                                 let mut pending_out =
                                     self.session.project.audio_buses[bi].output_bus;
                                 let mut pending_auto =
@@ -4672,50 +5303,71 @@ impl App {
                                 let mut vol_reset = false;
                                 let mut pan_reset = false;
                                 let mut commit_name: Option<String> = None;
-                                ui.group(|ui| {
+                                let cur_name = self.session.project.audio_buses[bi].name.clone();
+                                let b_mute = self.session.project.audio_buses[bi].mute;
+                                let b_solo = self.session.project.audio_buses[bi].solo;
+                                let b_phase = self.session.project.audio_buses[bi].invert_phase;
+                                let b_has_fx = !self.session.project.audio_buses[bi].fx.is_empty();
+                                let mut vol = self.session.project.audio_buses[bi].volume_db;
+                                self.mixer_strip_frame().show(ui, |ui| {
                                     ui.set_width(strip_w);
+                                    ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
                                     ui.vertical(|ui| {
-                                        let cur_name =
-                                            self.session.project.audio_buses[bi].name.clone();
-                                        let buf_id = egui::Id::new(("mix_bus_name", bid));
-                                        let mut draft = ui.data_mut(|d| {
-                                            d.get_temp::<String>(buf_id)
-                                                .unwrap_or_else(|| cur_name.clone())
+                                        // 1. Cabeçalho
+                                        mixer_band_slot(ui, strip_w, lay.header_h, &theme, |ui| {
+                                            let buf_id = egui::Id::new(("mix_bus_name", bid));
+                                            let mut draft = ui.data_mut(|d| {
+                                                d.get_temp::<String>(buf_id)
+                                                    .unwrap_or_else(|| cur_name.clone())
+                                            });
+                                            ui.horizontal(|ui| {
+                                                if is_fx_channel {
+                                                    ui.label(
+                                                        egui::RichText::new("FX")
+                                                            .small()
+                                                            .strong()
+                                                            .color(theme.accent),
+                                                    )
+                                                    .on_hover_text(tr(lang, "FX atribuível"));
+                                                }
+                                                let nr = ui.add(
+                                                    egui::TextEdit::singleline(&mut draft)
+                                                        .desired_width((strip_w - 34.0).max(46.0))
+                                                        .font(egui::TextStyle::Small),
+                                                );
+                                                if nr.has_focus() {
+                                                    ui.data_mut(|d| {
+                                                        d.insert_temp(buf_id, draft.clone())
+                                                    });
+                                                } else if nr.lost_focus() {
+                                                    commit_name = Some(draft.clone());
+                                                    ui.data_mut(|d| d.remove::<String>(buf_id));
+                                                } else if draft != cur_name {
+                                                    ui.data_mut(|d| d.remove::<String>(buf_id));
+                                                }
+                                                if ui
+                                                    .small_button("×")
+                                                    .on_hover_text(tr(lang, "Remover barramento"))
+                                                    .clicked()
+                                                {
+                                                    remove_bus = Some(bid);
+                                                }
+                                            });
                                         });
-                                        ui.horizontal(|ui| {
-                                            if is_fx_channel {
-                                                ui.label(
-                                                    egui::RichText::new("FX")
-                                                        .small()
-                                                        .strong()
-                                                        .color(self.theme.accent),
-                                                )
-                                                .on_hover_text(tr(lang, "FX atribuível"));
-                                            }
-                                            let nr = ui.add(
-                                                egui::TextEdit::singleline(&mut draft)
-                                                    .desired_width((strip_w - 34.0).max(52.0))
-                                                    .font(egui::TextStyle::Small),
-                                            );
-                                            if nr.has_focus() {
-                                                ui.data_mut(|d| {
-                                                    d.insert_temp(buf_id, draft.clone())
-                                                });
-                                            } else if nr.lost_focus() {
-                                                commit_name = Some(draft.clone());
-                                                ui.data_mut(|d| d.remove::<String>(buf_id));
-                                            } else if draft != cur_name {
-                                                ui.data_mut(|d| d.remove::<String>(buf_id));
-                                            }
-                                            if ui
-                                                .small_button("×")
-                                                .on_hover_text(tr(lang, "Remover barramento"))
-                                                .clicked()
-                                            {
-                                                remove_bus = Some(bid);
-                                            }
-                                        });
-                                        if show_io {
+
+                                        // 2. Insert FX no topo da tira
+                                        self.mixer_insert_fx_band(
+                                            ui,
+                                            Some(FxTarget::AudioBus(bid)),
+                                            strip_w,
+                                            lay,
+                                        );
+
+                                        // 3. Envios (espaçador alinhado)
+                                        mixer_band_slot(ui, strip_w, lay.sends_h, &theme, |_| {});
+
+                                        // 4. I/O (saída do barramento)
+                                        mixer_band_slot(ui, strip_w, lay.io_h, &theme, |ui| {
                                             let sel_lbl = pending_out
                                                 .and_then(|out_id| {
                                                     bus_choices
@@ -4726,7 +5378,7 @@ impl App {
                                                 .unwrap_or_else(|| tr(lang, "Master"));
                                             let before = pending_out;
                                             egui::ComboBox::from_id_salt(("mix_bus_out", bid))
-                                                .width((strip_w - 10.0).max(64.0))
+                                                .width((strip_w - 8.0).max(58.0))
                                                 .selected_text(sel_lbl)
                                                 .show_ui(ui, |ui| {
                                                     ui.selectable_value(
@@ -4746,11 +5398,16 @@ impl App {
                                                 checkpoint_needed = true;
                                                 changed = true;
                                             }
-                                        }
-                                        if show_automation {
+                                        });
+
+                                        // 5. Medidor VU vertical duplo
+                                        self.mixer_vu_band(ui, vu_lv, strip_w, lay);
+
+                                        // 6. Automação
+                                        mixer_band_slot(ui, strip_w, lay.auto_h, &theme, |ui| {
                                             let before_a = pending_auto;
                                             egui::ComboBox::from_id_salt(("mix_bus_auto", bid))
-                                                .width((strip_w - 10.0).max(64.0))
+                                                .width((strip_w - 8.0).max(58.0))
                                                 .selected_text(pending_auto.short_label())
                                                 .show_ui(ui, |ui| {
                                                     for am in AutomationMode::ALL {
@@ -4765,154 +5422,213 @@ impl App {
                                                 checkpoint_needed = true;
                                                 changed = true;
                                             }
-                                        }
-                                        if show_pan {
+                                        });
+
+                                        // 7. Pan estilo VEGAS Pro
+                                        mixer_band_slot(ui, strip_w, lay.pan_h, &theme, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
                                             let mut pan = self.session.project.audio_buses[bi].pan;
-                                            let pan_r = ui.add_sized(
-                                                [(strip_w - 10.0).max(60.0), 16.0],
-                                                egui::Slider::new(&mut pan, -1.0..=1.0)
-                                                    .show_value(false),
+                                            let (p_start, p_chg, p_rst) = mixer_pan_slider(
+                                                ui,
+                                                egui::Id::new(("mix_bus_pan", bid)),
+                                                (strip_w - 6.0).max(54.0),
+                                                &mut pan,
+                                                &theme,
                                             );
-                                            if pan_r.drag_started() {
+                                            if p_start {
                                                 checkpoint_needed = true;
                                             }
-                                            if pan_r.double_clicked() {
+                                            if p_rst {
                                                 checkpoint_needed = true;
-                                                pan = 0.0;
                                                 pan_reset = true;
-                                            }
-                                            if pan_r.changed() {
+                                            } else if p_chg {
                                                 self.session.project.audio_buses[bi].pan = pan;
                                                 changed = true;
                                             }
-                                            ui.label(
-                                                egui::RichText::new(EnvKind::Pan.format(pan))
-                                                    .small()
-                                                    .monospace()
-                                                    .color(self.theme.text_muted),
+                                            ui.with_layout(
+                                                egui::Layout::top_down(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(EnvKind::Pan.format(pan))
+                                                            .small()
+                                                            .monospace()
+                                                            .color(theme.text_muted),
+                                                    );
+                                                },
                                             );
-                                        }
-                                        let b_mute = self.session.project.audio_buses[bi].mute;
-                                        let b_solo = self.session.project.audio_buses[bi].solo;
-                                        let b_phase =
-                                            self.session.project.audio_buses[bi].invert_phase;
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 2.0;
-                                            if ui.selectable_label(b_mute, "M").clicked() {
-                                                checkpoint_needed = true;
-                                                toggle_mute = true;
-                                            }
-                                            if ui.selectable_label(b_solo, "S").clicked() {
-                                                checkpoint_needed = true;
-                                                toggle_solo = true;
-                                            }
-                                            if ui.small_button("FX").clicked() {
-                                                self.open_fx_target(FxTarget::AudioBus(bid));
-                                            }
-                                            if ui
-                                                .selectable_label(b_phase, "Ø")
-                                                .on_hover_text(tr(lang, "Inverter fase (180°)"))
-                                                .clicked()
-                                            {
-                                                checkpoint_needed = true;
-                                                toggle_phase = true;
-                                            }
                                         });
-                                        if show_meters {
-                                            let pk_txt = if !pk_db.is_finite() || pk_db < -100.0 {
-                                                "-inf".to_string()
-                                            } else {
-                                                format!("{pk_db:+.1}")
-                                            };
-                                            let pk_resp = ui
-                                                .label(
-                                                    egui::RichText::new(pk_txt)
-                                                        .monospace()
-                                                        .small()
-                                                        .color(if pk_db > -0.1 {
-                                                            self.theme.offline_fg
-                                                        } else {
-                                                            self.theme.text_muted
-                                                        }),
-                                                )
-                                                .interact(Sense::click())
-                                                .on_hover_text(tr(
-                                                    lang,
-                                                    "Clique para zerar os picos retidos",
-                                                ));
-                                            if pk_resp.clicked() {
-                                                self.meters_hold.insert(bid, [0.0; 2]);
-                                            }
-                                        }
-                                        if show_vu {
-                                            self.mixer_vu_row(ui, bid, strip_w);
-                                        }
-                                        let mut vol =
-                                            self.session.project.audio_buses[bi].volume_db;
-                                        if show_insert_fx {
-                                            self.mixer_insert_fx(
-                                                ui,
-                                                FxTarget::AudioBus(bid),
-                                                strip_w,
-                                            );
-                                        }
+
+                                        // 8. Coluna vertical M/S/FX/Ø + Fader + Medidor + dB
                                         if show_faders || show_meters {
-                                            ui.horizontal(|ui| {
-                                                if show_faders {
-                                                    let r = ui
-                                                        .scope(|ui| {
-                                                            ui.spacing_mut().slider_width =
-                                                                (fader_h - 4.0).max(40.0);
-                                                            ui.add_sized(
-                                                                [22.0, fader_h],
-                                                                egui::Slider::new(
-                                                                    &mut vol,
-                                                                    -60.0..=12.0,
-                                                                )
-                                                                .vertical()
-                                                                .show_value(false),
+                                            let body_h = lay.fader_h + 36.0;
+                                            mixer_band_slot(ui, strip_w, body_h, &theme, |ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                let pk_txt = if !pk_db.is_finite() || pk_db < -100.0
+                                                {
+                                                    "-inf".to_string()
+                                                } else {
+                                                    format!("{pk_db:+.1}")
+                                                };
+                                                ui.with_layout(
+                                                    egui::Layout::top_down(egui::Align::Max),
+                                                    |ui| {
+                                                        if ui
+                                                            .label(
+                                                                egui::RichText::new(pk_txt)
+                                                                    .monospace()
+                                                                    .small()
+                                                                    .color(if pk_db > -0.1 {
+                                                                        theme.offline_fg
+                                                                    } else {
+                                                                        theme.text_muted
+                                                                    }),
                                                             )
-                                                        })
-                                                        .inner;
-                                                    if r.drag_started() {
-                                                        checkpoint_needed = true;
+                                                            .interact(Sense::click())
+                                                            .on_hover_text(tr(
+                                                                lang,
+                                                                "Clique para zerar os picos retidos",
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            clear_bus_peak = true;
+                                                        }
+                                                    },
+                                                );
+                                                ui.horizontal_top(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                                    ui.vertical(|ui| {
+                                                        ui.set_width(24.0);
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "M",
+                                                            b_mute,
+                                                            Color32::from_rgb(198, 56, 56),
+                                                            &theme,
+                                                            tr(lang, "Mudo (Z)"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            checkpoint_needed = true;
+                                                            toggle_mute = true;
+                                                        }
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "S",
+                                                            b_solo,
+                                                            Color32::from_rgb(208, 166, 36),
+                                                            &theme,
+                                                            tr(lang, "Solo (X)"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            checkpoint_needed = true;
+                                                            toggle_solo = true;
+                                                        }
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "FX",
+                                                            b_has_fx,
+                                                            theme.accent,
+                                                            &theme,
+                                                            tr(lang, "Inserir efeito no canal"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            open_bus_fx = true;
+                                                        }
+                                                        if mixer_chan_btn(
+                                                            ui,
+                                                            "Ø",
+                                                            b_phase,
+                                                            theme.accent,
+                                                            &theme,
+                                                            tr(lang, "Inverter fase (180°)"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            checkpoint_needed = true;
+                                                            toggle_phase = true;
+                                                        }
+                                                    });
+                                                    if show_faders {
+                                                        let r = ui
+                                                            .scope(|ui| {
+                                                                ui.spacing_mut().slider_width =
+                                                                    (lay.fader_h - 4.0).max(40.0);
+                                                                ui.add_sized(
+                                                                    [22.0, lay.fader_h],
+                                                                    egui::Slider::new(
+                                                                        &mut vol,
+                                                                        -60.0..=12.0,
+                                                                    )
+                                                                    .vertical()
+                                                                    .show_value(false),
+                                                                )
+                                                            })
+                                                            .inner;
+                                                        paint_fader_unity_tick(
+                                                            ui.painter(),
+                                                            r.rect,
+                                                            &theme,
+                                                        );
+                                                        if r.drag_started() {
+                                                            checkpoint_needed = true;
+                                                        }
+                                                        if r.double_clicked() {
+                                                            checkpoint_needed = true;
+                                                            vol = 0.0;
+                                                            vol_reset = true;
+                                                        } else if r.changed() {
+                                                            self.session.project.audio_buses[bi]
+                                                                .volume_db = vol;
+                                                            changed = true;
+                                                        }
                                                     }
-                                                    if r.double_clicked() {
-                                                        checkpoint_needed = true;
-                                                        vol = 0.0;
-                                                        vol_reset = true;
+                                                    if show_meters {
+                                                        let (mr, _) = ui.allocate_exact_size(
+                                                            vec2(14.0, lay.fader_h),
+                                                            Sense::hover(),
+                                                        );
+                                                        draw_meter(ui.painter(), mr, lv);
+                                                        if strip_w >= 96.0 {
+                                                            let (sr, _) = ui.allocate_exact_size(
+                                                                vec2(20.0, lay.fader_h),
+                                                                Sense::hover(),
+                                                            );
+                                                            draw_db_scale(
+                                                                ui.painter(),
+                                                                sr,
+                                                                theme.text_muted,
+                                                            );
+                                                        }
                                                     }
-                                                    if r.changed() {
-                                                        self.session.project.audio_buses[bi]
-                                                            .volume_db = vol;
-                                                        changed = true;
-                                                    }
-                                                }
-                                                if show_meters {
-                                                    let (mr, _) = ui.allocate_exact_size(
-                                                        vec2(14.0, fader_h),
-                                                        Sense::hover(),
-                                                    );
-                                                    draw_meter(ui.painter(), mr, lv);
-                                                    let (sr, _) = ui.allocate_exact_size(
-                                                        vec2(20.0, fader_h),
-                                                        Sense::hover(),
-                                                    );
-                                                    draw_db_scale(
-                                                        ui.painter(),
-                                                        sr,
-                                                        self.theme.text_muted,
-                                                    );
-                                                }
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::top_down(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "{vol:+.1} dB"
+                                                            ))
+                                                            .small()
+                                                            .monospace(),
+                                                        );
+                                                    },
+                                                );
                                             });
                                         }
-                                        ui.label(
-                                            egui::RichText::new(format!("{vol:+.1} dB"))
-                                                .small()
-                                                .monospace(),
-                                        );
+
+                                        // 9. Rodapé da tira
+                                        mixer_strip_footer(ui, strip_w, &cur_name, &theme);
                                     });
                                 });
+                                if clear_bus_peak {
+                                    self.meters_hold.insert(bid, [0.0; 2]);
+                                }
+                                if open_bus_fx {
+                                    self.open_fx_target(FxTarget::AudioBus(bid));
+                                }
                                 if let Some(new_name) = commit_name {
                                     self.session.rename_audio_bus(bid, new_name);
                                 }
@@ -4959,15 +5675,9 @@ impl App {
                             }
                         }
 
-                        // Master Bus no Console
+                        // Master Bus no Console (alinhado com as demais tiras)
                         if show_master {
-                            ui.group(|ui| {
-                                ui.set_width(strip_w.max(126.0));
-                                ui.vertical(|ui| {
-                                    ui.label(egui::RichText::new(tr(lang, "Master")).strong());
-                                    self.master_bus_controls(ui, false);
-                                });
-                            });
+                            self.mixer_master_strip(ui, strip_w, lay, show_faders, show_meters);
                         }
                     });
                 });
@@ -5825,9 +6535,6 @@ fn waveform_graticule_labels(
         .collect()
 }
 
-/// Linhas de efeito mostradas por canal na seção *Inserir FX*.
-const MIXER_FX_ROWS: usize = 4;
-
 /// Altura das barras verticais graduadas do painel *Medidores de Loudness*.
 const LOUDNESS_BAR_H: f32 = 168.0;
 /// Distância mínima em pixels entre rótulos consecutivos na barra de Loudness.
@@ -5865,37 +6572,96 @@ pub(crate) struct MixerSections {
     pub(crate) vu: bool,
 }
 
-/// Altura do fader e do medidor de um canal: o que sobra da altura do
-/// painel depois das seções visíveis, entre 102 e 640 px.
-pub(crate) fn mixer_fader_height(avail_h: f32, s: MixerSections) -> f32 {
-    // cabeçalho, botões M/S/FX, pico, valor do fader e margens
-    let mut used = 18.0 + 24.0 + 18.0 + 18.0 + 40.0;
-    if s.io {
-        used += 24.0;
-    }
-    if s.automation {
-        used += 24.0;
-    }
-    if s.pan {
-        used += 38.0;
-    }
-    if s.sends {
-        used += 24.0;
-    }
-    if s.vu {
-        used += VU_ROW_H + 4.0;
-    }
-    if s.insert_fx {
-        used += 18.0 * (MIXER_FX_ROWS as f32 + 1.0) + 6.0;
-    }
-    if !avail_h.is_finite() {
-        return 102.0;
-    }
-    (avail_h - used).clamp(102.0, 640.0)
+/// Alturas fixas das bandas horizontais de cada tira do Console de Mixagem.
+/// Todas as tiras (Prévia, Entrada, Trilha, FX Atribuível, Barramento e Master)
+/// reservam exatamente as mesmas alturas de banda para alinhar seção a seção.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MixerBandLayout {
+    pub(crate) header_h: f32,
+    pub(crate) insert_fx_h: f32,
+    pub(crate) sends_h: f32,
+    pub(crate) io_h: f32,
+    pub(crate) vu_h: f32,
+    pub(crate) auto_h: f32,
+    pub(crate) pan_h: f32,
+    pub(crate) fader_h: f32,
+    pub(crate) footer_h: f32,
 }
 
-/// Altura da linha do medidor VU num canal do console.
-const VU_ROW_H: f32 = 22.0;
+const MIXER_HDR_H: f32 = 22.0;
+const MIXER_FX_BAND_H: f32 = 76.0;
+const MIXER_SENDS_BAND_H: f32 = 24.0;
+const MIXER_IO_SINGLE_H: f32 = 24.0;
+const MIXER_IO_DUAL_H: f32 = 46.0;
+const MIXER_VU_BAND_H: f32 = 54.0;
+const MIXER_AUTO_BAND_H: f32 = 22.0;
+const MIXER_PAN_BAND_H: f32 = 34.0;
+const MIXER_FOOTER_H: f32 = 20.0;
+
+impl MixerBandLayout {
+    pub(crate) fn compute(
+        avail_h: f32,
+        s: MixerSections,
+        has_input_buses: bool,
+        show_faders: bool,
+        show_meters: bool,
+    ) -> Self {
+        let insert_fx_h = if s.insert_fx { MIXER_FX_BAND_H } else { 0.0 };
+        let sends_h = if s.sends { MIXER_SENDS_BAND_H } else { 0.0 };
+        let io_h = if s.io {
+            if has_input_buses {
+                MIXER_IO_DUAL_H
+            } else {
+                MIXER_IO_SINGLE_H
+            }
+        } else {
+            0.0
+        };
+        let vu_h = if s.vu { MIXER_VU_BAND_H } else { 0.0 };
+        let auto_h = if s.automation { MIXER_AUTO_BAND_H } else { 0.0 };
+        let pan_h = if s.pan { MIXER_PAN_BAND_H } else { 0.0 };
+        let fader_h = if show_faders || show_meters {
+            let mut used = MIXER_HDR_H
+                + insert_fx_h
+                + sends_h
+                + io_h
+                + vu_h
+                + auto_h
+                + pan_h
+                + MIXER_FOOTER_H
+                + 58.0; // leituras de pico/dB e divisores
+            if !s.insert_fx && !s.sends && !s.io && !s.vu && !s.automation && !s.pan {
+                used = MIXER_HDR_H + MIXER_FOOTER_H + 58.0;
+            }
+            if avail_h.is_finite() {
+                (avail_h - used).clamp(102.0, 640.0)
+            } else {
+                102.0
+            }
+        } else {
+            0.0
+        };
+        Self {
+            header_h: MIXER_HDR_H,
+            insert_fx_h,
+            sends_h,
+            io_h,
+            vu_h,
+            auto_h,
+            pan_h,
+            fader_h,
+            footer_h: MIXER_FOOTER_H,
+        }
+    }
+}
+
+/// Altura do fader e do medidor de um canal: o que sobra da altura do
+/// painel depois das seções visíveis, entre 102 e 640 px.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn mixer_fader_height(avail_h: f32, s: MixerSections) -> f32 {
+    MixerBandLayout::compute(avail_h, s, false, true, true).fader_h
+}
+
 /// Referência do medidor VU: 0 VU = −18 dBFS.
 const VU_REF_DBFS: f32 = -18.0;
 /// Faixa do medidor VU, em VU.
@@ -5924,42 +6690,358 @@ pub(crate) fn vu_norm(vu: f32) -> f32 {
     ((vu - VU_MIN) / (VU_MAX - VU_MIN)).clamp(0.0, 1.0)
 }
 
-/// Medidor VU de um canal: duas barras finas (L e R) com a zona acima de 0
-/// VU em vermelho e traços em −20, −10, −7, −5, −3, 0 e +3 VU.
-pub(crate) fn draw_vu_meter(
+/// Medidor VU vertical duplo (L | R) estilo Console de Mixagem do VEGAS Pro:
+/// duas colunas largas com leitura numérica no topo, escala em +2/0/−4/−10 VU
+/// e transição ciano → magenta → vermelho acima de 0 VU.
+pub(crate) fn draw_vu_meter_vertical(
     p: &egui::Painter,
     r: Rect,
     rms: [f32; 2],
     theme: &crate::theme::ThemeColors,
 ) {
-    if !r.is_finite() || r.width() < 20.0 || r.height() < 8.0 {
+    if !r.is_finite() || r.width() < 24.0 || r.height() < 24.0 {
         return;
     }
-    p.rect_filled(r, 2.0, theme.extreme_bg);
-    let bars = r.shrink2(vec2(2.0, 3.0));
-    let zero_x = bars.left() + vu_norm(0.0) * bars.width();
-    let bar_h = ((bars.height() - 6.0) / 2.0).max(2.0);
-    for (k, v) in rms.iter().enumerate() {
-        let y = bars.top() + k as f32 * (bar_h + 1.0);
-        let x = bars.left() + vu_norm(vu_from_rms(*v)) * bars.width();
-        let green = Rect::from_min_max(pos2(bars.left(), y), pos2(x.min(zero_x), y + bar_h));
-        p.rect_filled(green, 0.0, Color32::from_rgb(62, 194, 88));
-        if x > zero_x {
-            let red = Rect::from_min_max(pos2(zero_x, y), pos2(x, y + bar_h));
-            p.rect_filled(red, 0.0, Color32::from_rgb(236, 62, 54));
+    let hdr_h = 11.0;
+    let body = Rect::from_min_max(pos2(r.left(), r.top() + hdr_h), r.right_bottom());
+    let gap = 2.0;
+    let col_w = ((body.width() - gap) * 0.5).max(8.0);
+    let font = egui::FontId::monospace(8.0);
+    let zero_y = body.bottom() - vu_norm(0.0) * body.height();
+    let mid_y = body.bottom() - vu_norm(-6.0) * body.height();
+
+    for (k, &v) in rms.iter().enumerate() {
+        let x0 = body.left() + k as f32 * (col_w + gap);
+        let col_r = Rect::from_min_size(pos2(x0, body.top()), vec2(col_w, body.height()));
+        let vu = vu_from_rms(v);
+        let lbl = if !v.is_finite() || v <= 1e-6 {
+            "-inf".to_string()
+        } else {
+            format!("{vu:+.1}")
+        };
+        p.text(
+            pos2(col_r.center().x, r.top() + hdr_h * 0.5),
+            egui::Align2::CENTER_CENTER,
+            lbl,
+            font.clone(),
+            if vu > 0.0 {
+                Color32::from_rgb(240, 88, 72)
+            } else {
+                theme.text_muted
+            },
+        );
+        p.rect_filled(col_r, 1.0, theme.extreme_bg);
+        p.rect_stroke(
+            col_r,
+            1.0,
+            Stroke::new(0.75_f32, theme.border),
+            StrokeKind::Inside,
+        );
+        let n = vu_norm(vu);
+        if n > 0.005 {
+            let fill_top = col_r.bottom() - n * col_r.height();
+            // Faixa inferior (ciano): até -6 VU
+            let low_top = fill_top.max(mid_y);
+            if low_top < col_r.bottom() {
+                p.rect_filled(
+                    Rect::from_min_max(
+                        pos2(col_r.left() + 1.0, low_top),
+                        pos2(col_r.right() - 1.0, col_r.bottom() - 1.0),
+                    ),
+                    0.0,
+                    Color32::from_rgb(42, 188, 224),
+                );
+            }
+            // Faixa intermediária (magenta): -6 VU até 0 VU
+            if fill_top < mid_y {
+                let m_top = fill_top.max(zero_y);
+                p.rect_filled(
+                    Rect::from_min_max(
+                        pos2(col_r.left() + 1.0, m_top),
+                        pos2(col_r.right() - 1.0, mid_y),
+                    ),
+                    0.0,
+                    Color32::from_rgb(208, 74, 214),
+                );
+            }
+            // Zona acima de 0 VU (vermelho)
+            if fill_top < zero_y {
+                p.rect_filled(
+                    Rect::from_min_max(
+                        pos2(col_r.left() + 1.0, fill_top),
+                        pos2(col_r.right() - 1.0, zero_y),
+                    ),
+                    0.0,
+                    Color32::from_rgb(236, 58, 48),
+                );
+            }
+        }
+        // Marcas da escala sobre a lateral direita de cada barra
+        for (tick_vu, txt) in [(2.0_f32, "2"), (0.0, "0"), (-4.0, "-4"), (-10.0, "-10")] {
+            let ty = col_r.bottom() - vu_norm(tick_vu) * col_r.height();
+            p.line_segment(
+                [pos2(col_r.right() - 3.0, ty), pos2(col_r.right() - 1.0, ty)],
+                Stroke::new(0.75_f32, theme.text_muted),
+            );
+            if col_w >= 26.0 {
+                p.text(
+                    pos2(col_r.right() - 4.0, ty),
+                    egui::Align2::RIGHT_CENTER,
+                    txt,
+                    egui::FontId::monospace(7.0),
+                    theme.text_muted.gamma_multiply(0.85),
+                );
+            }
         }
     }
-    let tick_y = bars.top() + 2.0 * bar_h + 2.0;
-    for vu in [-20.0_f32, -10.0, -7.0, -5.0, -3.0, 0.0, 3.0] {
-        let x = bars.left() + vu_norm(vu) * bars.width();
-        let col = if vu > 0.0 {
-            Color32::from_rgb(236, 62, 54)
+}
+
+/// Botão discreto da barra lateral do Console de Mixagem (sem pílulas azuis
+/// chamativas, com barra lateral fina de destaque quando ativo).
+fn mixer_sidebar_toggle(
+    ui: &mut egui::Ui,
+    w: f32,
+    active: bool,
+    label: &str,
+    theme: &crate::theme::ThemeColors,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 19.0), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label)
+    });
+    if ui.is_rect_visible(rect) {
+        let bg = if active {
+            if theme.high_contrast {
+                theme.selection_bg
+            } else {
+                theme.widget_hover_bg
+            }
+        } else if resp.hovered() {
+            theme.widget_hover_bg
+        } else {
+            theme.widget_bg
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, 2.0, bg);
+        p.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(1.0_f32, if active { theme.accent } else { theme.border }),
+            StrokeKind::Inside,
+        );
+        if active {
+            p.rect_filled(
+                Rect::from_min_size(rect.left_top(), vec2(3.0, rect.height())),
+                1.0,
+                theme.accent,
+            );
+        }
+        let fg = if active && theme.high_contrast {
+            crate::theme::contrast_on(bg)
+        } else if active {
+            theme.text_primary
         } else {
             theme.text_muted
         };
+        p.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(10.5),
+            fg,
+        );
+    }
+    resp
+}
+
+/// Botão quadrado compacto da coluna lateral (M / S / FX / Ø / Rec) de uma tira.
+fn mixer_chan_btn(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    active_bg: Color32,
+    theme: &crate::theme::ThemeColors,
+    tip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 17.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
+    if ui.is_rect_visible(rect) {
+        let bg = if active {
+            if theme.high_contrast {
+                theme.selection_bg
+            } else {
+                active_bg
+            }
+        } else if resp.hovered() {
+            theme.widget_hover_bg
+        } else {
+            theme.widget_bg
+        };
+        let fg = if active {
+            crate::theme::contrast_on(bg)
+        } else {
+            theme.text_primary
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, 2.0, bg);
+        p.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(1.0_f32, if active { bg } else { theme.border }),
+            StrokeKind::Inside,
+        );
+        p.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(9.5),
+            fg,
+        );
+    }
+    resp.on_hover_text(tip)
+}
+
+/// Controle horizontal de Pan estilo VEGAS Pro: trilho fino com marca central,
+/// ponteiro triangular branco `▼` e leitura centrada abaixo. Duplo clique zera.
+fn mixer_pan_slider(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    w: f32,
+    pan: &mut f32,
+    theme: &crate::theme::ThemeColors,
+) -> (bool, bool, bool) {
+    let mut changed = false;
+    let mut started = false;
+    let mut reset = false;
+    let w = w.max(48.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click_and_drag());
+    let _ = id;
+    if resp.drag_started() {
+        started = true;
+    }
+    if resp.double_clicked() {
+        *pan = 0.0;
+        reset = true;
+        changed = true;
+    } else if resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let pad = 6.0;
+            let track_w = (rect.width() - 2.0 * pad).max(1.0);
+            let t = ((pos.x - (rect.left() + pad)) / track_w).clamp(0.0, 1.0);
+            let mut v = t * 2.0 - 1.0;
+            if v.abs() < 0.03 {
+                v = 0.0;
+            }
+            if (v - *pan).abs() > 1e-4 {
+                *pan = v;
+                changed = true;
+            }
+        }
+    }
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let pad = 6.0;
+        let x0 = rect.left() + pad;
+        let x1 = (rect.right() - pad).max(x0 + 1.0);
+        let cy = rect.top() + 10.0;
+        let cx = (x0 + x1) * 0.5;
+        // Trilho escuro + marca central
         p.line_segment(
-            [pos2(x, tick_y), pos2(x, bars.bottom())],
-            Stroke::new(1.0_f32, col),
+            [pos2(x0, cy), pos2(x1, cy)],
+            Stroke::new(2.0_f32, theme.extreme_bg),
+        );
+        p.line_segment(
+            [pos2(cx, cy - 3.0), pos2(cx, cy + 3.0)],
+            Stroke::new(1.0_f32, theme.text_muted),
+        );
+        // Preenchimento do centro até o pan atual
+        let norm = ((*pan).clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let hx = x0 + norm * (x1 - x0);
+        p.line_segment(
+            [pos2(cx, cy), pos2(hx, cy)],
+            Stroke::new(2.0_f32, theme.accent),
+        );
+        // Ponteiro triangular branco ▼
+        let tri = vec![
+            pos2(hx - 4.5, cy - 7.0),
+            pos2(hx + 4.5, cy - 7.0),
+            pos2(hx, cy - 1.0),
+        ];
+        let handle_col = if resp.hovered() || resp.dragged() {
+            theme.text_primary
+        } else {
+            theme.text_primary.gamma_multiply(0.9)
+        };
+        p.add(egui::Shape::convex_polygon(tri, handle_col, Stroke::NONE));
+    }
+    (started, changed, reset)
+}
+
+/// Desenha a marca de referência de 0 dB sobre o trilho de um fader vertical
+/// (-60..=+12 dB) e pinta a moldura discreta da faixa do canal.
+fn paint_fader_unity_tick(p: &egui::Painter, rect: Rect, theme: &crate::theme::ThemeColors) {
+    if !rect.is_finite() || rect.height() < 24.0 {
+        return;
+    }
+    // 0 dB em [-60, +12] = 60/72 = 5/6 a partir da base
+    let norm = (60.0_f32 / 72.0_f32).clamp(0.0, 1.0);
+    let y = rect.bottom() - 8.0 - norm * (rect.height() - 16.0).max(1.0);
+    let col = theme.text_muted.gamma_multiply(0.7);
+    p.line_segment(
+        [pos2(rect.left() + 1.0, y), pos2(rect.left() + 5.0, y)],
+        Stroke::new(1.0_f32, col),
+    );
+    p.line_segment(
+        [pos2(rect.right() - 5.0, y), pos2(rect.right() - 1.0, y)],
+        Stroke::new(1.0_f32, col),
+    );
+}
+
+/// Aloca uma banda horizontal de altura exata `band_h` dentro de uma tira do
+/// Console de Mixagem, com linha divisória inferior contínua entre tiras.
+fn mixer_band_slot(
+    ui: &mut egui::Ui,
+    w: f32,
+    band_h: f32,
+    theme: &crate::theme::ThemeColors,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    if band_h <= 0.0 || !band_h.is_finite() {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(w, band_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            Stroke::new(1.0_f32, theme.border.gamma_multiply(0.65)),
+        );
+    }
+    let inner = rect.shrink2(vec2(2.0, 2.0));
+    if inner.width() > 4.0 && inner.height() > 2.0 {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_clip_rect(rect);
+            add(ui);
+        });
+    }
+}
+
+/// Rodapé padronizado de uma tira do Console de Mixagem (nome do canal).
+fn mixer_strip_footer(ui: &mut egui::Ui, w: f32, name: &str, theme: &crate::theme::ThemeColors) {
+    let (rect, _) = ui.allocate_exact_size(vec2(w, MIXER_FOOTER_H), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, 0.0, theme.tl_header_bg);
+        p.line_segment(
+            [rect.left_top(), rect.right_top()],
+            Stroke::new(1.0_f32, theme.border),
+        );
+        let clipped = ui.painter_at(rect.shrink2(vec2(4.0, 0.0)));
+        clipped.text(
+            pos2(rect.left() + 5.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::FontId::proportional(10.0),
+            theme.text_muted,
         );
     }
 }
@@ -6520,6 +7602,44 @@ mod safe_guide_tests {
                 (pair[0] - pair[1]).abs() >= LOUDNESS_TICK_MIN_GAP_PX,
                 "marcas de True Peak muito próximas: {pair:?}"
             );
+        }
+    }
+
+    #[test]
+    fn mixer_band_layout_alinha_secoes_e_resiste_a_entradas_hostis() {
+        let all = MixerSections {
+            io: true,
+            insert_fx: true,
+            sends: true,
+            automation: true,
+            pan: true,
+            vu: true,
+        };
+        let lay = MixerBandLayout::compute(640.0, all, false, true, true);
+        assert_eq!(lay.header_h, MIXER_HDR_H);
+        assert_eq!(lay.insert_fx_h, MIXER_FX_BAND_H);
+        assert_eq!(lay.sends_h, MIXER_SENDS_BAND_H);
+        assert_eq!(lay.io_h, MIXER_IO_SINGLE_H);
+        assert_eq!(lay.vu_h, MIXER_VU_BAND_H);
+        assert_eq!(lay.auto_h, MIXER_AUTO_BAND_H);
+        assert_eq!(lay.pan_h, MIXER_PAN_BAND_H);
+        assert_eq!(lay.footer_h, MIXER_FOOTER_H);
+        assert!((102.0..=640.0).contains(&lay.fader_h));
+
+        // Com barramento de entrada, a banda I/O cresce para caber entrada + saída
+        let dual = MixerBandLayout::compute(640.0, all, true, true, true);
+        assert_eq!(dual.io_h, MIXER_IO_DUAL_H);
+        assert!(dual.fader_h <= lay.fader_h);
+
+        // Sem faders nem medidores, a altura da área do fader zera
+        let no_fm = MixerBandLayout::compute(640.0, all, false, false, false);
+        assert_eq!(no_fm.fader_h, 0.0);
+
+        // Entradas hostis (NaN, infinito, negativo) nunca geram pânico nem NaN
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -500.0, 0.0] {
+            let l = MixerBandLayout::compute(bad, all, true, true, true);
+            assert!(l.fader_h.is_finite());
+            assert!((102.0..=640.0).contains(&l.fader_h));
         }
     }
 }

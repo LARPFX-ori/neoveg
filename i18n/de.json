@@ -3412,5 +3412,8 @@
   "— (aparece depois da primeira renderização neste formato)": "— (erscheint nach dem ersten Rendering in diesem Format)",
   "{elapsed} decorrido | faltam {eta}": "{elapsed} vergangen | noch {eta}",
   " | termina às {at}": " | fertig um {at}",
-  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Geschätzte Dauer nach der Geschwindigkeit der letzten Renderings in diesem Format."
+  "Tempo estimado pela velocidade das últimas renderizações neste formato.": "Geschätzte Dauer nach der Geschwindigkeit der letzten Renderings in diesem Format.",
+  "Saída principal": "Hauptausgang",
+  "Zerar picos": "Spitzen zurücksetzen",
+  "Zerar todos os indicadores de pico do console": "Alle Spitzenwertanzeigen der Mischkonsole zurücksetzen"
 }
