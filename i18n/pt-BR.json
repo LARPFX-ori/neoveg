@@ -1111,6 +1111,8 @@
   "Erro nas extensões: {err}": "Erro nas extensões: {err}",
   "Recarregar extensões": "Recarregar extensões",
   "Abrir pasta de extensões": "Abrir pasta de extensões",
+  "Saída de áudio:": "Saída de áudio:",
+  "Entrada de gravação:": "Entrada de gravação:",
   "Scripts": "Scripts",
   "Nenhum script na pasta": "Nenhum script na pasta",
   "Abrir pasta de scripts": "Abrir pasta de scripts",

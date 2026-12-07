@@ -1111,6 +1111,8 @@
   "Erro nas extensões: {err}": "Fehler in Erweiterungen: {err}",
   "Recarregar extensões": "Erweiterungen neu laden",
   "Abrir pasta de extensões": "Erweiterungsordner öffnen",
+  "Saída de áudio:": "Audioausgabe:",
+  "Entrada de gravação:": "Aufnahmeeingang:",
   "Scripts": "Skripte",
   "Nenhum script na pasta": "Keine Skripte im Ordner",
   "Abrir pasta de scripts": "Skriptordner öffnen",

@@ -1111,6 +1111,8 @@
   "Erro nas extensões: {err}": "拡張機能のエラー: {err}",
   "Recarregar extensões": "拡張機能を再読み込み",
   "Abrir pasta de extensões": "拡張機能フォルダーを開く",
+  "Saída de áudio:": "オーディオ出力:",
+  "Entrada de gravação:": "録音入力:",
   "Scripts": "スクリプト",
   "Nenhum script na pasta": "フォルダーにスクリプトがありません",
   "Abrir pasta de scripts": "スクリプト フォルダーを開く",

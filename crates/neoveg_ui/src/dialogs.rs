@@ -6906,6 +6906,13 @@ impl App {
 
     fn apply_saved_prefs(&mut self, ctx: &egui::Context, draft: &Preferences) {
         let prev = self.prefs.clone();
+        if draft.audio_device.preferred_device != prev.audio_device.preferred_device {
+            self.stop(true);
+            self.audio.reopen(&draft.audio_device.preferred_device);
+            if let Some(e) = self.audio.error.clone() {
+                self.set_status(e);
+            }
+        }
         self.media
             .configure_limits(draft.frame_cache_cap, draft.ram_preview_mb);
 
@@ -9065,18 +9072,41 @@ fn prefs_audio_device(ui: &mut egui::Ui, cx: &PrefsFormContext<'_>, draft: &mut 
                 &format!("{} ({} Hz)", cx.audio_device, cx.audio_sr),
                 false,
             );
-            prefs_row(
-                ui,
-                inner_lw,
-                tr(cx.lang, "Dispositivo preferencial:"),
-                |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.audio_device.preferred_device)
-                            .desired_width(210.0)
-                            .hint_text(tr(cx.lang, "Automático (padrão do SO)")),
-                    );
-                },
-            );
+            let (outs, ins) = neoveg_engine::playback::audio_device_names();
+            let auto = tr(cx.lang, "Automático (padrão do SO)").to_string();
+            let device_combo =
+                |ui: &mut egui::Ui, id: &str, value: &mut String, list: &[String]| {
+                    let shown = if value.is_empty() {
+                        auto.clone()
+                    } else {
+                        value.clone()
+                    };
+                    egui::ComboBox::from_id_salt(id)
+                        .width(230.0)
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(value, String::new(), &auto);
+                            for name in list {
+                                ui.selectable_value(value, name.clone(), name);
+                            }
+                        });
+                };
+            prefs_row(ui, inner_lw, tr(cx.lang, "Saída de áudio:"), |ui| {
+                device_combo(
+                    ui,
+                    "prefs_aud_out",
+                    &mut draft.audio_device.preferred_device,
+                    &outs,
+                );
+            });
+            prefs_row(ui, inner_lw, tr(cx.lang, "Entrada de gravação:"), |ui| {
+                device_combo(
+                    ui,
+                    "prefs_aud_in",
+                    &mut draft.audio_device.preferred_input_device,
+                    &ins,
+                );
+            });
             prefs_row(
                 ui,
                 inner_lw,
