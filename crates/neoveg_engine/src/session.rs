@@ -316,6 +316,8 @@ pub struct EditorOptions {
     pub default_video_crossfade_curve: Curve,
     pub quantize: bool,
     pub auto_ripple: bool,
+    /// Escopo do Ripple automático (botão ▾ ao lado do Auto Ripple no VEGAS Pro).
+    pub auto_ripple_scope: PostEditRipple,
     pub ignore_grouping: bool,
     pub show_envelopes: bool,
     pub show_waveforms: bool,
@@ -452,6 +454,7 @@ impl Default for EditorOptions {
             default_video_crossfade_curve: Curve::Linear,
             quantize: true,
             auto_ripple: false,
+            auto_ripple_scope: PostEditRipple::AffectedTracks,
             ignore_grouping: false,
             show_envelopes: true,
             show_waveforms: true,
@@ -1472,28 +1475,77 @@ impl EditorSession {
         self.checkpoint();
         let ids = self.expand_groups(&self.sel_events.clone());
         let ripple = self.opts.auto_ripple;
-        for t in &mut self.project.tracks {
-            let removed: Vec<(Ticks, Ticks)> = t
+        let mut all_spans: Vec<(Ticks, Ticks)> = Vec::new();
+        let mut affected = Vec::new();
+        for (ti, t) in self.project.tracks.iter_mut().enumerate() {
+            let mut removed: Vec<(Ticks, Ticks)> = t
                 .events
                 .iter()
                 .filter(|e| ids.contains(&e.id))
                 .map(|e| (e.start, e.length))
                 .collect();
             t.events.retain(|e| !ids.contains(&e.id));
-            if ripple {
-                let mut removed = removed;
+            if ripple && !removed.is_empty() {
                 removed.sort_by_key(|a| std::cmp::Reverse(a.0));
-                for (start, len) in removed {
-                    for e in &mut t.events {
-                        if e.start >= start + len {
-                            e.start -= len;
-                        }
-                    }
-                }
+                ripple_track_spans(t, &removed);
+                all_spans.extend(removed);
+                affected.push(ti);
             }
+        }
+        if ripple && !all_spans.is_empty() {
+            self.ripple_scope_extras(&all_spans, &affected);
         }
         self.sel_events.clear();
         self.changed();
+    }
+
+    /// O que o Ripple automático leva além das trilhas editadas, conforme o
+    /// escopo: envelopes dos barramentos, marcadores e regiões, e (em "todas
+    /// as trilhas") as outras trilhas. `spans` são os trechos apagados.
+    fn ripple_scope_extras(&mut self, spans: &[(Ticks, Ticks)], affected: &[usize]) {
+        let scope = self.opts.auto_ripple_scope;
+        if scope == PostEditRipple::AffectedTracks {
+            return;
+        }
+        // o mesmo trecho em várias trilhas (evento de vídeo e áudio agrupados) conta uma vez
+        let mut spans: Vec<(Ticks, Ticks)> = spans.to_vec();
+        spans.sort_by_key(|s| std::cmp::Reverse(s.0));
+        spans.dedup();
+        for (start, len) in &spans {
+            let end = *start + *len;
+            for bus in &mut self.project.audio_buses {
+                for env in &mut bus.envelopes {
+                    ripple_points(&mut env.points, end, Ticks::ZERO - *len);
+                }
+            }
+            for m in &mut self.project.markers {
+                if m.t >= end {
+                    m.t = (m.t - *len).max(Ticks::ZERO);
+                } else if m.t > *start {
+                    m.t = *start;
+                }
+            }
+            for r in &mut self.project.regions {
+                let shift = |t: Ticks| {
+                    if t >= end {
+                        (t - *len).max(Ticks::ZERO)
+                    } else if t > *start {
+                        *start
+                    } else {
+                        t
+                    }
+                };
+                r.start = shift(r.start);
+                r.end = shift(r.end).max(r.start);
+            }
+        }
+        if scope == PostEditRipple::All {
+            for (ti, t) in self.project.tracks.iter_mut().enumerate() {
+                if !affected.contains(&ti) && !t.locked {
+                    ripple_track_spans(t, &spans);
+                }
+            }
+        }
     }
 
     /// Divide eventos no cursor (selecionados, ou todos sob o cursor se nada
@@ -6938,6 +6990,28 @@ impl<T> RippleTime for neoveg_common::Keyframe<T> {
     }
     fn ripple_t_mut(&mut self) -> &mut Ticks {
         &mut self.t
+    }
+}
+
+/// Fecha na trilha os trechos `spans` (início, duração; do mais tarde para o
+/// mais cedo): eventos destravados depois de cada trecho, envelopes e
+/// quadros-chave de movimento andam para trás.
+fn ripple_track_spans(t: &mut Track, spans: &[(Ticks, Ticks)]) {
+    for &(start, len) in spans {
+        let end = start + len;
+        for e in &mut t.events {
+            if !e.locked && e.start >= end {
+                e.start -= len;
+            }
+        }
+        let back = Ticks::ZERO - len;
+        for env in &mut t.envelopes {
+            ripple_points(&mut env.points, end, back);
+        }
+        ripple_points(&mut t.motion.keys, end, back);
+        ripple_points(&mut t.parent_motion.keys, end, back);
+        ripple_points(&mut t.shadow_2d.keys, end, back);
+        ripple_points(&mut t.glow_2d.keys, end, back);
     }
 }
 

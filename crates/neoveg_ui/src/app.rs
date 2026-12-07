@@ -4936,6 +4936,17 @@ impl App {
                 self.cmd_menu_chk(ui, self.opts.quantize, "options.quantize");
                 self.cmd_menu_chk(ui, self.opts.lock_envelopes, "options.lock_envelopes");
                 self.cmd_menu_chk(ui, self.opts.auto_ripple, "options.auto_ripple");
+                ui.menu_button(tr(lang, "Escopo do ripple automático"), |ui| {
+                    use neoveg_engine::session::PostEditRipple as R;
+                    let scope = self.opts.auto_ripple_scope;
+                    for (id, v) in [
+                        ("options.auto_ripple_scope_tracks", R::AffectedTracks),
+                        ("options.auto_ripple_scope_markers", R::AffectedBusesMarkers),
+                        ("options.auto_ripple_scope_all", R::All),
+                    ] {
+                        self.cmd_menu_chk(ui, scope == v, id);
+                    }
+                });
                 self.cmd_menu_chk(ui, self.opts.ignore_grouping, "options.ignore_grouping");
                 self.cmd_menu_chk(ui, self.opts.slip_all_takes, "options.slip_all_takes");
                 self.cmd_menu_chk(ui, self.opts.loop_playback, "options.loop_playback");
