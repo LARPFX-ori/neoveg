@@ -8,7 +8,7 @@ pub mod watch;
 pub mod worker;
 
 use crate::model::{new_id, FrameRate, Project};
-use crate::render::{RenderFormat, WavBits};
+use crate::render::{RateControl, RenderFormat, WavBits};
 use crate::time::Ticks;
 use anyhow::{bail, Result};
 use effects::{CropRect, PreEncodeEffects, SourceScalingMode};
@@ -223,6 +223,13 @@ pub struct OutputJob {
     pub video_bitrate_kbps: u32,
     #[serde(default = "default_akbps")]
     pub audio_bitrate_kbps: u32,
+    /// Modo da taxa de vídeo (como no Renderizar como).
+    #[serde(default)]
+    pub rate_control: RateControl,
+    #[serde(default = "default_vmax")]
+    pub video_max_bitrate_kbps: u32,
+    #[serde(default = "default_vq")]
+    pub video_quality: u8,
     #[serde(default = "default_jq")]
     pub jpeg_quality: u8,
     #[serde(default = "default_wb")]
@@ -264,6 +271,12 @@ fn default_akbps() -> u32 {
 }
 fn default_jq() -> u8 {
     90
+}
+fn default_vmax() -> u32 {
+    24_000
+}
+fn default_vq() -> u8 {
+    70
 }
 fn default_wb() -> WavBits {
     WavBits::Pcm16
@@ -307,6 +320,9 @@ impl OutputJob {
             include_audio: preset.include_audio,
             video_bitrate_kbps: preset.video_bitrate_kbps,
             audio_bitrate_kbps: preset.audio_bitrate_kbps,
+            rate_control: RateControl::Constant,
+            video_max_bitrate_kbps: default_vmax(),
+            video_quality: default_vq(),
             jpeg_quality: preset.jpeg_quality,
             wav_bits: preset.wav_bits,
             range: SourceRangeMode::EntireClip,
@@ -879,6 +895,69 @@ fn default_renders_dir() -> PathBuf {
     crate::util::base_dir().join("renders")
 }
 
+/// Caminho livre `<pasta do original>/<nome>_comprimido.mp4` (`_2`, `_3`...
+/// se já existir), para nunca sobrescrever nada.
+pub fn compressed_path_beside(src: &Path) -> PathBuf {
+    let dir = src
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "video".into());
+    let mut p = dir.join(format!("{stem}_comprimido.mp4"));
+    let mut n = 2u32;
+    while p.exists() && n < 10_000 {
+        p = dir.join(format!("{stem}_comprimido_{n}.mp4"));
+        n += 1;
+    }
+    p
+}
+
+/// Comprime um vídeo para MP4 H.264 por qualidade constante (`quality`,
+/// 1–100), ao lado do original (`compressed_path_beside`), com a resolução e
+/// a taxa de quadros dele. Usado ao importar arquivos grandes; bloqueia até
+/// terminar, então roda numa thread.
+// shortcut: sem cancelamento nem progresso; usar a fila do Encoder se pedirem
+pub fn compress_beside(src: &Path, quality: u8) -> Result<PathBuf> {
+    let cat = PresetCatalog::default();
+    let mut state = EncoderState::default();
+    let id = state.add_media_file(src.to_path_buf(), &cat)?;
+    let dest = compressed_path_beside(src);
+    let Some(item) = state.items.iter_mut().find(|i| i.id == id) else {
+        bail!("item do Encoder não encontrado");
+    };
+    let Some(out) = item.outputs.first_mut() else {
+        bail!("o Encoder não criou a saída");
+    };
+    out.format = RenderFormat::Mp4H264;
+    out.output_path = dest;
+    out.match_source_dims = true;
+    out.fps_override = None;
+    out.include_video = true;
+    out.include_audio = true;
+    out.audio_bitrate_kbps = 160;
+    out.rate_control = RateControl::Quality;
+    out.video_quality = quality.clamp(1, 100);
+    let item = item.clone();
+    let results = worker::encode_item_sync(&item, &state.prefs, None);
+    let Some(r) = results.first() else {
+        bail!("o Encoder não devolveu resultado");
+    };
+    if !matches!(r.status, JobStatus::Done | JobStatus::DoneWithWarnings) {
+        bail!(
+            "{}",
+            r.message
+                .clone()
+                .unwrap_or_else(|| "falha ao comprimir".into())
+        );
+    }
+    r.final_output_path
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("o Encoder não informou o arquivo gerado"))
+}
+
 fn sanitize_stem(raw: &str) -> String {
     let s: String = raw
         .chars()
@@ -895,5 +974,26 @@ fn sanitize_stem(raw: &str) -> String {
         "saida".to_string()
     } else {
         trimmed.chars().take(48).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cópia comprimida fica ao lado do original e nunca sobrescreve.
+    #[test]
+    fn copia_comprimida_ao_lado_sem_sobrescrever() {
+        let dir = std::env::temp_dir().join(format!("neoveg_comprimido_{}", new_id()));
+        std::fs::create_dir_all(&dir).expect("pasta");
+        let src = dir.join("reuniao.mov");
+        let first = compressed_path_beside(&src);
+        assert_eq!(first, dir.join("reuniao_comprimido.mp4"));
+        std::fs::write(&first, b"x").expect("grava");
+        assert_eq!(
+            compressed_path_beside(&src),
+            dir.join("reuniao_comprimido_2.mp4")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

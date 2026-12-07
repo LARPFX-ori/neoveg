@@ -6,22 +6,27 @@
 //! com um cache pequeno por arquivo e leitura antecipada numa thread à parte,
 //! para a mixagem (que roda no callback de áudio) raramente esperar o disco.
 //!
+//! No disco, cada amostra ocupa 16 bits com 6 dB de folga acima de 0 dBFS
+//! (`DISK_SCALE`): metade do espaço do f32, com ruído de quantização perto de
+//! −90 dBFS, abaixo do que AAC e MP3 entregam. A mixagem continua em f32.
+//!
 //! O arquivo some sozinho quando o processo fecha, mesmo num travamento: no
 //! Windows é aberto com `FILE_FLAG_DELETE_ON_CLOSE`; no Unix é apagado logo
 //! depois de criado e vive só enquanto está aberto.
 
 use super::audio::{reserve_samples, PEAK_BLOCK};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-/// Quadros estéreo por pedaço lido do disco (512 KiB em f32).
+/// Quadros estéreo por pedaço lido do disco (256 KiB em 16 bits).
 pub(crate) const CHUNK_FRAMES: usize = 1 << 16;
-/// Pedaços guardados por arquivo (~12 MiB).
+/// Pedaços guardados por arquivo (~12 MiB em f32 na memória).
 const CACHE_CHUNKS: usize = 24;
 /// Pedaços pedidos à frente da leitura atual.
 const PREFETCH_AHEAD: usize = 2;
@@ -29,20 +34,74 @@ const PREFETCH_AHEAD: usize = 2;
 const WRITE_SAMPLES: usize = 1 << 20;
 /// Acima disto (~5,8 min estéreo a 48 kHz, 128 MiB) o áudio vai para o disco.
 pub(crate) const SPILL_SAMPLES: usize = 32 << 20;
+/// Amostra no disco = `round(v * DISK_SCALE)` em i16: cobre ±2,0 (+6 dBFS).
+const DISK_SCALE: f32 = 16384.0;
+/// Bytes por quadro estéreo no disco.
+const DISK_FRAME_BYTES: usize = 4;
+/// No disco, o áudio pode durar o mesmo que a timeline (48 h, `MAX_SECONDS`);
+/// na memória o limite é o `cap` do sink (2 h).
+const DISK_MAX_SECONDS: usize = crate::model::MAX_SECONDS as usize;
+
+fn to_disk(v: f32) -> [u8; 2] {
+    let q = (v * DISK_SCALE)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32);
+    // NaN vira 0 (`as` satura e leva NaN a 0)
+    (q as i16).to_le_bytes()
+}
+
+fn from_disk(b: [u8; 2]) -> f32 {
+    f32::from(i16::from_le_bytes(b)) / DISK_SCALE
+}
 
 /// Picos (mistura e L/R) por bloco, como em `AudioData`.
 pub(crate) type Peaks = (Vec<(f32, f32)>, Vec<[(f32, f32); 2]>);
 /// Pedido de leitura antecipada: arquivo e pedaço.
 type Prefetch = (Weak<DiskPcm>, usize);
 
-/// Áudio estéreo f32 num arquivo temporário, lido sob demanda.
+thread_local! {
+    /// Esta thread toca áudio em tempo real e nunca espera o disco.
+    static REALTIME: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marca a thread atual como a do callback de áudio: um pedaço fora do cache
+/// vira silêncio e é pedido em segundo plano, em vez de esperar o disco.
+/// Renderização e análise rodam em outras threads e sempre leem tudo.
+pub(crate) fn mark_realtime_thread() {
+    REALTIME.with(|r| r.set(true));
+}
+
+/// Como as amostras estão no arquivo.
+enum Layout {
+    /// Arquivo temporário nosso: estéreo i16 com folga (`to_disk`).
+    Spill16,
+    /// PCM do próprio WAVE/AIFF, lido direto do original (sem cópia).
+    Source(super::wav::Located),
+}
+
+/// Áudio estéreo num arquivo (temporário ou o original), lido sob demanda.
 pub(crate) struct DiskPcm {
     file: File,
+    layout: Layout,
+    /// Bytes por quadro no arquivo.
+    frame_bytes: usize,
     frames: usize,
     cache: Mutex<VecDeque<(usize, Arc<[f32]>)>>,
     /// Último pedaço lido: a leitura antecipada só é pedida ao mudar de pedaço.
     last: AtomicUsize,
+    /// Tamanho e data do arquivo original ao abrir (`Layout::Source`): se ele
+    /// mudar com o projeto aberto, o áudio vira silêncio em vez de ruído.
+    stamp: Option<FileStampNow>,
+    /// O aviso de arquivo alterado já foi registrado.
+    changed: AtomicBool,
     me: Weak<DiskPcm>,
+}
+
+type FileStampNow = (u64, Option<std::time::SystemTime>);
+
+fn stamp_of(file: &File) -> Option<FileStampNow> {
+    let m = file.metadata().ok()?;
+    Some((m.len(), m.modified().ok()))
 }
 
 impl DiskPcm {
@@ -52,14 +111,41 @@ impl DiskPcm {
 
     /// Pedaço `k` (do cache ou do disco); `None` se o disco falhar.
     fn chunk(&self, k: usize) -> Option<Arc<[f32]>> {
+        let changed = self.last.swap(k, Ordering::Relaxed) != k;
         let c = match self.cached(k) {
             Some(c) => c,
+            None if REALTIME.with(Cell::get) => {
+                if changed {
+                    self.request(k);
+                    self.prefetch(k);
+                }
+                return None;
+            }
             None => self.load(k)?,
         };
-        if self.last.swap(k, Ordering::Relaxed) != k {
+        if changed {
             self.prefetch(k);
         }
         Some(c)
+    }
+
+    /// Lê agora os pedaços em volta do quadro `f`, fora do callback de áudio
+    /// (antes de começar a tocar), para o primeiro bloco não sair em silêncio.
+    pub(crate) fn warm(&self, f: usize) {
+        let k = f / CHUNK_FRAMES;
+        for c in [k, k + 1] {
+            if c * CHUNK_FRAMES < self.frames && self.cached(c).is_none() {
+                self.load(c);
+            }
+        }
+    }
+
+    /// Pede o pedaço `k` à thread de leitura antecipada, sem esperar.
+    fn request(&self, k: usize) {
+        if let Some(tx) = prefetcher() {
+            // fila cheia: o pedaço é pedido de novo quando a leitura voltar a ele
+            let _ = tx.try_send((self.me.clone(), k));
+        }
     }
 
     fn cached(&self, k: usize) -> Option<Arc<[f32]>> {
@@ -71,21 +157,59 @@ impl DiskPcm {
         Some(data)
     }
 
-    /// Lê o pedaço `k` do disco (sem segurar o cache) e o guarda.
-    fn load(&self, k: usize) -> Option<Arc<[f32]>> {
+    /// Pedaço `k` lido e convertido para estéreo f32, sem passar pelo cache.
+    fn read_chunk(&self, k: usize) -> Option<Arc<[f32]>> {
+        if self.stamp.is_some() && stamp_of(&self.file) != self.stamp {
+            if !self.changed.swap(true, Ordering::Relaxed) {
+                crate::util::log_warn(
+                    "um arquivo de áudio foi alterado com o projeto aberto; reabra o projeto para ouvir a versão nova",
+                );
+            }
+            return None;
+        }
         let start = k.checked_mul(CHUNK_FRAMES)?;
         let n = self.frames.checked_sub(start)?.min(CHUNK_FRAMES);
         if n == 0 {
             return None;
         }
-        let mut bytes = vec![0u8; n * 8];
-        read_at(&self.file, &mut bytes, (start as u64).checked_mul(8)?).ok()?;
-        let data: Arc<[f32]> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect();
+        let mut bytes = vec![0u8; n * self.frame_bytes];
+        let base = match self.layout {
+            Layout::Spill16 => 0,
+            Layout::Source(l) => l.offset,
+        };
+        let off = (start as u64)
+            .checked_mul(self.frame_bytes as u64)?
+            .checked_add(base)?;
+        read_at(&self.file, &mut bytes, off).ok()?;
+        match self.layout {
+            Layout::Spill16 => Some(
+                bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| from_disk(*b))
+                    .collect(),
+            ),
+            Layout::Source(l) => {
+                let pcm =
+                    super::wav::build(l.fmt, l.channels, l.sample_rate, &bytes, usize::MAX).ok()?;
+                let ch = usize::from(l.channels.max(1));
+                Some(
+                    pcm.samples
+                        .chunks_exact(ch)
+                        .flat_map(|f| {
+                            let l = f.first().copied().unwrap_or(0.0);
+                            [l, f.get(1).copied().unwrap_or(l)]
+                        })
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    /// Lê o pedaço `k` do disco (sem segurar o cache) e o guarda.
+    fn load(&self, k: usize) -> Option<Arc<[f32]>> {
+        let data = self.read_chunk(k)?;
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if !cache.iter().any(|(idx, _)| *idx == k) {
             cache.push_front((k, data.clone()));
@@ -281,7 +405,7 @@ impl Spill {
     fn write(&mut self, samples: &[f32]) -> bool {
         for part in samples.chunks(WRITE_SAMPLES) {
             self.bytes.clear();
-            self.bytes.extend(part.iter().flat_map(|v| v.to_le_bytes()));
+            self.bytes.extend(part.iter().flat_map(|v| to_disk(*v)));
             if self.file.write_all(&self.bytes).is_err() {
                 return false;
             }
@@ -355,7 +479,14 @@ impl StereoSink {
     }
 
     fn emit(&mut self, l: f32, r: f32) {
-        if self.frames.saturating_mul(2) >= self.cap {
+        let cap = if self.spill.is_some() {
+            (self.sample_rate as usize)
+                .saturating_mul(DISK_MAX_SECONDS)
+                .saturating_mul(2)
+        } else {
+            self.cap
+        };
+        if self.frames.saturating_mul(2) >= cap {
             self.truncated = true;
             return;
         }
@@ -443,9 +574,13 @@ impl StereoSink {
                 peaks_lr.truncate(blocks);
                 let disk = Arc::new_cyclic(|me| DiskPcm {
                     file: sp.file,
+                    layout: Layout::Spill16,
+                    frame_bytes: DISK_FRAME_BYTES,
                     frames,
                     cache: Mutex::new(VecDeque::new()),
                     last: AtomicUsize::new(usize::MAX),
+                    stamp: None,
+                    changed: AtomicBool::new(false),
                     me: me.clone(),
                 });
                 super::AudioData::from_disk(self.sample_rate, disk, (peaks, peaks_lr))
@@ -460,13 +595,70 @@ impl StereoSink {
     }
 }
 
+/// WAVE/RF64/AIFF com PCM, com mais de `min_samples` amostras estéreo, lido
+/// direto do arquivo original (§3.6): nada é copiado para a memória nem para
+/// o disco. `None` quando é curto ou em blocos (ADPCM): o chamador decodifica
+/// como antes. Os picos saem de uma leitura do arquivo inteiro.
+pub(crate) fn open_source(
+    path: &std::path::Path,
+    min_samples: usize,
+) -> anyhow::Result<Option<super::AudioData>> {
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let loc = super::wav::locate(file_len, |off, buf| read_at(&file, buf, off).is_ok())?;
+    let Some(sb) = super::wav::sample_bytes(loc.fmt) else {
+        return Ok(None);
+    };
+    if loc.channels == 0 || loc.channels > 64 || loc.sample_rate == 0 || loc.sample_rate > 1_000_000
+    {
+        anyhow::bail!("WAVE/AIFF com canais ou taxa inválidos");
+    }
+    let frame_bytes = sb * usize::from(loc.channels);
+    let max_frames = (loc.sample_rate as usize).saturating_mul(DISK_MAX_SECONDS);
+    let frames = usize::try_from(loc.len / frame_bytes as u64)
+        .unwrap_or(usize::MAX)
+        .min(max_frames);
+    if frames.saturating_mul(2) < min_samples {
+        return Ok(None);
+    }
+    let stamp = stamp_of(&file);
+    let disk = Arc::new_cyclic(|me| DiskPcm {
+        file,
+        layout: Layout::Source(loc),
+        frame_bytes,
+        frames,
+        cache: Mutex::new(VecDeque::new()),
+        last: AtomicUsize::new(usize::MAX),
+        stamp,
+        changed: AtomicBool::new(false),
+        me: me.clone(),
+    });
+    let mut peaks = PeakAcc::default();
+    for k in 0..frames.div_ceil(CHUNK_FRAMES) {
+        let Some(c) = disk.read_chunk(k) else {
+            anyhow::bail!("falha ao ler o áudio de {}", path.display());
+        };
+        for &[l, r] in c.as_chunks::<2>().0 {
+            peaks.push(l, r);
+        }
+    }
+    let mut a = super::AudioData::from_disk(loc.sample_rate, disk, peaks.finish());
+    a.mono_source = loc.channels == 1;
+    Ok(Some(a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::media::AudioData;
 
+    /// Valor do quadro `i`, exato em 16 bits no disco.
+    fn val(i: usize) -> f32 {
+        (i % 30_000) as f32 / DISK_SCALE
+    }
+
     fn ramp(frames: usize) -> Vec<f32> {
-        (0..frames).flat_map(|i| [i as f32, -(i as f32)]).collect()
+        (0..frames).flat_map(|i| [val(i), -val(i)]).collect()
     }
 
     fn sink_to_disk(frames: usize) -> AudioData {
@@ -521,8 +713,8 @@ mod tests {
             (a.frames(), a.frame(0), a.frame(1)),
             (2, (1.0, 2.0), (7.0, 8.0))
         );
-        // limite de amostras: corta e para de aceitar
-        let mut s = StereoSink::new(48_000, 2, 10, 4);
+        // limite de amostras na memória: corta e para de aceitar
+        let mut s = StereoSink::new(48_000, 2, 10, usize::MAX);
         assert!(!s.push(&ramp(100)));
         let (a, cut) = s.finish().expect("áudio");
         assert!(cut);
@@ -534,13 +726,177 @@ mod tests {
         let (a, _) = s.finish().expect("áudio");
         assert_eq!(
             (a.frames(), a.frame(989), a.frame(990)),
-            (990, (989.0, -989.0), (0.0, 0.0))
+            (990, (val(989), -val(989)), (0.0, 0.0))
         );
         assert_eq!(a.peaks.len(), 990usize.div_ceil(PEAK_BLOCK));
         // nada chegou
         assert!(StereoSink::new(48_000, 2, usize::MAX, 64)
             .finish()
             .is_none());
+    }
+
+    /// No callback de áudio, um pedaço fora do cache vira silêncio na hora e
+    /// chega em segundo plano; fora dele (renderização), a leitura é completa.
+    #[test]
+    fn callback_de_audio_nunca_espera_o_disco() {
+        let a = Arc::new(sink_to_disk(CHUNK_FRAMES * 4));
+        let f = CHUNK_FRAMES * 3 + 7;
+        let rt = a.clone();
+        let first = std::thread::spawn(move || {
+            mark_realtime_thread();
+            let first = rt.frame(f);
+            // a thread de leitura antecipada traz o pedaço logo depois
+            let mut later = (0.0, 0.0);
+            for _ in 0..400 {
+                later = rt.frame(f);
+                if later != (0.0, 0.0) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            (first, later)
+        })
+        .join()
+        .expect("thread");
+        assert_eq!(first.0, (0.0, 0.0), "fora do cache: silêncio, sem esperar");
+        assert_eq!(first.1, (val(f), -val(f)), "chega em segundo plano");
+        // fora do callback, um pedaço novo é lido na hora
+        let g = CHUNK_FRAMES + 3;
+        assert_eq!(a.frame(g), (val(g), -val(g)));
+        // aquecer antes de tocar: o callback já encontra o pedaço
+        let b = Arc::new(sink_to_disk(CHUNK_FRAMES * 4));
+        b.warm(CHUNK_FRAMES * 2 + 1);
+        let rt = b.clone();
+        let v = std::thread::spawn(move || {
+            mark_realtime_thread();
+            rt.frame(CHUNK_FRAMES * 2 + 1)
+        })
+        .join()
+        .expect("thread");
+        let w = val(CHUNK_FRAMES * 2 + 1);
+        assert_eq!(v, (w, -w));
+    }
+
+    /// 16 bits com +6 dB de folga: o que cabe volta exato ou a menos de meio
+    /// passo; acima de +6 dBFS satura, NaN vira silêncio.
+    #[test]
+    fn disco_guarda_16_bits_com_folga_e_limite_de_48_h() {
+        for v in [0.0, 0.5, -1.0, 1.0, 1.5, -1.999, 1e-4, -3e-5] {
+            assert!((from_disk(to_disk(v)) - v).abs() <= 0.5 / DISK_SCALE, "{v}");
+        }
+        assert_eq!(from_disk(to_disk(10.0)), f32::from(i16::MAX) / DISK_SCALE);
+        assert_eq!(from_disk(to_disk(-10.0)), -2.0);
+        assert_eq!(from_disk(to_disk(f32::NAN)), 0.0);
+        // na memória vale o limite do sink; no disco, 48 h
+        let mut s = StereoSink::new(10, 2, 20, 8);
+        assert!(
+            s.push(&ramp(50)),
+            "no disco o limite de 20 amostras não vale"
+        );
+        let (a, cut) = s.finish().expect("áudio");
+        assert!(!cut && a.is_on_disk());
+        assert_eq!(a.frames(), 50);
+    }
+
+    /// WAVE 16 bits estéreo, WAVE 24 bits mono e AIFF float com blocos antes
+    /// das amostras: lidos direto do arquivo dão o mesmo que decodificar tudo.
+    #[test]
+    fn wav_e_aiff_longos_lidos_direto_do_arquivo() {
+        fn chunk(id: &[u8], body: &[u8], be: bool) -> Vec<u8> {
+            let n = body.len() as u32;
+            let mut c = id.to_vec();
+            c.extend(if be { n.to_be_bytes() } else { n.to_le_bytes() });
+            c.extend(body);
+            if body.len() % 2 == 1 {
+                c.push(0);
+            }
+            c
+        }
+        fn wave(ch: u16, bits: u16, tag: u16, data: &[u8]) -> Vec<u8> {
+            let align = ch * bits / 8;
+            let mut fmt = Vec::new();
+            fmt.extend(tag.to_le_bytes());
+            fmt.extend(ch.to_le_bytes());
+            fmt.extend(48_000u32.to_le_bytes());
+            fmt.extend((48_000 * u32::from(align)).to_le_bytes());
+            fmt.extend(align.to_le_bytes());
+            fmt.extend(bits.to_le_bytes());
+            let mut body = b"WAVE".to_vec();
+            body.extend(chunk(b"LIST", b"INFOabc", false));
+            body.extend(chunk(b"fmt ", &fmt, false));
+            body.extend(chunk(b"data", data, false));
+            chunk(b"RIFF", &body, false)
+        }
+        fn aiff_f32(ch: u16, data: &[u8]) -> Vec<u8> {
+            let frames = (data.len() / (4 * usize::from(ch))) as u32;
+            let mut comm = Vec::new();
+            comm.extend(ch.to_be_bytes());
+            comm.extend(frames.to_be_bytes());
+            comm.extend(32u16.to_be_bytes());
+            // 48000 em 80 bits estendido
+            comm.extend([0x40, 0x0E, 0xBB, 0x80, 0, 0, 0, 0, 0, 0]);
+            comm.extend(b"fl32");
+            comm.extend(b"\x00\x00");
+            let mut ssnd = vec![0u8; 8];
+            ssnd.extend(data);
+            let mut body = b"AIFC".to_vec();
+            body.extend(chunk(b"COMM", &comm, true));
+            body.extend(chunk(b"SSND", &ssnd, true));
+            chunk(b"FORM", &body, true)
+        }
+        let n = CHUNK_FRAMES + 777;
+        let s16: Vec<u8> = (0..n * 2)
+            .flat_map(|i| ((i as i32 * 37 % 60_000 - 30_000) as i16).to_le_bytes())
+            .collect();
+        let s24: Vec<u8> = (0..n)
+            .flat_map(|i| {
+                let v = (i as i32 * 5_003) % 8_000_000 - 4_000_000;
+                let b = v.to_le_bytes();
+                [b[0], b[1], b[2]]
+            })
+            .collect();
+        let f32be: Vec<u8> = (0..n * 2)
+            .flat_map(|i| (((i % 1000) as f32 / 500.0) - 1.0).to_be_bytes())
+            .collect();
+        let files = [
+            ("e16.wav", wave(2, 16, 1, &s16)),
+            ("m24.wav", wave(1, 24, 1, &s24)),
+            ("f32.aif", aiff_f32(2, &f32be)),
+        ];
+        let dir = std::env::temp_dir().join(format!("neoveg-wav-direto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("pasta");
+        for (name, bytes) in files {
+            let p = dir.join(name);
+            std::fs::write(&p, &bytes).expect("grava");
+            let direct = open_source(&p, 0).expect("abre").expect("direto");
+            let pcm = crate::media::wav::decode(&bytes, usize::MAX).expect("decodifica");
+            let mem =
+                AudioData::from_interleaved(pcm.sample_rate, pcm.channels.into(), pcm.samples);
+            assert!(direct.is_on_disk(), "{name}");
+            assert_eq!(direct.mono_source, mem.mono_source, "{name}");
+            assert_eq!((direct.sample_rate, direct.frames()), (48_000, n), "{name}");
+            assert_eq!(direct.peaks, mem.peaks, "{name}");
+            for f in [0, 1, CHUNK_FRAMES - 1, CHUNK_FRAMES, n - 1, n] {
+                assert_eq!(direct.frame(f), mem.frame(f), "{name} quadro {f}");
+            }
+            // curto demais para o limite: fica para a decodificação de sempre
+            assert!(open_source(&p, usize::MAX).expect("abre").is_none());
+        }
+        // cabeçalho quebrado: erro, sem pânico
+        let bad = dir.join("ruim.wav");
+        std::fs::write(&bad, b"RIFF\x10\x00\x00\x00WAVEfmt ").expect("grava");
+        assert!(open_source(&bad, 0).is_err());
+        // alterado com o projeto aberto: silêncio, não ruído do arquivo novo
+        let p = dir.join("muda.wav");
+        std::fs::write(&p, wave(2, 16, 1, &s16)).expect("grava");
+        // nada lido ainda além dos picos (que não passam pelo cache)
+        let a = open_source(&p, 0).expect("abre").expect("direto");
+        let mut outro = wave(2, 16, 1, &s16);
+        outro.extend([0u8; 64]);
+        std::fs::write(&p, outro).expect("regrava");
+        assert_eq!(a.frame(5), (0.0, 0.0));
+        assert_eq!(a.frame(CHUNK_FRAMES + 5), (0.0, 0.0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -551,7 +907,7 @@ mod tests {
                 let a = a.clone();
                 std::thread::spawn(move || {
                     for f in (t..a.frames()).step_by(7919) {
-                        assert_eq!(a.frame(f), (f as f32, -(f as f32)));
+                        assert_eq!(a.frame(f), (val(f), -val(f)));
                     }
                 })
             })

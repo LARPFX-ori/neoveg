@@ -680,6 +680,10 @@ fn encode_single_output(
         wav_bits: job.wav_bits,
         video_bitrate_kbps: job.video_bitrate_kbps,
         audio_bitrate_kbps: job.audio_bitrate_kbps,
+        rate_control: job.rate_control,
+        video_max_bitrate_kbps: job.video_max_bitrate_kbps,
+        video_quality: job.video_quality,
+        ..RenderSettings::default()
     };
     let opts = RenderOptions {
         fps_override: Some(fps),

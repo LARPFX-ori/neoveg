@@ -47,6 +47,7 @@ pub use audio::AudioData;
 use image::RgbaImage;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const IMAGE_EXTS: &[&str] = &[
@@ -72,7 +73,7 @@ const MAX_GIF_BYTES: u64 = 512 << 20;
 /// Profundidade máxima ao aninhar projetos `.neoveg` em outros projetos (§0.5).
 pub const MAX_NESTED_PROJECT_DEPTH: usize = 8;
 /// Duração máxima (segundos) pré-mixada em RAM ao carregar áudio de uma timeline aninhada (§0.4).
-const MAX_NESTED_AUDIO_SECS: i64 = 900;
+const MAX_NESTED_AUDIO_SECS: i64 = 2 * 3600;
 
 /// Estado decodificado em memória para uma linha do tempo aninhada (`.neoveg`).
 pub struct NestedProjectEntry {
@@ -270,6 +271,13 @@ pub struct MediaCache {
     frame_cap: Mutex<usize>,
     ram_budget_bytes: Mutex<usize>,
     pub fonts: generate::Fonts,
+    /// Geração da mixagem de cada sequência aninhada: uma mixagem em segundo
+    /// plano que ficou velha (nova edição) para e não grava o resultado.
+    nested_audio_gen: Mutex<HashMap<Id, u64>>,
+    nested_audio_seq: AtomicU64,
+    /// Uma mixagem terminou: a UI reenvia o áudio para a reprodução.
+    nested_audio_ready: AtomicBool,
+    nested_jobs: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 impl Default for MediaCache {
@@ -281,8 +289,65 @@ impl Default for MediaCache {
             frame_cap: Mutex::new(48),
             ram_budget_bytes: Mutex::new(256 << 20),
             fonts: generate::Fonts::default(),
+            nested_audio_gen: Mutex::new(HashMap::new()),
+            nested_audio_seq: AtomicU64::new(0),
+            nested_audio_ready: AtomicBool::new(false),
+            nested_jobs: Mutex::new(Vec::new()),
         }
     }
+}
+
+/// Mixa o áudio de uma sequência aninhada fora da UI. O resultado longo vai
+/// para o disco enquanto é mixado (§3.6); uma geração nova (outra edição)
+/// interrompe esta e descarta o resultado.
+fn mix_nested_audio(
+    cache: &Arc<MediaCache>,
+    id: Id,
+    gen: u64,
+    nested: Arc<NestedSequenceEntry>,
+    sub_proj: crate::model::Project,
+    sr: u32,
+    capped_samples: usize,
+) {
+    let audio_map = cache.audio_map();
+    let mut mixer = crate::engine::audio::Mixer::new_offline(sr);
+    let pdc = mixer.total_latency(&sub_proj) as i64;
+    let mut sink = pcm_disk::StereoSink::new(sr, 2, audio::MAX_SAMPLES, pcm_disk::SPILL_SAMPLES);
+    let chunk = 2048usize;
+    let mut blk = vec![0.0f32; chunk * 2];
+    let mut pos = 0usize;
+    while pos < capped_samples {
+        if pos.is_multiple_of(chunk * 64) && !cache.nested_gen_is(id, gen) {
+            return;
+        }
+        let n = (capped_samples - pos).min(chunk);
+        let Some(b) = blk.get_mut(..n * 2) else {
+            return;
+        };
+        b.fill(0.0);
+        mixer.process(&sub_proj, &audio_map, pos as i64 + pdc, b);
+        if !sink.push(b) {
+            break;
+        }
+        pos += n;
+    }
+    let audio = sink.finish().map(|(a, _)| Arc::new(a));
+    let mut entries = cache
+        .entries
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !cache.nested_gen_is(id, gen) {
+        return;
+    }
+    entries.insert(
+        id,
+        Arc::new(MediaEntry {
+            video: VideoSource::NestedSequence(nested, Mutex::new(FrameCache::new(16))),
+            audio,
+        }),
+    );
+    drop(entries);
+    cache.nested_audio_ready.store(true, Ordering::Release);
 }
 
 impl MediaCache {
@@ -415,8 +480,36 @@ impl MediaCache {
             .collect()
     }
 
-    /// Sincroniza as entradas de mídia de sequências aninhadas (`MediaSource::Sequence`)
-    /// garantindo que o vídeo e o áudio mixado em memória estejam disponíveis.
+    /// Uma mixagem de sequência aninhada terminou desde a última consulta.
+    pub fn take_nested_audio_ready(&self) -> bool {
+        self.nested_audio_ready.swap(false, Ordering::AcqRel)
+    }
+
+    /// Espera as mixagens de sequências aninhadas em andamento (testes,
+    /// renderização em linha de comando).
+    pub fn wait_nested_audio(&self) {
+        let jobs = std::mem::take(
+            &mut *self
+                .nested_jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for j in jobs {
+            let _ = j.join();
+        }
+    }
+
+    fn nested_gen_is(&self, id: Id, gen: u64) -> bool {
+        self.nested_audio_gen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            == Some(&gen)
+    }
+
+    /// Sincroniza as entradas de mídia de sequências aninhadas (`MediaSource::Sequence`).
+    /// O vídeo fica pronto na hora; o áudio é mixado numa thread à parte (a UI não
+    /// trava), e até ele chegar a mídia toca a mixagem anterior.
     pub fn sync_sequence_media(
         &self,
         project: &crate::model::Project,
@@ -450,7 +543,23 @@ impl MediaCache {
                         .fold(Ticks::ZERO, Ticks::max)
                 });
 
-                let audio = if has_audio {
+                let nested = Arc::new(NestedSequenceEntry {
+                    sequence_id: seq_id,
+                    name: name.clone(),
+                    tracks: tracks.clone(),
+                    settings: settings.clone(),
+                    project_media: project.media.clone(),
+                    audio_buses: project.audio_buses.clone(),
+                    master: project.master.clone(),
+                    media: shared_cache.clone(),
+                });
+                let previous_audio = self.entry(m.id).and_then(|e| e.audio.clone());
+                let gen = self.nested_audio_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                self.nested_audio_gen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(m.id, gen);
+                if has_audio {
                     let sr = settings.sample_rate.clamp(8000, 192_000);
                     let audio_dur = dur.min(Ticks::from_secs_i64(MAX_NESTED_AUDIO_SECS));
                     let total_samples = audio_dur.to_samples_round(sr).max(1) as usize;
@@ -466,39 +575,38 @@ impl MediaCache {
                         active_sequence_name: Some(name.clone()),
                         ..crate::model::Project::new_default()
                     };
-                    let audio_map = shared_cache.audio_map();
-                    let mut mixer = crate::engine::audio::Mixer::new_offline(sr);
-                    let pdc = mixer.total_latency(&sub_proj) as i64;
-                    let mut stereo = Vec::with_capacity(capped_samples.saturating_mul(2));
-                    let mut pos = 0usize;
-                    let chunk = 2048usize;
-                    while pos < capped_samples {
-                        let n = (capped_samples - pos).min(chunk);
-                        let mut blk = vec![0.0f32; n * 2];
-                        mixer.process(&sub_proj, &audio_map, pos as i64 + pdc, &mut blk);
-                        stereo.extend_from_slice(&blk);
-                        pos += n;
+                    let cache = shared_cache.clone();
+                    let (id, nested_bg) = (m.id, nested.clone());
+                    let job = std::thread::Builder::new()
+                        .name("neoveg-mix-aninhada".into())
+                        .spawn(move || {
+                            let _ = crate::util::guard("mixagem de sequência aninhada", || {
+                                mix_nested_audio(
+                                    &cache,
+                                    id,
+                                    gen,
+                                    nested_bg,
+                                    sub_proj,
+                                    sr,
+                                    capped_samples,
+                                )
+                            });
+                        });
+                    match job {
+                        Ok(j) => self
+                            .nested_jobs
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(j),
+                        Err(e) => crate::util::log_warn(&format!(
+                            "sem thread para mixar a sequência aninhada: {e}"
+                        )),
                     }
-                    Some(Arc::new(AudioData::from_stereo(sr, stereo)))
-                } else {
-                    None
-                };
+                }
 
                 let entry = Arc::new(MediaEntry {
-                    video: VideoSource::NestedSequence(
-                        Arc::new(NestedSequenceEntry {
-                            sequence_id: seq_id,
-                            name,
-                            tracks,
-                            settings,
-                            project_media: project.media.clone(),
-                            audio_buses: project.audio_buses.clone(),
-                            master: project.master.clone(),
-                            media: shared_cache.clone(),
-                        }),
-                        Mutex::new(FrameCache::new(16)),
-                    ),
-                    audio,
+                    video: VideoSource::NestedSequence(nested, Mutex::new(FrameCache::new(16))),
+                    audio: if has_audio { previous_audio } else { None },
                 });
 
                 self.entries
@@ -507,6 +615,11 @@ impl MediaCache {
                     .insert(m.id, entry);
             }
         }
+        // threads que já terminaram não precisam mais ser esperadas
+        self.nested_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|j| !j.is_finished());
     }
 
     /// Limpa o cache de mídia gerada de um item (após edição).
@@ -1157,7 +1270,7 @@ fn load_entry_inner(
                     audio: None,
                 }
             } else if SYSTEM_CONTAINER_EXTS.contains(&ext.as_str()) {
-                load_system_container(&p, item)?
+                load_system_container(&p, item, &mut warning)?
             } else if ext == "mid" || ext == "midi" {
                 let clip = crate::midi::load_smf_file(&p).map_err(anyhow::Error::msg)?;
                 let notes_n = clip.notes.len();
@@ -1171,6 +1284,7 @@ fn load_entry_inner(
                     audio: Some(Arc::new(a)),
                 }
             } else {
+                // shortcut: WAV/FLAC/MP3 cortados no limite de 2 h só avisam no log, não na barra de status; passar o aviso por decode_file se alguém reclamar
                 let a = audio::decode_file(&p)?;
                 item.has_audio = true;
                 let dur = a.duration();
@@ -1523,8 +1637,19 @@ pub fn import_sequence(first: &Path, fps: FrameRate) -> Result<Imported> {
     Ok(imp)
 }
 
-fn load_system_container(p: &Path, item: &mut MediaItem) -> Result<MediaEntry> {
+fn load_system_container(
+    p: &Path,
+    item: &mut MediaItem,
+    warning: &mut Option<String>,
+) -> Result<MediaEntry> {
     let loaded = system::open_media(p)?;
+    if loaded.audio_truncated {
+        // sem espaço em disco, sem memória ou no limite de 2 h: o usuário precisa saber
+        *warning = Some(format!(
+            "{}: o áudio foi cortado (pouco espaço em disco ou memória, ou passa de 2 h); veja logs/neoveg.log",
+            item.name
+        ));
+    }
     let backend = loaded.backend;
     let audio = loaded.audio.map(Arc::new);
     item.has_audio = audio.is_some();
@@ -1789,6 +1914,70 @@ mod system_contract_tests {
         assert_eq!(px[2], 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O áudio da sequência aninhada é mixado em segundo plano: a mídia fica
+    /// pronta na hora e o áudio chega depois, com a duração certa.
+    #[test]
+    fn audio_de_sequencia_aninhada_mixado_em_segundo_plano() {
+        let mut p = crate::model::Project::new_default();
+        let mid = new_id();
+        let item = MediaItem {
+            id: mid,
+            name: "tom".into(),
+            source: MediaSource::File {
+                path: "tom.wav".into(),
+            },
+            duration: Some(Ticks::from_secs_i64(2)),
+            has_video: false,
+            has_audio: true,
+            width: 0,
+            height: 0,
+            fps: None,
+            info: String::new(),
+            proxy_path: None,
+        };
+        let ev = crate::model::Event::new(&item, Ticks::ZERO, Ticks::from_secs_i64(2));
+        let ev_id = ev.id;
+        p.media.push(item);
+        let audio_track = p
+            .tracks
+            .iter_mut()
+            .find(|t| t.kind == crate::model::TrackKind::Audio)
+            .expect("trilha de áudio");
+        audio_track.events.push(ev);
+        let mut session = crate::session::EditorSession::new(p);
+        session.sel_events.insert(ev_id);
+        session
+            .nest_selection(Some("Sequência 02"))
+            .expect("aninhamento da seleção");
+
+        let cache = Arc::new(MediaCache::default());
+        cache.insert_arc(
+            mid,
+            Arc::new(MediaEntry {
+                video: VideoSource::None,
+                audio: Some(Arc::new(AudioData::from_stereo(
+                    48_000,
+                    vec![0.25; 48_000 * 2 * 2],
+                ))),
+            }),
+        );
+        cache.sync_sequence_media(&session.project, cache.clone());
+        let seq = session
+            .project
+            .media
+            .iter()
+            .find(|m| matches!(m.source, MediaSource::Sequence { .. }))
+            .expect("mídia da sequência")
+            .id;
+        assert!(cache.contains(seq), "a mídia fica pronta na hora");
+        cache.wait_nested_audio();
+        assert!(cache.take_nested_audio_ready(), "a UI é avisada");
+        assert!(!cache.take_nested_audio_ready(), "aviso uma vez só");
+        let a = cache.audio_map().get(&seq).cloned().expect("áudio mixado");
+        assert!(a.frames() >= 90_000, "duração da sequência: {}", a.frames());
+        assert_ne!(a.frame(24_000), (0.0, 0.0), "o tom foi mixado");
     }
 
     #[test]

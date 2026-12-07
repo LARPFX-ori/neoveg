@@ -8,7 +8,7 @@ use super::{
 };
 use crate::icons::{self, Icon};
 use crate::model::*;
-use crate::render::{RenderFormat, RenderSettings, WavBits};
+use crate::render::{RateControl, RenderFormat, RenderSettings, WavBits};
 use crate::theme::ThemeId;
 use eframe::egui;
 use egui::{pos2, vec2, Color32, Key, Rect, Sense, Stroke, StrokeKind};
@@ -30,9 +30,121 @@ pub struct RenderDialogState {
     pub wav_bits: WavBits,
     pub video_bitrate_kbps: u32,
     pub audio_bitrate_kbps: u32,
+    pub rate_control: RateControl,
+    pub video_max_bitrate_kbps: u32,
+    pub video_quality: u8,
+    /// Opções de renderização do VEGAS (manual 21, *Rendering projects*).
+    pub stretch_to_fill: bool,
+    pub use_output_rotation: bool,
+    pub loudness_log: bool,
+    /// Taxa de quadros da saída; `None` usa a do projeto.
+    pub fps: Option<FrameRate>,
+    /// Filtro *Match project settings*: só modelos iguais ao projeto.
+    pub match_project: bool,
+    /// Nome e notas para salvar o modelo personalizado.
+    pub template_name: String,
+    pub template_notes: String,
     /// Exibe os controles de personalização do modelo selecionado (*Personalizar modelo...*).
     pub customizing: bool,
 }
+
+/// Um modelo na lista do Renderizar como: de fábrica ou do usuário.
+#[derive(Clone)]
+struct TemplateView {
+    id: String,
+    title: String,
+    summary: String,
+    format: RenderFormat,
+    resolution: Option<(u32, u32)>,
+    half_project: bool,
+    fps: Option<FrameRate>,
+    quality: u8,
+    include_audio: bool,
+    wav_bits: WavBits,
+    video_bitrate_kbps: u32,
+    audio_bitrate_kbps: u32,
+    rate_control: RateControl,
+    video_max_bitrate_kbps: u32,
+    video_quality: u8,
+    /// Do usuário (pode ser excluído).
+    custom: bool,
+    notes: String,
+    /// Mesmo tamanho e taxa de quadros do projeto (o "=" do VEGAS).
+    matches: bool,
+}
+
+impl TemplateView {
+    fn builtin(
+        t: &RenderTemplate,
+        lang: neoveg_common::Language,
+        proj: (u32, u32, FrameRate),
+    ) -> Self {
+        Self {
+            id: t.id.to_string(),
+            title: tr(lang, t.title).to_string(),
+            summary: tr(lang, t.summary).to_string(),
+            format: t.format,
+            resolution: t.resolution,
+            half_project: t.half_project,
+            fps: None,
+            quality: t.quality,
+            include_audio: t.include_audio,
+            wav_bits: t.wav_bits,
+            video_bitrate_kbps: t.video_bitrate_kbps,
+            audio_bitrate_kbps: t.audio_bitrate_kbps,
+            rate_control: t.rate_control,
+            video_max_bitrate_kbps: t.video_max_bitrate_kbps,
+            video_quality: t.video_quality,
+            custom: false,
+            notes: String::new(),
+            matches: crate::render_templates::matches_project(
+                t.resolution,
+                t.half_project,
+                None,
+                proj,
+            ),
+        }
+    }
+
+    fn custom(
+        c: &crate::render_templates::CustomRenderTemplate,
+        proj: (u32, u32, FrameRate),
+    ) -> Self {
+        let res = Some((c.width, c.height));
+        Self {
+            id: c.id(),
+            title: c.name.clone(),
+            summary: c.notes.clone(),
+            format: c.format,
+            resolution: res,
+            half_project: false,
+            fps: c.fps,
+            quality: c.quality,
+            include_audio: c.include_audio,
+            wav_bits: c.wav_bits,
+            video_bitrate_kbps: c.video_bitrate_kbps,
+            audio_bitrate_kbps: c.audio_bitrate_kbps,
+            rate_control: c.rate_control,
+            video_max_bitrate_kbps: c.video_max_bitrate_kbps,
+            video_quality: c.video_quality,
+            custom: true,
+            notes: c.notes.clone(),
+            matches: crate::render_templates::matches_project(res, false, c.fps, proj),
+        }
+    }
+}
+
+/// Taxas de quadros oferecidas no Personalizar modelo (além da do projeto).
+const RENDER_FPS_CHOICES: [FrameRate; 8] = [
+    FrameRate::FPS_23_976,
+    FrameRate::FPS_24,
+    FrameRate::FPS_25,
+    FrameRate::FPS_29_97,
+    FrameRate::FPS_30,
+    FrameRate::FPS_50,
+    FrameRate::FPS_59_94,
+    FrameRate::FPS_60,
+];
 
 #[derive(Clone, Copy)]
 struct RenderTemplate {
@@ -48,6 +160,11 @@ struct RenderTemplate {
     wav_bits: WavBits,
     video_bitrate_kbps: u32,
     audio_bitrate_kbps: u32,
+    rate_control: RateControl,
+    /// Teto da taxa variável (kbps).
+    video_max_bitrate_kbps: u32,
+    /// Qualidade do modo por qualidade (1–100).
+    video_quality: u8,
 }
 
 const RENDER_TEMPLATES: &[RenderTemplate] = &[
@@ -63,6 +180,57 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
+    },
+    RenderTemplate {
+        id: "mp4.1080p.vbr",
+        format: RenderFormat::Mp4H264,
+        title: "MP4 H.264 1080p Internet (taxa variável 6–12 Mbps + AAC)",
+        summary: "Taxa variável: média 6 Mbps, máxima 12 Mbps; cerca de metade do tamanho do 12 Mbps constante",
+        resolution: Some((1920, 1080)),
+        half_project: false,
+        quality: 90,
+        include_audio: true,
+        wav_bits: WavBits::Pcm16,
+        video_bitrate_kbps: 6_000,
+        audio_bitrate_kbps: 192,
+        rate_control: RateControl::Variable,
+        video_max_bitrate_kbps: 12_000,
+        video_quality: 0,
+    },
+    RenderTemplate {
+        id: "mp4.720p.vbr",
+        format: RenderFormat::Mp4H264,
+        title: "MP4 H.264 720p Internet (taxa variável 3–6 Mbps + AAC)",
+        summary: "Taxa variável: média 3 Mbps, máxima 6 Mbps",
+        resolution: Some((1280, 720)),
+        half_project: false,
+        quality: 90,
+        include_audio: true,
+        wav_bits: WavBits::Pcm16,
+        video_bitrate_kbps: 3_000,
+        audio_bitrate_kbps: 160,
+        rate_control: RateControl::Variable,
+        video_max_bitrate_kbps: 6_000,
+        video_quality: 0,
+    },
+    RenderTemplate {
+        id: "mp4.tela.qualidade",
+        format: RenderFormat::Mp4H264,
+        title: "MP4 H.264 gravação de tela (qualidade constante, arquivo menor)",
+        summary: "O tamanho acompanha o conteúdo: telas paradas e reuniões ficam muito menores",
+        resolution: None,
+        half_project: false,
+        quality: 90,
+        include_audio: true,
+        wav_bits: WavBits::Pcm16,
+        video_bitrate_kbps: 4_000,
+        audio_bitrate_kbps: 128,
+        rate_control: RateControl::Quality,
+        video_max_bitrate_kbps: 0,
+        video_quality: 60,
     },
     RenderTemplate {
         id: "mp4.project",
@@ -76,6 +244,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 15_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "hevc.4k",
@@ -89,6 +260,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 20_000,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.project",
@@ -102,6 +276,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 18_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "3gp.mobile",
@@ -115,6 +292,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 1_500,
         audio_bitrate_kbps: 128,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wmv.1080p",
@@ -128,6 +308,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 10_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.project",
@@ -141,6 +324,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.1080p",
@@ -154,6 +340,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.720p",
@@ -167,6 +356,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 8_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.4k",
@@ -180,6 +372,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 24_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.vertical",
@@ -193,6 +388,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.draft",
@@ -206,6 +404,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 6_000,
         audio_bitrate_kbps: 128,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.raw",
@@ -219,6 +420,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "gif.half",
@@ -232,6 +436,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "png.project",
@@ -245,6 +452,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "jpg.seq",
@@ -258,6 +468,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "tiff.seq",
@@ -271,6 +484,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "tga.seq",
@@ -284,6 +500,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "bmp.seq",
@@ -297,6 +516,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "webp.seq",
@@ -310,6 +532,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "ppm.seq",
@@ -323,6 +548,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "qoi.seq",
@@ -336,6 +564,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "dpx.seq",
@@ -349,6 +580,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "exr.seq",
@@ -362,6 +596,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Float32,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "y4m.master",
@@ -375,6 +612,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wav.16",
@@ -388,6 +628,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wav.24",
@@ -401,6 +644,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wav.32f",
@@ -414,6 +660,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Float32,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "bwf.24",
@@ -427,6 +676,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "rf64.32f",
@@ -440,6 +692,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Float32,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "w64.24",
@@ -453,6 +708,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "aiff.24",
@@ -466,6 +724,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "au.16",
@@ -479,6 +740,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "caf.32f",
@@ -492,6 +756,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Float32,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "qoa.192",
@@ -505,6 +772,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "m4a.aac",
@@ -518,6 +788,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "wma.192",
@@ -531,6 +804,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mp3.192",
@@ -544,6 +820,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "flac.24",
@@ -557,6 +836,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "aac.adts",
@@ -570,6 +852,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "dpx10.seq",
@@ -583,6 +868,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "cin.seq",
@@ -596,6 +884,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm24,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.bgra",
@@ -609,6 +900,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.uyvy",
@@ -622,6 +916,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "avi.r210",
@@ -635,6 +932,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.bgra",
@@ -648,6 +948,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.2vuy",
@@ -661,6 +964,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.jpeg",
@@ -674,6 +980,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.png",
@@ -687,6 +996,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.hevc",
@@ -700,6 +1012,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 24_000,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mp4.av1",
@@ -713,6 +1028,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 10_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.av1",
@@ -726,6 +1044,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 14_000,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mov.mpeg4",
@@ -739,6 +1060,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 8_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.ffv1",
@@ -752,6 +1076,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.mjpeg",
@@ -765,6 +1092,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.png",
@@ -778,6 +1108,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 0,
         audio_bitrate_kbps: 0,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.h264",
@@ -791,6 +1124,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 16_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.hevc",
@@ -804,6 +1140,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 20_000,
         audio_bitrate_kbps: 256,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.av1",
@@ -817,6 +1156,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 10_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
     RenderTemplate {
         id: "mkv.vp9",
@@ -830,6 +1172,9 @@ const RENDER_TEMPLATES: &[RenderTemplate] = &[
         wav_bits: WavBits::Pcm16,
         video_bitrate_kbps: 12_000,
         audio_bitrate_kbps: 192,
+        rate_control: RateControl::Constant,
+        video_max_bitrate_kbps: 0,
+        video_quality: 0,
     },
 ];
 
@@ -973,6 +1318,8 @@ pub struct Dialogs {
     pub goto_open: bool,
     goto_text: String,
     pub render: Option<RenderDialogState>,
+    /// Modelos de renderização do usuário (`render_templates`).
+    pub render_custom: Vec<crate::render_templates::CustomRenderTemplate>,
     pub render_use_loop: bool,
     pub render_done: Option<String>,
     /// Arquivo da última renderização concluída sem erro (botões Abrir e
@@ -990,6 +1337,8 @@ pub struct Dialogs {
     edit_in_progress: bool,
     /// Arquivos aguardando confirmação para conversão.
     pub convert_offer: Option<crate::convert_dialog::ConvertOffer>,
+    /// Vídeos grandes recém-importados aguardando a escolha (comprimir/proxy).
+    pub large_import_offers: Vec<crate::large_import::LargeImportOffer>,
     /// Conversão em andamento.
     pub convert_job: Option<crate::convert_dialog::ConvertJob>,
     /// *Editar conjunto de botões visíveis* (botão Mais do cabeçalho de
@@ -1306,6 +1655,9 @@ impl Dialogs {
             wav_bits,
             video_bitrate_kbps,
             audio_bitrate_kbps,
+            (rate_control, video_max_bitrate_kbps, video_quality),
+            (stretch_to_fill, use_output_rotation, loudness_log),
+            (fps, match_project, template_name, template_notes),
         ) = match &self.render {
             Some(r) => (
                 r.path.clone(),
@@ -1318,6 +1670,14 @@ impl Dialogs {
                 r.wav_bits,
                 r.video_bitrate_kbps,
                 r.audio_bitrate_kbps,
+                (r.rate_control, r.video_max_bitrate_kbps, r.video_quality),
+                (r.stretch_to_fill, r.use_output_rotation, r.loudness_log),
+                (
+                    r.fps,
+                    r.match_project,
+                    r.template_name.clone(),
+                    r.template_notes.clone(),
+                ),
             ),
             None => (
                 base.to_string_lossy().to_string(),
@@ -1330,6 +1690,9 @@ impl Dialogs {
                 WavBits::Pcm16,
                 12_000,
                 192,
+                (RateControl::Constant, 24_000, 70),
+                (false, true, false),
+                (None, false, String::new(), String::new()),
             ),
         };
         self.render = Some(RenderDialogState {
@@ -1345,8 +1708,19 @@ impl Dialogs {
             wav_bits,
             video_bitrate_kbps,
             audio_bitrate_kbps,
+            rate_control,
+            video_max_bitrate_kbps,
+            video_quality,
+            stretch_to_fill,
+            use_output_rotation,
+            loudness_log,
+            fps,
+            match_project,
+            template_name,
+            template_notes,
             customizing: false,
         });
+        self.render_custom = crate::render_templates::load();
         self.render_use_loop = p.loop_region.is_some() && self.render_use_loop;
     }
 }
@@ -1429,6 +1803,7 @@ impl App {
         self.render_window(ctx);
         self.render_progress_window(ctx);
         self.convert_windows(ctx);
+        self.large_import_window(ctx);
         self.header_buttons_window(ctx);
         self.event_buttons_window(ctx);
         self.customize_toolbar_window(ctx);
@@ -4884,7 +5259,9 @@ impl App {
         let fmt_loop = loop_r.map(|(a, b)| format!("{} → {}", self.fmt_time(a), self.fmt_time(b)));
         let mut use_loop = self.dlg.render_use_loop;
         let mut toggle_fav: Option<String> = None;
-        let mut apply_tmpl: Option<RenderTemplate> = None;
+        let mut apply_tmpl: Option<TemplateView> = None;
+        let mut save_tmpl = false;
+        let mut delete_tmpl: Option<String> = None;
         let mut cancel_btn = false;
         let favs = self.prefs.render_favorites.clone();
         let (range_a, range_b) = match (use_loop && has_loop, loop_r) {
@@ -4894,6 +5271,17 @@ impl App {
         let range_ticks = (range_b - range_a).max(Ticks::ZERO);
         let est_frames = fps.ticks_to_frame_round(range_ticks).max(0);
         let est_len_fmt = self.fmt_time(range_ticks);
+        // lidos antes de emprestar o diálogo
+        let customs = self.dlg.render_custom.clone();
+        let render_recent = self.prefs.render_recent_folders.clone();
+        let project_dir = self
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.to_string_lossy().to_string());
+        let rotated =
+            self.project.settings.output_rotation != neoveg_engine::model::OutputRotation::Deg0;
         let Some(r) = self.dlg.render.as_mut() else {
             return;
         };
@@ -4912,13 +5300,65 @@ impl App {
             .default_size([780.0, 500.0])
             .min_width(580.0)
             .show(ctx, |ui| {
-                // Topo estilo VEGAS Pro: destino do arquivo + filtro e favoritos
+                // Topo estilo VEGAS Pro: Pasta (recentes, Procurar, local do
+                // projeto) e Nome, depois filtro e favoritos
+                let cur = PathBuf::from(&r.path);
+                let mut folder = cur
+                    .parent()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let mut name = cur
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let mut dest_changed = false;
                 ui.horizontal(|ui| {
-                    ui.label(tr(lang, "Arquivo"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut r.path)
-                            .desired_width((ui.available_width() - 96.0).max(200.0)),
-                    );
+                    ui.label(tr(lang, "Pasta"));
+                    dest_changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut folder)
+                                .desired_width((ui.available_width() - 150.0).max(200.0)),
+                        )
+                        .changed();
+                    egui::ComboBox::from_id_salt("render_recent_folders")
+                        .selected_text("")
+                        .width(18.0)
+                        .show_ui(ui, |ui| {
+                            if render_recent.is_empty() {
+                                ui.label(tr(lang, "Nenhuma pasta recente"));
+                            }
+                            for f in &render_recent {
+                                if ui.selectable_label(false, f).clicked() {
+                                    folder = f.clone();
+                                    dest_changed = true;
+                                }
+                            }
+                        });
+                    if ui
+                        .add_enabled(project_dir.is_some(), egui::Button::new(tr(lang, "Projeto")))
+                        .on_hover_text(tr(lang, "Pasta onde o projeto está salvo"))
+                        .clicked()
+                    {
+                        if let Some(d) = &project_dir {
+                            folder = d.clone();
+                            dest_changed = true;
+                        }
+                    }
+                    if ui.button(tr(lang, "Procurar...")).clicked() {
+                        if let Some(d) = rfd::FileDialog::new().set_directory(&folder).pick_folder() {
+                            folder = d.to_string_lossy().to_string();
+                            dest_changed = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tr(lang, "Nome"));
+                    dest_changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut name)
+                                .desired_width((ui.available_width() - 96.0).max(200.0)),
+                        )
+                        .changed();
                     if ui
                         .button("...")
                         .on_hover_text(tr(lang, "Procurar destino"))
@@ -4936,9 +5376,16 @@ impl App {
                             .save_file()
                         {
                             r.path = p.to_string_lossy().to_string();
+                            dest_changed = false;
                         }
                     }
                 });
+                if dest_changed {
+                    r.path = PathBuf::from(folder.trim())
+                        .join(name.trim())
+                        .to_string_lossy()
+                        .to_string();
+                }
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut r.filter)
@@ -4946,6 +5393,11 @@ impl App {
                             .desired_width(220.0),
                     );
                     ui.checkbox(&mut r.only_favorites, tr(lang, "★ Favoritos"));
+                    ui.checkbox(&mut r.match_project, tr(lang, "Igual ao projeto"))
+                        .on_hover_text(tr(
+                            lang,
+                            "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).",
+                        ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.toggle_value(&mut r.customizing, tr(lang, "Personalizar modelo..."));
                     });
@@ -4953,6 +5405,25 @@ impl App {
                 ui.separator();
 
                 let query = r.filter.trim().to_lowercase();
+                let proj_key = (pw, ph, fps);
+                let views: Vec<TemplateView> = RENDER_TEMPLATES
+                    .iter()
+                    .map(|t| TemplateView::builtin(t, lang, proj_key))
+                    .chain(customs.iter().map(|c| TemplateView::custom(c, proj_key)))
+                    .collect();
+                let (only_fav, match_proj) = (r.only_favorites, r.match_project);
+                let passes = |t: &TemplateView| {
+                    if only_fav && !favs.contains(&t.id) {
+                        return false;
+                    }
+                    if match_proj && !t.matches {
+                        return false;
+                    }
+                    query.is_empty()
+                        || t.title.to_lowercase().contains(&query)
+                        || t.summary.to_lowercase().contains(&query)
+                        || t.format.name_in(lang).to_lowercase().contains(&query)
+                };
                 let list_h = render_template_list_height(if r.customizing {
                     (ui.available_height() - 160.0).max(160.0)
                 } else {
@@ -4975,21 +5446,8 @@ impl App {
                             let want_scroll = last_fmt != Some(r.format);
                             let mut any_fmt = false;
                             for fmt in RenderFormat::ALL {
-                                let has_match = RENDER_TEMPLATES.iter().any(|t| {
-                                    if t.format != fmt {
-                                        return false;
-                                    }
-                                    if r.only_favorites && !favs.iter().any(|f| f == t.id) {
-                                        return false;
-                                    }
-                                    if query.is_empty() {
-                                        return true;
-                                    }
-                                    tr(lang, t.title).to_lowercase().contains(&query)
-                                        || t.title.to_lowercase().contains(&query)
-                                        || tr(lang, t.summary).to_lowercase().contains(&query)
-                                        || fmt.name_in(lang).to_lowercase().contains(&query)
-                                });
+                                let has_match =
+                                    views.iter().any(|t| t.format == fmt && passes(t));
                                 if !has_match {
                                     continue;
                                 }
@@ -5008,9 +5466,9 @@ impl App {
                                         .to_string_lossy()
                                         .to_string();
                                     if let Some(first_t) =
-                                        RENDER_TEMPLATES.iter().find(|t| t.format == r.format)
+                                        views.iter().find(|t| t.format == r.format)
                                     {
-                                        apply_tmpl = Some(*first_t);
+                                        apply_tmpl = Some(first_t.clone());
                                     }
                                 }
                             }
@@ -5034,21 +5492,10 @@ impl App {
                         .max_height(list_h)
                         .show(right, |ui| {
                             let show_all_fmts = !query.is_empty() || r.only_favorites;
-                            let matching: Vec<&RenderTemplate> = RENDER_TEMPLATES
+                            let matching: Vec<&TemplateView> = views
                                 .iter()
                                 .filter(|t| show_all_fmts || t.format == r.format)
-                                .filter(|t| {
-                                    if r.only_favorites && !favs.iter().any(|f| f == t.id) {
-                                        return false;
-                                    }
-                                    if query.is_empty() {
-                                        return true;
-                                    }
-                                    tr(lang, t.title).to_lowercase().contains(&query)
-                                        || t.title.to_lowercase().contains(&query)
-                                        || tr(lang, t.summary).to_lowercase().contains(&query)
-                                        || t.format.name_in(lang).to_lowercase().contains(&query)
-                                })
+                                .filter(|t| passes(t))
                                 .collect();
                             if matching.is_empty() {
                                 ui.label(
@@ -5061,7 +5508,7 @@ impl App {
                                 );
                             } else {
                                 for t in matching {
-                                    let is_fav = favs.iter().any(|f| f == t.id);
+                                    let is_fav = favs.contains(&t.id);
                                     let selected = r.template_id == t.id && r.format == t.format;
                                     ui.horizontal(|ui| {
                                         if ui
@@ -5069,13 +5516,22 @@ impl App {
                                             .on_hover_text(tr(lang, "Alternar favorito"))
                                             .clicked()
                                         {
-                                            toggle_fav = Some(t.id.to_string());
+                                            toggle_fav = Some(t.id.clone());
                                         }
-                                        if ui
-                                            .selectable_label(selected, tr(lang, t.title))
-                                            .clicked()
-                                        {
-                                            apply_tmpl = Some(*t);
+                                        // "=": mesmo tamanho e taxa do projeto, como no VEGAS
+                                        let label = if t.matches {
+                                            format!("= {}", t.title)
+                                        } else {
+                                            t.title.clone()
+                                        };
+                                        let resp = ui.selectable_label(selected, label);
+                                        let resp = if t.custom {
+                                            resp.on_hover_text(tr(lang, "Modelo personalizado"))
+                                        } else {
+                                            resp
+                                        };
+                                        if resp.clicked() {
+                                            apply_tmpl = Some(t.clone());
                                         }
                                     });
                                 }
@@ -5085,7 +5541,12 @@ impl App {
 
                 if let Some(tmpl) = apply_tmpl {
                     r.format = tmpl.format;
-                    r.template_id = tmpl.id.to_string();
+                    r.template_id = tmpl.id.clone();
+                    r.fps = tmpl.fps;
+                    if tmpl.custom {
+                        r.template_name = tmpl.title.clone();
+                        r.template_notes = tmpl.notes.clone();
+                    }
                     if tmpl.half_project {
                         r.width = ((pw / 2) / 2).max(8) * 2;
                         r.height = ((ph / 2) / 2).max(8) * 2;
@@ -5105,25 +5566,32 @@ impl App {
                     if tmpl.audio_bitrate_kbps > 0 {
                         r.audio_bitrate_kbps = tmpl.audio_bitrate_kbps;
                     }
+                    if tmpl.format.uses_video_bitrate() {
+                        r.rate_control = tmpl.rate_control;
+                        if tmpl.video_max_bitrate_kbps > 0 {
+                            r.video_max_bitrate_kbps = tmpl.video_max_bitrate_kbps;
+                        }
+                        if tmpl.video_quality > 0 {
+                            r.video_quality = tmpl.video_quality;
+                        }
+                    }
                     r.path = PathBuf::from(&r.path)
                         .with_extension(r.format.ext())
                         .to_string_lossy()
                         .to_string();
                 }
 
-                if let Some(active_t) = RENDER_TEMPLATES.iter().find(|t| t.id == r.template_id) {
+                if let Some(active_t) = views.iter().find(|t| t.id == r.template_id) {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(tr(lang, active_t.title))
-                                .small()
-                                .strong(),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!("— {}", tr(lang, active_t.summary)))
-                                .small()
-                                .weak(),
-                        );
+                        ui.label(egui::RichText::new(&active_t.title).small().strong());
+                        if !active_t.summary.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!("— {}", active_t.summary))
+                                    .small()
+                                    .weak(),
+                            );
+                        }
                     });
                 }
 
@@ -5148,6 +5616,24 @@ impl App {
                             r.width = (r.width / 2).max(8) * 2;
                             r.height = (r.height / 2).max(8) * 2;
                             ui.end_row();
+                            ui.label(tr(lang, "Taxa de quadros"));
+                            let proj_l = tr_args(
+                                lang,
+                                "Projeto ({fps})",
+                                &[("fps", &fps.label_in(lang))],
+                            );
+                            egui::ComboBox::from_id_salt("render_fps")
+                                .selected_text(match r.fps {
+                                    Some(f) => f.label_in(lang),
+                                    None => proj_l.clone(),
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut r.fps, None, proj_l);
+                                    for f in RENDER_FPS_CHOICES {
+                                        ui.selectable_value(&mut r.fps, Some(f), f.label_in(lang));
+                                    }
+                                });
+                            ui.end_row();
                         }
                         if r.format.uses_jpeg_quality() {
                             ui.label(tr(lang, "Qualidade JPEG"));
@@ -5155,13 +5641,63 @@ impl App {
                             ui.end_row();
                         }
                         if r.format.uses_video_bitrate() {
-                            ui.label(tr(lang, "Taxa de bits vídeo"));
-                            ui.add(
-                                egui::DragValue::new(&mut r.video_bitrate_kbps)
-                                    .range(500..=100_000)
-                                    .suffix(" kbps"),
-                            );
+                            ui.label(tr(lang, "Modo da taxa de bits"));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.radio_value(
+                                    &mut r.rate_control,
+                                    RateControl::Variable,
+                                    tr(lang, "Variável"),
+                                );
+                                ui.radio_value(
+                                    &mut r.rate_control,
+                                    RateControl::Constant,
+                                    tr(lang, "Constante"),
+                                );
+                                ui.radio_value(
+                                    &mut r.rate_control,
+                                    RateControl::Quality,
+                                    tr(lang, "Qualidade constante"),
+                                );
+                            });
                             ui.end_row();
+                            match r.rate_control {
+                                RateControl::Constant => {
+                                    ui.label(tr(lang, "Taxa de bits vídeo"));
+                                    ui.add(
+                                        egui::DragValue::new(&mut r.video_bitrate_kbps)
+                                            .range(500..=100_000)
+                                            .suffix(" kbps"),
+                                    );
+                                    ui.end_row();
+                                }
+                                RateControl::Variable => {
+                                    ui.label(tr(lang, "Média"));
+                                    ui.add(
+                                        egui::DragValue::new(&mut r.video_bitrate_kbps)
+                                            .range(500..=100_000)
+                                            .suffix(" kbps"),
+                                    );
+                                    ui.end_row();
+                                    ui.label(tr(lang, "Máxima"));
+                                    ui.add(
+                                        egui::DragValue::new(&mut r.video_max_bitrate_kbps)
+                                            .range(500..=200_000)
+                                            .suffix(" kbps"),
+                                    );
+                                    ui.end_row();
+                                    r.video_max_bitrate_kbps =
+                                        r.video_max_bitrate_kbps.max(r.video_bitrate_kbps);
+                                }
+                                RateControl::Quality => {
+                                    ui.label(tr(lang, "Qualidade"));
+                                    ui.add(egui::Slider::new(&mut r.video_quality, 1..=100))
+                                        .on_hover_text(tr(
+                                            lang,
+                                            "Mais alto: imagem melhor e arquivo maior. O tamanho acompanha o conteúdo.",
+                                        ));
+                                    ui.end_row();
+                                }
+                            }
                         }
                         if r.format.uses_audio_bitrate() {
                             ui.label(tr(lang, "Taxa de bits áudio"));
@@ -5184,6 +5720,41 @@ impl App {
                             );
                             ui.end_row();
                         }
+                        ui.label(tr(lang, "Modelo"));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut r.template_name)
+                                    .hint_text(tr(lang, "Nome do modelo"))
+                                    .desired_width(180.0),
+                            );
+                            let named = !r.template_name.trim().is_empty();
+                            if ui
+                                .add_enabled(named, egui::Button::new(tr(lang, "Salvar modelo")))
+                                .clicked()
+                            {
+                                save_tmpl = true;
+                            }
+                            let is_custom = r
+                                .template_id
+                                .starts_with(crate::render_templates::CUSTOM_PREFIX);
+                            if ui
+                                .add_enabled(is_custom, egui::Button::new(tr(lang, "Excluir modelo")))
+                                .on_disabled_hover_text(tr(
+                                    lang,
+                                    "Os modelos de fábrica não podem ser excluídos.",
+                                ))
+                                .clicked()
+                            {
+                                delete_tmpl = Some(r.template_id.clone());
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tr(lang, "Notas"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut r.template_notes)
+                                .desired_width(320.0),
+                        );
+                        ui.end_row();
                         if r.format.uses_wav_bits() {
                             ui.label(tr(lang, "Profundidade PCM"));
                             ui.horizontal(|ui| {
@@ -5221,27 +5792,72 @@ impl App {
                     r.include_audio,
                     r.wav_bits,
                     r.quality,
+                    r.rate_control,
                 );
                 let human = neoveg_engine::media::format_bytes_human;
-                ui.horizontal_wrapped(|ui| {
-                    ui.radio_value(
-                        &mut use_loop,
-                        false,
-                        tr_args(lang, "Projeto inteiro ({dur})", &[("dur", &fmt_dur)]),
-                    );
-                    let loop_str = fmt_loop.clone().unwrap_or_default();
-                    ui.add_enabled_ui(has_loop, |ui| {
-                        ui.radio_value(
-                            &mut use_loop,
-                            true,
-                            tr_args(
-                                lang,
-                                "Somente a região de loop {range}",
-                                &[("range", &loop_str)],
+                egui::CollapsingHeader::new(tr(lang, "Opções de renderização"))
+                    .id_salt("render_options")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        let loop_str = fmt_loop.clone().unwrap_or_default();
+                        ui.add_enabled(
+                            has_loop,
+                            egui::Checkbox::new(
+                                &mut use_loop,
+                                tr_args(
+                                    lang,
+                                    "Renderizar somente a região de loop {range}",
+                                    &[("range", &loop_str)],
+                                ),
                             ),
-                        );
+                        )
+                        .on_disabled_hover_text(tr(
+                            lang,
+                            "Crie uma seleção de tempo na timeline para usar esta opção.",
+                        ));
+                        if !use_loop {
+                            ui.label(
+                                egui::RichText::new(tr_args(
+                                    lang,
+                                    "Projeto inteiro ({dur})",
+                                    &[("dur", &fmt_dur)],
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        }
+                        if !r.format.is_audio_only() {
+                            ui.checkbox(
+                                &mut r.stretch_to_fill,
+                                tr(
+                                    lang,
+                                    "Esticar o vídeo para preencher o tamanho de saída (sem faixas pretas)",
+                                ),
+                            );
+                            ui.add_enabled(
+                                rotated,
+                                egui::Checkbox::new(
+                                    &mut r.use_output_rotation,
+                                    tr(lang, "Usar a rotação de saída do projeto"),
+                                ),
+                            )
+                            .on_disabled_hover_text(tr(
+                                lang,
+                                "O projeto não tem rotação de saída.",
+                            ));
+                        }
+                        ui.add_enabled(
+                            r.format.is_audio_only() || r.include_audio,
+                            egui::Checkbox::new(
+                                &mut r.loudness_log,
+                                tr(lang, "Salvar log de loudness ao lado do arquivo"),
+                            ),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Mede a loudness da mixagem e grava <nome>_loud.txt na mesma pasta.",
+                        ));
                     });
-                });
                 ui.group(|ui| {
                     let video_line = if r.format.is_audio_only() {
                         tr_args(lang, "Somente áudio • {sr} Hz", &[("sr", &sr)])
@@ -5278,11 +5894,17 @@ impl App {
                                 .small()
                                 .weak(),
                         );
+                        let by_content = r.format.uses_video_bitrate()
+                            && r.rate_control == RateControl::Quality;
                         ui.label(
-                            egui::RichText::new(human(est_bytes))
-                                .small()
-                                .monospace()
-                                .strong(),
+                            egui::RichText::new(if by_content {
+                                tr(lang, "depende do conteúdo (qualidade constante)").to_string()
+                            } else {
+                                human(est_bytes)
+                            })
+                            .small()
+                            .monospace()
+                            .strong(),
                         );
                         ui.separator();
                         ui.label(
@@ -5299,6 +5921,49 @@ impl App {
                                 self.theme.text_primary
                             },
                         ));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr(lang, "Tempo estimado:"))
+                                .small()
+                                .weak(),
+                        );
+                        let frames = r
+                            .fps
+                            .map_or(est_frames, |f| f.ticks_to_frame_round(range_ticks).max(0));
+                        let est = crate::render::estimate_render_secs(
+                            r.format,
+                            frames as u64,
+                            r.width,
+                            r.height,
+                        );
+                        match est {
+                            Some(secs) => {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "~{}",
+                                        crate::render::format_duration_estimate(secs)
+                                    ))
+                                    .small()
+                                    .monospace()
+                                    .strong(),
+                                )
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Pela velocidade das últimas renderizações neste formato; efeitos e mídia pesada mudam o tempo.",
+                                ));
+                            }
+                            None => {
+                                ui.label(
+                                    egui::RichText::new(tr(
+                                        lang,
+                                        "— (aparece depois da primeira renderização neste formato)",
+                                    ))
+                                    .small()
+                                    .weak(),
+                                );
+                            }
+                        }
                     });
                 });
 
@@ -5346,6 +6011,21 @@ impl App {
             open = false;
         }
 
+        if save_tmpl {
+            self.save_render_template();
+        }
+        if let Some(id) = delete_tmpl {
+            self.dlg.render_custom.retain(|c| c.id() != id);
+            if let Err(e) = crate::render_templates::save(&self.dlg.render_custom) {
+                self.set_status(tr_args(
+                    lang,
+                    "Erro ao salvar modelos: {err}",
+                    &[("err", &e)],
+                ));
+            } else if let Some(r) = self.dlg.render.as_mut() {
+                r.template_id.clear();
+            }
+        }
         if let Some(fav_id) = toggle_fav {
             if let Some(pos) = self
                 .prefs
@@ -5392,7 +6072,18 @@ impl App {
                     wav_bits: r.wav_bits,
                     video_bitrate_kbps: r.video_bitrate_kbps,
                     audio_bitrate_kbps: r.audio_bitrate_kbps,
+                    rate_control: r.rate_control,
+                    video_max_bitrate_kbps: r.video_max_bitrate_kbps,
+                    video_quality: r.video_quality,
+                    stretch_to_fill: r.stretch_to_fill,
+                    use_output_rotation: r.use_output_rotation,
+                    loudness_log: r.loudness_log,
+                    fps: r.fps,
                 };
+                if let Some(dir) = settings.path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    self.prefs.push_render_recent_folder(&dir.to_string_lossy());
+                    let _ = self.prefs.save();
+                }
                 self.project.sort_events();
                 let progress = crate::render::spawn(
                     self.project.clone(),
@@ -7086,6 +7777,30 @@ fn prefs_general(
             ui.label(tr(lang, "segundos"));
         },
     );
+    prefs_row(
+        ui,
+        cx.label_w,
+        tr(lang, "Vídeo grande ao importar:"),
+        |ui| {
+            // duas linhas: numa só, a linha alargava o formulário e tirava o rodapé da janela
+            ui.vertical(|ui| {
+                ui.checkbox(
+                    &mut draft.large_import_offer,
+                    tr(lang, "Oferecer cópia comprimida e proxy"),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(tr(lang, "a partir de"));
+                    ui.add_enabled(
+                        draft.large_import_offer,
+                        egui::DragValue::new(&mut draft.large_import_mb)
+                            .range(100..=100_000)
+                            .speed(10.0)
+                            .suffix(" MB"),
+                    );
+                });
+            });
+        },
+    );
 
     prefs_row(
         ui,
@@ -8692,6 +9407,7 @@ pub(crate) fn estimate_render_bytes(
     include_audio: bool,
     wav_bits: WavBits,
     quality: u8,
+    rate_control: RateControl,
 ) -> u64 {
     if !secs.is_finite() || secs <= 0.0 {
         return 0;
@@ -8717,7 +9433,11 @@ pub(crate) fn estimate_render_bytes(
     };
     let video_bytes_per_sec = if format.is_audio_only() {
         0.0
+    } else if format.uses_video_bitrate() && rate_control == RateControl::Quality {
+        // qualidade constante: o tamanho depende do conteúdo; o diálogo avisa
+        0.0
     } else if format.uses_video_bitrate() {
+        // na taxa variável o tamanho segue a média
         f64::from(video_bitrate_kbps.max(500)) * 1_000.0 / 8.0
     } else if format.uses_jpeg_quality() {
         let q = f64::from(quality.clamp(30, 100)) / 100.0;
@@ -8748,8 +9468,8 @@ fn render_template_list_height(available: f32) -> f32 {
 
 #[cfg(test)]
 mod render_list_height_tests {
-    use super::{estimate_render_bytes, render_template_list_height};
-    use crate::render::{RenderFormat, WavBits};
+    use super::{estimate_render_bytes, render_template_list_height, RENDER_TEMPLATES};
+    use crate::render::{RateControl, RenderFormat, WavBits};
 
     #[test]
     fn lista_do_renderizar_como_cresce_com_a_janela() {
@@ -8774,6 +9494,7 @@ mod render_list_height_tests {
             true,
             WavBits::Pcm16,
             90,
+            RateControl::Constant,
         );
         assert_eq!(wav, 1_920_000);
         assert_eq!(
@@ -8789,9 +9510,48 @@ mod render_list_height_tests {
                 true,
                 WavBits::Pcm16,
                 90,
+                RateControl::Constant,
             ),
             0
         );
+    }
+
+    /// Reunião de 1 h em 1080p: a taxa variável estima pela média (metade do
+    /// tamanho do 12 Mbps constante); a qualidade constante não estima vídeo.
+    #[test]
+    fn estimativa_segue_o_modo_da_taxa() {
+        let est = |kbps, rc| {
+            estimate_render_bytes(
+                RenderFormat::Mp4H264,
+                3600.0,
+                1920,
+                1080,
+                60.0,
+                48_000,
+                kbps,
+                0,
+                false,
+                WavBits::Pcm16,
+                90,
+                rc,
+            )
+        };
+        assert_eq!(est(12_000, RateControl::Constant), 5_400_000_000);
+        assert_eq!(est(6_000, RateControl::Variable), 2_700_000_000);
+        assert_eq!(est(4_000, RateControl::Quality), 0);
+        // os modelos novos de compressão existem e são de taxa variável ou qualidade
+        let vbr = RENDER_TEMPLATES
+            .iter()
+            .find(|t| t.id == "mp4.1080p.vbr")
+            .expect("modelo");
+        assert_eq!(vbr.rate_control, RateControl::Variable);
+        assert!(vbr.video_max_bitrate_kbps > vbr.video_bitrate_kbps);
+        let tela = RENDER_TEMPLATES
+            .iter()
+            .find(|t| t.id == "mp4.tela.qualidade")
+            .expect("modelo");
+        assert_eq!(tela.rate_control, RateControl::Quality);
+        assert!((1..=100).contains(&tela.video_quality));
     }
 }
 

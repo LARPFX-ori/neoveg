@@ -10,6 +10,16 @@ Si instalaste o usaste Neoveg, responde el **[formulario para quienes probaron N
 
 Otros idiomas: [Português (BR)](https://docs.google.com/forms/d/e/1FAIpQLScyRCZRUxQ48eokch70fh8RRVbK2zXDYoDH9zeRM06bm7OyjA/viewform) | [English](https://docs.google.com/forms/d/e/1FAIpQLScsDpUJgDH_hfs2KsD5iO-TcgOLnCiZQvpi2jMNGabmddLCUA/viewform) | [Français](https://docs.google.com/forms/d/e/1FAIpQLSdXkSbZPAGymZRSHzz1gRUAaw-kc9IjmlFVU7pFQCYtLvv-7w/viewform) | [Deutsch](https://docs.google.com/forms/d/e/1FAIpQLSf3El0zy7Tc-5EKrlebeuC3KN6BATtO9KnJyTr6F5PzwAn_BQ/viewform) | [日本語](https://docs.google.com/forms/d/e/1FAIpQLSdW8rLZc9LrAnchxxNdaXQgfW57kqqrI00fQ0grnuRtRfrdDA/viewform)
 
+## Donaciones
+
+Neoveg es gratuito y de código abierto. Si te resulta útil y quieres apoyar su desarrollo, puedes donar a través de LivePix:
+
+**[livepix.gg/grandthefttv](https://livepix.gg/grandthefttv)**
+
+<img src="docs/doacoes/livepix_qrcode.svg" alt="Código QR para donar a Neoveg a través de LivePix" width="180">
+
+Apunta la cámara del móvil al código QR o usa el enlace de arriba.
+
 ## Capturas de pantalla
 
 ![Ventana principal de Neoveg con proyecto de demostración: Medios del proyecto, Vista previa de vídeo, Bus Master, botón Encoder y línea de tiempo con pistas de vídeo, título, audio, fundido cruzado automático, marcadores y región](docs/screenshots/janela_principal.png)

@@ -772,6 +772,9 @@ impl VideoStreamSink {
                 height: h,
                 fps,
                 video_bitrate_bps: quality.video_bitrate_bps(w, h, fps),
+                rate_control: crate::render::RateControl::Constant,
+                video_max_bitrate_bps: 0,
+                video_quality: 70,
                 audio_sr: None,
                 audio_bitrate_bps: 192_000,
             };
@@ -1271,6 +1274,9 @@ fn finalize_audio_track(
                     height: 0,
                     fps: FrameRate::FPS_30,
                     video_bitrate_bps: 0,
+                    rate_control: crate::render::RateControl::Constant,
+                    video_max_bitrate_bps: 0,
+                    video_quality: 70,
                     audio_sr: Some(pcm.sample_rate),
                     audio_bitrate_bps: card.audio_quality.audio_bitrate_bps(),
                 };

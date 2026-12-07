@@ -180,6 +180,11 @@ fn u32le(b: &[u8], o: usize) -> Option<u32> {
     b.get(o..o + 4)
         .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
 }
+fn u64le(b: &[u8], o: usize) -> Option<u64> {
+    let a: [u8; 8] = b.get(o..o + 8)?.try_into().ok()?;
+    Some(u64::from_le_bytes(a))
+}
+
 fn u16be(b: &[u8], o: usize) -> Option<u16> {
     b.get(o..o + 2).map(|x| u16::from_be_bytes([x[0], x[1]]))
 }
@@ -320,39 +325,7 @@ fn decode_aiff(b: &[u8], max_samples: usize) -> Result<Pcm> {
         let end = start.saturating_add(size).min(b.len());
         let body = b.get(start..end).unwrap_or(&[]);
         if id == b"COMM" {
-            let channels = u16be(body, 0).unwrap_or(0);
-            let bits = u16be(body, 6).unwrap_or(0);
-            let rate = extended80(body.get(8..18).unwrap_or(&[])).unwrap_or(0.0);
-            let compression = if aifc {
-                body.get(18..22).unwrap_or(b"NONE")
-            } else {
-                b"NONE"
-            };
-            let f = match (compression, bits) {
-                (b"NONE", 8 | 16 | 24 | 32) => SampleFmt::Int {
-                    bits,
-                    big_endian: true,
-                },
-                (b"sowt", 16 | 24 | 32) => SampleFmt::Int {
-                    bits,
-                    big_endian: false,
-                },
-                (b"fl32" | b"FL32", _) => SampleFmt::Float {
-                    bits: 32,
-                    big_endian: true,
-                },
-                (b"fl64" | b"FL64", _) => SampleFmt::Float {
-                    bits: 64,
-                    big_endian: true,
-                },
-                (b"ulaw" | b"ULAW", _) => SampleFmt::Ulaw,
-                (b"alaw" | b"ALAW", _) => SampleFmt::Alaw,
-                _ => bail!("compressão AIFF não suportada ({bits} bits)"),
-            };
-            if !(1.0..=1_000_000.0).contains(&rate) {
-                bail!("taxa de amostragem AIFF inválida");
-            }
-            comm = Some((f, channels, rate.round() as u32));
+            comm = Some(parse_aiff_comm(body, aifc)?);
         } else if id == b"SSND" {
             let offset = u32be(body, 0).unwrap_or(0) as usize;
             data = Some(
@@ -372,6 +345,147 @@ fn decode_aiff(b: &[u8], max_samples: usize) -> Result<Pcm> {
         bail!("AIFF sem bloco SSND")
     };
     build(f, channels, rate, data, max_samples)
+}
+
+/// Formato, canais e taxa do bloco `COMM` de um AIFF/AIFF-C.
+fn parse_aiff_comm(body: &[u8], aifc: bool) -> Result<(SampleFmt, u16, u32)> {
+    let channels = u16be(body, 0).unwrap_or(0);
+    let bits = u16be(body, 6).unwrap_or(0);
+    let rate = extended80(body.get(8..18).unwrap_or(&[])).unwrap_or(0.0);
+    let compression = if aifc {
+        body.get(18..22).unwrap_or(b"NONE")
+    } else {
+        b"NONE"
+    };
+    let f = match (compression, bits) {
+        (b"NONE", 8 | 16 | 24 | 32) => SampleFmt::Int {
+            bits,
+            big_endian: true,
+        },
+        (b"sowt", 16 | 24 | 32) => SampleFmt::Int {
+            bits,
+            big_endian: false,
+        },
+        (b"fl32" | b"FL32", _) => SampleFmt::Float {
+            bits: 32,
+            big_endian: true,
+        },
+        (b"fl64" | b"FL64", _) => SampleFmt::Float {
+            bits: 64,
+            big_endian: true,
+        },
+        (b"ulaw" | b"ULAW", _) => SampleFmt::Ulaw,
+        (b"alaw" | b"ALAW", _) => SampleFmt::Alaw,
+        _ => bail!("compressão AIFF não suportada ({bits} bits)"),
+    };
+    if !(1.0..=1_000_000.0).contains(&rate) {
+        bail!("taxa de amostragem AIFF inválida");
+    }
+    Ok((f, channels, rate.round() as u32))
+}
+
+/// Onde estão as amostras de um WAVE/RF64/BWF/AIFF no arquivo.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Located {
+    pub fmt: SampleFmt,
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// Bytes por amostra de um formato lido amostra a amostra (`None` no ADPCM,
+/// que é em blocos).
+pub(crate) fn sample_bytes(f: SampleFmt) -> Option<usize> {
+    match f {
+        SampleFmt::Int { bits, .. } | SampleFmt::Float { bits, .. } => {
+            Some((bits as usize).div_ceil(8))
+        }
+        SampleFmt::Ulaw | SampleFmt::Alaw => Some(1),
+        SampleFmt::ImaAdpcm { .. } => None,
+    }
+}
+
+/// Mais blocos que isto num cabeçalho é arquivo hostil (§0.5).
+const MAX_CHUNKS: usize = 4096;
+
+/// Acha o formato e o trecho de amostras sem ler o arquivo inteiro: `read`
+/// lê `buf.len()` bytes na posição dada (`false` se não der).
+pub(crate) fn locate(file_len: u64, read: impl Fn(u64, &mut [u8]) -> bool) -> Result<Located> {
+    let mut head = [0u8; 12];
+    if !read(0, &mut head) {
+        bail!("arquivo de áudio curto demais");
+    }
+    let (wave, rf64, aifc) = match (&head[0..4], &head[8..12]) {
+        (b"RIFF", b"WAVE") => (true, false, false),
+        (b"RF64", b"WAVE") => (true, true, false),
+        (b"FORM", b"AIFF") => (false, false, false),
+        (b"FORM", b"AIFC") => (false, false, true),
+        _ => bail!("não é um arquivo WAVE, RF64 ou AIFF"),
+    };
+    let mut pos = 12u64;
+    let mut fmt: Option<(SampleFmt, u16, u32)> = None;
+    let mut data: Option<(u64, u64)> = None;
+    let mut rf64_size: Option<u64> = None;
+    for _ in 0..MAX_CHUNKS {
+        let mut h = [0u8; 8];
+        if pos.saturating_add(8) > file_len || !read(pos, &mut h) {
+            break;
+        }
+        let id = [h[0], h[1], h[2], h[3]];
+        let size32 = if wave {
+            u32le(&h, 4).unwrap_or(0)
+        } else {
+            u32be(&h, 4).unwrap_or(0)
+        };
+        let start = pos + 8;
+        let rest = file_len - start;
+        let size = if wave && size32 == u32::MAX {
+            match (&id, rf64_size) {
+                (b"data", Some(n)) if rf64 => n,
+                _ => rest,
+            }
+        } else {
+            u64::from(size32)
+        };
+        // corpos pequenos (fmt/COMM/ds64/SSND): no máximo 64 bytes
+        let mut buf = [0u8; 64];
+        let blen = size.min(64).min(rest) as usize;
+        let ok = buf.get_mut(..blen).is_some_and(|b| read(start, b));
+        let body = if ok {
+            buf.get(..blen).unwrap_or(&[])
+        } else {
+            &[][..]
+        };
+        match &id {
+            b"ds64" if wave && body.len() >= 16 => {
+                rf64_size = u64le(body, 8);
+            }
+            b"fmt " if wave => {
+                let wf = parse_wave_fmt_body(body)?;
+                fmt = Some((wf.fmt, wf.channels, wf.sample_rate));
+            }
+            b"data" if wave => data = Some((start, size.min(rest))),
+            b"COMM" if !wave => fmt = Some(parse_aiff_comm(body, aifc)?),
+            b"SSND" if !wave => {
+                let skip = 8 + u64::from(u32be(body, 0).unwrap_or(0));
+                let off = start.saturating_add(skip).min(file_len);
+                data = Some((off, size.min(rest).saturating_sub(skip)));
+            }
+            _ => {}
+        }
+        if let (Some((f, channels, sample_rate)), Some((offset, len))) = (fmt, data) {
+            return Ok(Located {
+                fmt: f,
+                channels,
+                sample_rate,
+                offset,
+                len,
+            });
+        }
+        pos = start.saturating_add(size).saturating_add(size & 1);
+    }
+    bail!("arquivo de áudio sem formato ou sem amostras")
 }
 
 pub(crate) fn build(

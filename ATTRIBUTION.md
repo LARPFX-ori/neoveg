@@ -91,6 +91,13 @@ Cada imagem em `assets/welcome/` tem seu arquivo `.attribution` ao lado e é emb
 - **Licença:** `MIT OR Apache-2.0`
 - **Observações:** Desenho procedural puro em Rust com adaptação automática aos 7 temas de cor e Alto Contraste WCAG AAA.
 
+## QR code de doações (`docs/doacoes/`)
+
+- **Recurso:** `livepix_qrcode.svg`, usado na seção de doações dos `README*.md`
+- **Autor / Origem:** `original work` (contribuidores do projeto Neoveg); gerado com a biblioteca `segno` 1.6.6 (`BSD-3-Clause`, só como ferramenta, não é dependência do projeto) para `https://livepix.gg/grandthefttv`
+- **Licença:** `MIT OR Apache-2.0`
+- **Observações:** Só módulos pretos e brancos, sem logotipo ou arte do LivePix ou de terceiros; o `.attribution` está ao lado.
+
 ## Capturas de tela da interface (`docs/screenshots/`)
 
 - **Recurso:** `janela_principal.png`, `boas_vindas.png`, `efeitos_de_video.png`, `geradores_de_midia.png`, `color_grading.png`, `escopos_de_video.png`, `mixer_e_barramentos.png`, `surround_panner.png`, `medidores_loudness.png`, `propriedades_do_evento.png`, `renderizar_como.png`, `neoveg_encoder.png`, `pan_crop.png`, `track_motion.png` e `preferencias.png`, usados no `README.md` e em `docs/manual_do_usuario.md`

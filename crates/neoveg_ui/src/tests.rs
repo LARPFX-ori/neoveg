@@ -2810,3 +2810,22 @@ fn grupo_de_trilhas_solo_isola_trilhas_filhas() {
     assert!(p.is_track_effectively_soloed(a_child));
     assert!(!p.is_track_effectively_soloed(other_v_id));
 }
+
+/// O título da janela só vai para o sistema quando muda: mandar a cada quadro
+/// pedia um quadro novo e a interface redesenhava sem parar (~75 q/s parada).
+#[test]
+fn titulo_da_janela_so_quando_muda() {
+    let ctx = egui::Context::default();
+    let app = App::with_context(&ctx, None);
+    let mut titles = 0;
+    for _ in 0..4 {
+        let out = ctx.run(egui::RawInput::default(), |c| app.update_title(c));
+        titles += out
+            .viewport_output
+            .values()
+            .flat_map(|v| &v.commands)
+            .filter(|c| matches!(c, egui::ViewportCommand::Title(_)))
+            .count();
+    }
+    assert_eq!(titles, 1, "título enviado só no primeiro quadro");
+}

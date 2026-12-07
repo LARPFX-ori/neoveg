@@ -457,6 +457,21 @@ impl Default for RenderOptions {
     }
 }
 
+/// Como o codificador distribui os bits do vídeo, como no *Customize Template*
+/// do VEGAS Pro (taxa constante ou variável com média e máxima), mais a
+/// qualidade constante, que deixa gravações de tela pequenas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum RateControl {
+    /// Taxa constante: `video_bitrate_kbps` o tempo todo.
+    #[default]
+    Constant,
+    /// Taxa variável: média `video_bitrate_kbps`, máxima `video_max_bitrate_kbps`.
+    Variable,
+    /// Qualidade constante (`video_quality`, 1–100): o tamanho segue o
+    /// conteúdo, pouco movimento dá arquivo pequeno.
+    Quality,
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderSettings {
     pub format: RenderFormat,
@@ -470,6 +485,20 @@ pub struct RenderSettings {
     pub wav_bits: WavBits,
     pub video_bitrate_kbps: u32,
     pub audio_bitrate_kbps: u32,
+    pub rate_control: RateControl,
+    /// Teto da taxa variável (kbps); abaixo da média, vale a média.
+    pub video_max_bitrate_kbps: u32,
+    /// Qualidade do modo `RateControl::Quality` (1–100).
+    pub video_quality: u8,
+    /// *Stretch video to fill output frame size (do not letterbox)*.
+    pub stretch_to_fill: bool,
+    /// *Use project output rotation setting*: desligado, o projeto sai sem a
+    /// rotação de saída (para conferir num monitor não girado).
+    pub use_output_rotation: bool,
+    /// *Save loudness log file next to media file* (`<nome>_loud.txt`).
+    pub loudness_log: bool,
+    /// Taxa de quadros da saída (modelo do Renderizar como); `None` usa a do projeto.
+    pub fps: Option<FrameRate>,
 }
 
 impl Default for RenderSettings {
@@ -486,6 +515,13 @@ impl Default for RenderSettings {
             wav_bits: WavBits::Pcm16,
             video_bitrate_kbps: 12_000,
             audio_bitrate_kbps: 192,
+            rate_control: RateControl::Constant,
+            video_max_bitrate_kbps: 24_000,
+            video_quality: 70,
+            stretch_to_fill: false,
+            use_output_rotation: true,
+            loudness_log: false,
+            fps: None,
         }
     }
 }
@@ -863,6 +899,9 @@ fn run_audio_only_with_pause(
                         height: 2,
                         fps: p.settings.fps,
                         video_bitrate_bps: 0,
+                        rate_control: crate::render::RateControl::Constant,
+                        video_max_bitrate_bps: 0,
+                        video_quality: 70,
                         audio_sr: Some(sr),
                         audio_bitrate_bps: s.audio_bitrate_kbps.clamp(64, 512) * 1000,
                     },
@@ -962,7 +1001,201 @@ pub fn run_with_options(
     if s.end <= s.start {
         bail!("intervalo de renderização vazio");
     }
-    let fps = opts.fps_override.unwrap_or(p.settings.fps);
+    // sem a rotação de saída: o projeto sai como foi editado, sem girar
+    let unrotated;
+    let p = if !s.use_output_rotation
+        && p.settings.output_rotation != crate::model::OutputRotation::Deg0
+    {
+        let mut c = p.clone();
+        c.settings.output_rotation = crate::model::OutputRotation::Deg0;
+        unrotated = c;
+        &unrotated
+    } else {
+        p
+    };
+    run_inner(p, media, s, prog, opts)?;
+    if s.loudness_log && (s.include_audio || s.format.is_audio_only()) {
+        write_loudness_log(p, media, s, prog);
+    }
+    Ok(())
+}
+
+/// Velocidade medida das últimas renderizações por formato, em pixels por
+/// segundo de relógio, para dizer antes de começar quanto uma renderização
+/// vai demorar. Fica em `<pasta do Neoveg>/velocidade_de_render.json`.
+fn render_speed_path() -> PathBuf {
+    crate::util::base_dir().join("velocidade_de_render.json")
+}
+
+fn load_render_speeds(path: &std::path::Path) -> std::collections::HashMap<String, f64> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Segundos que uma renderização de `frames` quadros `w`×`h` no `format`
+/// deve levar, pela velocidade das renderizações anteriores nesse formato.
+/// `None` sem histórico.
+pub fn estimate_render_secs(format: RenderFormat, frames: u64, w: u32, h: u32) -> Option<f64> {
+    estimate_from(
+        &load_render_speeds(&render_speed_path()),
+        format,
+        frames,
+        w,
+        h,
+    )
+}
+
+fn estimate_from(
+    speeds: &std::collections::HashMap<String, f64>,
+    format: RenderFormat,
+    frames: u64,
+    w: u32,
+    h: u32,
+) -> Option<f64> {
+    let pps = *speeds.get(format.name())?;
+    let secs = frames as f64 * f64::from(w.max(1)) * f64::from(h.max(1)) / pps;
+    (pps.is_finite() && pps > 0.0 && secs.is_finite()).then_some(secs)
+}
+
+/// Guarda a velocidade desta renderização (média com a anterior, para uma
+/// renderização atípica não mandar sozinha). Renderizações de menos de 2 s
+/// não contam: o tempo de abrir o codificador domina.
+fn record_render_speed(format: RenderFormat, frames: u64, w: u32, h: u32, wall_secs: f64) {
+    let path = render_speed_path();
+    let mut speeds = load_render_speeds(&path);
+    if !update_speed(&mut speeds, format, frames, w, h, wall_secs) {
+        return;
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&speeds) {
+        if let Err(e) = std::fs::write(&path, text) {
+            crate::util::log_warn(&format!("velocidade de renderização não gravada: {e}"));
+        }
+    }
+}
+
+fn update_speed(
+    speeds: &mut std::collections::HashMap<String, f64>,
+    format: RenderFormat,
+    frames: u64,
+    w: u32,
+    h: u32,
+    wall_secs: f64,
+) -> bool {
+    if !wall_secs.is_finite() || wall_secs < 2.0 || frames == 0 {
+        return false;
+    }
+    let pps = frames as f64 * f64::from(w.max(1)) * f64::from(h.max(1)) / wall_secs;
+    if !pps.is_finite() || pps <= 0.0 {
+        return false;
+    }
+    let v = speeds
+        .get(format.name())
+        .filter(|o| o.is_finite() && **o > 0.0)
+        .map_or(pps, |o| 0.5 * o + 0.5 * pps);
+    speeds.insert(format.name().to_string(), v);
+    true
+}
+
+/// Duração aproximada para mostrar ao usuário: "1 h 20 min", "12 min", "45 s".
+pub fn format_duration_estimate(secs: f64) -> String {
+    let s = if secs.is_finite() && secs > 0.0 {
+        secs.min(360_000.0).round() as u64
+    } else {
+        0
+    };
+    match s {
+        0..=59 => format!("{} s", s.max(1)),
+        60..=3599 => format!("{} min", (s + 30) / 60),
+        _ => {
+            let m = (s + 30) / 60;
+            format!("{} h {:02} min", m / 60, m % 60)
+        }
+    }
+}
+
+/// Escala `src` para `w`×`h` sem manter a proporção (sem faixas pretas).
+fn scale_frame_stretch(src: &Frame, w: usize, h: usize) -> Frame {
+    crate::engine::video::resample_rect(
+        src,
+        0.0,
+        0.0,
+        src.w as f32,
+        src.h as f32,
+        w,
+        h,
+        0.0,
+        0.0,
+        w as f32,
+        h as f32,
+    )
+}
+
+/// Caminho do log de loudness: mesma pasta e nome do arquivo + `_loud.txt`.
+pub fn loudness_log_path(out: &std::path::Path) -> PathBuf {
+    let stem = out
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "render".into());
+    out.with_file_name(format!("{stem}_loud.txt"))
+}
+
+/// Mede a loudness da mixagem renderizada (depois dos efeitos, antes do
+/// codec, como no VEGAS) e grava o resumo ao lado do arquivo. Uma falha só
+/// vai para o log: o arquivo renderizado já está pronto.
+// shortcut: só o resumo (integrado, LRA, picos); valores ao longo do tempo se pedirem
+fn write_loudness_log(p: &Project, media: &MediaCache, s: &RenderSettings, prog: &RenderProgress) {
+    let sr = sanitize_render_sr(p.settings.sample_rate);
+    let rep = match crate::engine::loudness::analyze_project_loudness(
+        p,
+        media,
+        Some((s.start, s.end)),
+        sr,
+        &prog.cancel,
+        None,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            crate::util::log_warn(&format!("log de loudness não gerado: {e}"));
+            return;
+        }
+    };
+    use crate::engine::loudness::{format_db, format_lufs};
+    let snap = &rep.snapshot;
+    let name = s
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let text = format!(
+        "Arquivo: {name}\nFormato: {}\nMedição: ITU-R BS.1770 / EBU R128 (estéreo)\n\
+         Loudness integrada: {}\nFaixa de loudness (LRA): {:.1} LU\n\
+         Momentânea máxima: {}\nCurto prazo máxima: {}\n\
+         Pico verdadeiro L: {}\nPico verdadeiro R: {}\n",
+        s.format.name(),
+        format_lufs(snap.integrated_lufs),
+        snap.loudness_range_lu,
+        format_lufs(rep.max_momentary_lufs),
+        format_lufs(rep.max_short_term_lufs),
+        format_db(snap.true_peak_dbtp[0], "dBTP"),
+        format_db(snap.true_peak_dbtp[1], "dBTP"),
+    );
+    if let Err(e) = std::fs::write(loudness_log_path(&s.path), text) {
+        crate::util::log_warn(&format!("log de loudness não gravado: {e}"));
+    }
+}
+
+fn run_inner(
+    p: &Project,
+    media: &MediaCache,
+    s: &RenderSettings,
+    prog: &RenderProgress,
+    opts: &RenderOptions,
+) -> Result<()> {
+    // o áudio de sequências aninhadas é mixado em segundo plano: espera ficar pronto
+    media.wait_nested_audio();
+    let fps = opts.fps_override.or(s.fps).unwrap_or(p.settings.fps);
     let sr = sanitize_render_sr(p.settings.sample_rate);
     let dur = (s.end - s.start).0 as i128;
     let den = TICKS_PER_SEC as i128 * fps.den.max(1) as i128;
@@ -1140,6 +1373,13 @@ pub fn run_with_options(
                         height: render_h as u32,
                         fps,
                         video_bitrate_bps: s.video_bitrate_kbps.clamp(300, 200_000) * 1000,
+                        rate_control: s.rate_control,
+                        video_max_bitrate_bps: s
+                            .video_max_bitrate_kbps
+                            .max(s.video_bitrate_kbps)
+                            .clamp(300, 400_000)
+                            * 1000,
+                        video_quality: s.video_quality.clamp(1, 100),
                         audio_sr: if has_audio { Some(sr) } else { None },
                         audio_bitrate_bps: s.audio_bitrate_kbps.clamp(64, 512) * 1000,
                     },
@@ -1218,18 +1458,20 @@ pub fn run_with_options(
     }
     let mut i = 0u64;
     let quality = s.jpeg_quality.clamp(10, 100);
+    // diagnóstico de desempenho (§3.6 "Meça"): onde o tempo vai, no neoveg.log
+    let t_start = std::time::Instant::now();
+    let (mut t_frames, mut t_video, mut t_audio) = (
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+    );
     let (src_w, src_h) = opts
         .source_size
         .map(|(sw, sh)| (sw.max(2) as usize, sh.max(2) as usize))
         .unwrap_or((render_w, render_h));
-    while i < n_frames {
-        if prog.cancel.load(Ordering::Relaxed) {
-            bail!("cancelado");
-        }
-        wait_if_paused(prog, opts.pause.as_deref())?;
-        let b_end = (i + batch).min(n_frames);
-        // renderiza e codifica um lote de quadros em paralelo
-        let encoded: Vec<Result<Vec<u8>>> = (i..b_end)
+    // monta um lote de quadros em paralelo (decodificar, compor, converter)
+    let compute = |from: u64, to: u64| -> Vec<Result<Vec<u8>>> {
+        (from..to)
             .into_par_iter()
             .map(|fi| {
                 let out_t = s.start + fps.frame_to_ticks(fi as i64);
@@ -1246,7 +1488,11 @@ pub fn run_with_options(
                         raw_f = hook(fi, out_t, raw_f);
                     }
                     if raw_f.w != render_w || raw_f.h != render_h {
-                        crate::engine::video::scale_frame_fit(&raw_f, render_w, render_h)
+                        if s.stretch_to_fill {
+                            scale_frame_stretch(&raw_f, render_w, render_h)
+                        } else {
+                            crate::engine::video::scale_frame_fit(&raw_f, render_w, render_h)
+                        }
                     } else {
                         raw_f
                     }
@@ -1326,10 +1572,14 @@ pub fn run_with_options(
                     }
                 }
             })
-            .collect();
+            .collect()
+    };
+    // grava um lote em ordem: vídeo no codificador e o áudio, nesta thread
+    let mut write_batch = |i: u64, encoded: Vec<Result<Vec<u8>>>| -> Result<()> {
         for (k, data) in encoded.into_iter().enumerate() {
             let fi = i + k as u64;
             let data = data?;
+            let tv = std::time::Instant::now();
             match &mut sink {
                 Sink::Avi(wr) => wr.write_video_jpeg(&data)?,
                 Sink::Mov(wr) => wr.write_video_frame(&data)?,
@@ -1356,6 +1606,8 @@ pub fn run_with_options(
                 #[cfg(windows)]
                 Sink::Mf(wr) => wr.write_video_nv12(fi, &data)?,
             }
+            t_video += tv.elapsed();
+            let ta = std::time::Instant::now();
             if has_audio {
                 let a0 = sample_at(fi);
                 let a1 = sample_at(fi + 1);
@@ -1398,10 +1650,74 @@ pub fn run_with_options(
                     done_n += take;
                 }
             }
+            t_audio += ta.elapsed();
             prog.done.store(fi + 1, Ordering::Relaxed);
         }
-        i = b_end;
+        Ok(())
+    };
+    // enquanto esta thread grava um lote, outra já monta o seguinte: gravar
+    // (codificador e áudio, sequenciais) deixava os outros núcleos parados
+    let mut pending: Option<(u64, Vec<Result<Vec<u8>>>)> = None;
+    while i < n_frames || pending.is_some() {
+        if prog.cancel.load(Ordering::Relaxed) {
+            bail!("cancelado");
+        }
+        wait_if_paused(prog, opts.pause.as_deref())?;
+        let b_end = (i + batch).min(n_frames);
+        let has_next = i < n_frames;
+        let (next, written) = std::thread::scope(|sc| {
+            let job = has_next.then(|| {
+                sc.spawn(|| {
+                    let t0 = std::time::Instant::now();
+                    let v = compute(i, b_end);
+                    (v, t0.elapsed())
+                })
+            });
+            let written = match pending.take() {
+                Some((start, enc)) => write_batch(start, enc),
+                None => Ok(()),
+            };
+            (job.map(|j| j.join()), written)
+        });
+        written?;
+        match next {
+            Some(Ok((enc, dt))) => {
+                t_frames += dt;
+                pending = Some((i, enc));
+            }
+            // §0.6: um pânico ao montar os quadros vira erro, sem derrubar o programa
+            Some(Err(_)) => bail!("falha interna ao montar os quadros da renderização"),
+            None => {}
+        }
+        if has_next {
+            i = b_end;
+        }
     }
+    #[cfg(windows)]
+    let encoder = match &sink {
+        Sink::Mf(wr) => wr
+            .video_encoder_info()
+            .map(|(n, hw)| format!("{n} ({})", if hw { "hardware" } else { "software" }))
+            .unwrap_or_else(|| "—".into()),
+        _ => "—".to_string(),
+    };
+    #[cfg(not(windows))]
+    let encoder = "—";
+    let wall = t_start.elapsed().as_secs_f64().max(1e-6);
+    record_render_speed(s.format, n_frames, render_w as u32, render_h as u32, wall);
+    crate::util::log_info(&format!(
+        "render {}: {n_frames} quadros {}x{} em {wall:.1} s ({:.1} q/s); lotes paralelos {:.1} s, \
+         codificação do vídeo {:.1} s, áudio {:.1} s; {} threads; codificador: {}",
+        s.format.name(),
+        render_w,
+        render_h,
+        n_frames as f64 / wall,
+        t_frames.as_secs_f64(),
+        t_video.as_secs_f64(),
+        t_audio.as_secs_f64(),
+        rayon::current_num_threads(),
+        encoder,
+    ));
     match sink {
         Sink::Avi(wr) => (*wr).finish()?,
         Sink::Mov(wr) => (*wr).finish()?,
@@ -1820,5 +2136,95 @@ mod wav_tests {
         run(&p, &cache, &s, &RenderProgress::default()).expect("render somente áudio cria pasta");
         assert!(out.exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Estimativa de tempo pela velocidade das renderizações anteriores.
+    #[test]
+    fn estimativa_de_tempo_pela_velocidade_anterior() {
+        let mut sp = std::collections::HashMap::new();
+        assert_eq!(
+            estimate_from(&sp, RenderFormat::Mp4H264, 100, 1920, 1080),
+            None
+        );
+        // 600 quadros 1080p em 60 s: 10 q/s
+        assert!(update_speed(
+            &mut sp,
+            RenderFormat::Mp4H264,
+            600,
+            1920,
+            1080,
+            60.0
+        ));
+        let t = estimate_from(&sp, RenderFormat::Mp4H264, 36_000, 1920, 1080).expect("estima");
+        assert!((t - 3600.0).abs() < 1e-6, "1 h de 10 q/s: {t}");
+        // média com a anterior: 20 q/s agora dá 15 q/s
+        assert!(update_speed(
+            &mut sp,
+            RenderFormat::Mp4H264,
+            1200,
+            1920,
+            1080,
+            60.0
+        ));
+        let t = estimate_from(&sp, RenderFormat::Mp4H264, 1500, 1920, 1080).expect("estima");
+        assert!((t - 100.0).abs() < 1e-6, "{t}");
+        // renderização curta ou inválida não conta
+        assert!(!update_speed(&mut sp, RenderFormat::Wav, 10, 2, 2, 0.5));
+        assert!(!update_speed(&mut sp, RenderFormat::Wav, 0, 2, 2, 10.0));
+        assert!(!update_speed(
+            &mut sp,
+            RenderFormat::Wav,
+            10,
+            2,
+            2,
+            f64::NAN
+        ));
+        assert_eq!(format_duration_estimate(45.0), "45 s");
+        assert_eq!(format_duration_estimate(12.0 * 60.0), "12 min");
+        assert_eq!(format_duration_estimate(80.0 * 60.0), "1 h 20 min");
+        assert_eq!(format_duration_estimate(f64::NAN), "1 s");
+    }
+
+    /// Opções de renderização do VEGAS: log de loudness ao lado do arquivo,
+    /// esticar sem faixas pretas e o nome do log.
+    #[test]
+    fn opcoes_de_renderizacao_do_vegas() {
+        assert_eq!(
+            loudness_log_path(std::path::Path::new("pasta/saida.mp4")),
+            std::path::Path::new("pasta").join("saida_loud.txt")
+        );
+        // esticar: um quadro 16x8 branco em 16x16 tem imagem na primeira linha;
+        // o encaixe deixa ali uma faixa preta (a borda bilinear escurece um pouco)
+        let src = Frame::filled(16, 8, [1.0, 1.0, 1.0, 1.0]);
+        let row0 = |f: &Frame| f.px.iter().take(f.w).map(|p| p[0]).sum::<f32>() / f.w as f32;
+        let st = scale_frame_stretch(&src, 16, 16);
+        assert_eq!((st.w, st.h), (16, 16));
+        assert!(row0(&st) > 0.4, "sem faixa preta: {}", row0(&st));
+        let fit = crate::engine::video::scale_frame_fit(&src, 16, 16);
+        assert!(row0(&fit) < 0.05, "o encaixe tem faixa: {}", row0(&fit));
+
+        let dir = std::env::temp_dir().join(format!("neoveg_loud_log_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = dir.join("som.wav");
+        let s = RenderSettings {
+            format: RenderFormat::Wav,
+            path: out.clone(),
+            start: Ticks::ZERO,
+            end: Ticks::from_secs_i64(1),
+            include_audio: true,
+            loudness_log: true,
+            ..RenderSettings::default()
+        };
+        run(
+            &Project::new_default(),
+            &MediaCache::default(),
+            &s,
+            &RenderProgress::default(),
+        )
+        .expect("render com log de loudness");
+        let log =
+            std::fs::read_to_string(dir.join("som_loud.txt")).expect("log ao lado do arquivo");
+        assert!(log.contains("som.wav") && log.contains("LUFS"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

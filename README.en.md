@@ -10,6 +10,16 @@ If you installed or used Neoveg, please fill out the **[feedback form for Neoveg
 
 Other languages: [Português (BR)](https://docs.google.com/forms/d/e/1FAIpQLScyRCZRUxQ48eokch70fh8RRVbK2zXDYoDH9zeRM06bm7OyjA/viewform) | [Español](https://docs.google.com/forms/d/e/1FAIpQLSdpY1-si_e8qwGT9Q3eOkcn9LvvqxQaY1S_HsXk5wJewJi6bw/viewform) | [Français](https://docs.google.com/forms/d/e/1FAIpQLSdXkSbZPAGymZRSHzz1gRUAaw-kc9IjmlFVU7pFQCYtLvv-7w/viewform) | [Deutsch](https://docs.google.com/forms/d/e/1FAIpQLSf3El0zy7Tc-5EKrlebeuC3KN6BATtO9KnJyTr6F5PzwAn_BQ/viewform) | [日本語](https://docs.google.com/forms/d/e/1FAIpQLSdW8rLZc9LrAnchxxNdaXQgfW57kqqrI00fQ0grnuRtRfrdDA/viewform)
 
+## Donations
+
+Neoveg is free and open source. If it is useful to you and you would like to support its development, you can donate through LivePix:
+
+**[livepix.gg/grandthefttv](https://livepix.gg/grandthefttv)**
+
+<img src="docs/doacoes/livepix_qrcode.svg" alt="QR code to donate to Neoveg through LivePix" width="180">
+
+Point your phone camera at the QR code or use the link above.
+
 ## Screenshots
 
 ![Main window of Neoveg with a demo project: Project Media, Video Preview, Master Bus, Encoder button, and timeline with video, title, and audio tracks, auto-crossfade, markers, and region](docs/screenshots/janela_principal.png)

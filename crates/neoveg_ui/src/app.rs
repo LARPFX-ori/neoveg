@@ -181,6 +181,11 @@ pub enum LoadMsg {
         result: Result<media::convert::Converted, String>,
         place: Option<PlaceTarget>,
     },
+    /// A cópia comprimida de um vídeo grande terminou (com sucesso ou não).
+    Compressed {
+        src: PathBuf,
+        result: Result<PathBuf, String>,
+    },
     Error(String),
 }
 
@@ -1669,6 +1674,7 @@ impl App {
             }
         }
         self.play_start = self.cursor;
+        self.warm_audio_at(start);
         let mut s = self
             .audio
             .shared
@@ -1691,10 +1697,29 @@ impl App {
         self.shuttle = rate;
     }
 
+    /// Traz do disco o áudio sob `t` antes de tocar, para o primeiro bloco não
+    /// sair em silêncio; lê fora da trava que o callback de áudio usa.
+    fn warm_audio_at(&self, t: Ticks) {
+        let list = {
+            let s = self
+                .audio
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            neoveg_engine::playback::audio_to_warm(&s.project, &s.audio, t)
+        };
+        for (a, f) in list {
+            a.warm(f);
+        }
+    }
+
     pub fn shuttle_play(&mut self, speed: f64) {
         self.sync_snapshot();
         let sr = self.audio.sr;
         let playing = self.is_playing();
+        if !playing {
+            self.warm_audio_at(self.cursor);
+        }
         let mut s = self
             .audio
             .shared
@@ -1722,10 +1747,12 @@ impl App {
                 .shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // o que foi ouvido, não o que a mixagem já adiantou na fila
+            let heard = self.audio.heard_pos(&s);
             s.playing = false;
             s.speed = 1.0;
             s.reset_dsp();
-            s.pos
+            heard
         };
         self.shuttle = 0.0;
         if keep {
@@ -1746,10 +1773,11 @@ impl App {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let was_playing = s.playing;
+            let heard = self.audio.heard_pos(&s);
             s.playing = false;
             s.speed = 1.0;
             s.reset_dsp();
-            was_playing.then_some(s.pos)
+            was_playing.then_some(heard)
         };
         self.shuttle = 0.0;
         if let Some(pos) = playing_pos {
@@ -1854,7 +1882,7 @@ impl App {
             .shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ticks::from_samples(s.pos.max(0), self.audio.sr)
+        Ticks::from_samples(self.audio.heard_pos(&s).max(0), self.audio.sr)
     }
 
     /// Destino do cursor para uma seta (`dir` < 0: esquerda). Anda um pixel
@@ -2894,6 +2922,7 @@ impl App {
                         None => {}
                     }
                     self.changed();
+                    self.maybe_offer_large_import(id);
                 }
                 LoadMsg::NestedRebuilt(r) => self.apply_nested_rebuilt(*r),
                 LoadMsg::Reloaded(id, r) => match r {
@@ -3020,6 +3049,9 @@ impl App {
                 }
                 LoadMsg::Converted { src, result, place } => {
                     self.on_converted(&src, result, place);
+                }
+                LoadMsg::Compressed { src, result } => {
+                    self.on_compressed(&src, result);
                 }
                 LoadMsg::Error(e) => {
                     let lang = self.lang();
@@ -6065,7 +6097,7 @@ impl App {
         self.import_paths(files, Some(t));
     }
 
-    fn update_title(&self, ctx: &egui::Context) {
+    pub(crate) fn update_title(&self, ctx: &egui::Context) {
         let lang = self.lang();
         let name = self
             .path
@@ -6089,7 +6121,14 @@ impl App {
         } else {
             format!("{}{} - Neoveg", name, if self.dirty { "*" } else { "" })
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        // só quando muda: cada comando à janela pede um quadro novo, e mandar o
+        // título todo quadro deixava a interface redesenhando sem parar (~75 q/s
+        // com o programa parado, um núcleo inteiro de CPU)
+        let key = egui::Id::new("neoveg_window_title");
+        if ctx.data(|d| d.get_temp::<String>(key)).as_deref() != Some(title.as_str()) {
+            ctx.data_mut(|d| d.insert_temp(key, title.clone()));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
     }
 
     fn update_meters(&mut self, dt: f32) {
@@ -6440,6 +6479,21 @@ impl App {
         self.show_welcome_overlay(ctx);
         self.show_splash_overlay(ctx);
         self.autosave();
+        let jobs = format!(
+            "carregando={} render={} prerender={} loudness={} sondagem={} blender={}",
+            self.loading,
+            self.render_job.is_some(),
+            self.prerender_job.is_some(),
+            self.loudness_job.is_some(),
+            self.integrations.probing,
+            self.integrations.blender_job.is_some()
+        );
+        watch_idle_repaints(ctx, self.is_playing(), &jobs);
+        // áudio de sequência aninhada mixado em segundo plano: vai para a reprodução
+        if self.media.take_nested_audio_ready() {
+            let audio_map = self.media.audio_map();
+            crate::util::lock(&self.audio.shared).audio = audio_map;
+        }
         let audio_err = crate::util::lock(&self.audio.shared).error.take();
         if let Some(e) = audio_err {
             self.set_status(e);
@@ -7204,6 +7258,66 @@ impl App {
             self.set_status(e);
         }
     }
+}
+
+/// Janela de observação dos quadros redesenhados sem tocar nem mexer no mouse.
+struct IdleRepaintWatch {
+    since: Instant,
+    frames: u32,
+    causes: HashMap<String, u32>,
+}
+
+/// Diagnóstico (§3.6): se a interface redesenhar sem parar com o programa
+/// parado (mais de 20 quadros/s por 5 s, sem tocar nem mexer no mouse ou no
+/// teclado), registra no `neoveg.log` quem pediu os quadros
+/// (`repaint_causes`) e o estado dos trabalhos em `jobs`, para separar um
+/// carregamento de verdade de um redesenho à toa. No máximo 3 registros,
+/// com pelo menos 60 s entre eles.
+fn watch_idle_repaints(ctx: &egui::Context, playing: bool, jobs: &str) {
+    static WATCH: std::sync::Mutex<Option<IdleRepaintWatch>> = std::sync::Mutex::new(None);
+    static LOGS: std::sync::Mutex<(u32, Option<Instant>)> = std::sync::Mutex::new((0, None));
+    {
+        let logs = crate::util::lock(&LOGS);
+        if logs.0 >= 3 || logs.1.is_some_and(|t| t.elapsed().as_secs() < 60) {
+            return;
+        }
+    }
+    let mut w = crate::util::lock(&WATCH);
+    let busy = ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving() || i.pointer.any_down());
+    if playing || busy {
+        *w = None;
+        return;
+    }
+    let st = w.get_or_insert_with(|| IdleRepaintWatch {
+        since: Instant::now(),
+        frames: 0,
+        causes: HashMap::new(),
+    });
+    st.frames += 1;
+    for c in ctx.repaint_causes() {
+        *st.causes.entry(c.to_string()).or_insert(0) += 1;
+    }
+    let secs = st.since.elapsed().as_secs_f32();
+    if secs < 5.0 {
+        return;
+    }
+    let fps = st.frames as f32 / secs;
+    if fps > 20.0 {
+        let mut top: Vec<(&String, &u32)> = st.causes.iter().collect();
+        top.sort_by(|a, b| b.1.cmp(a.1));
+        let list: Vec<String> = top
+            .iter()
+            .take(6)
+            .map(|(c, n)| format!("{c} ({n}x)"))
+            .collect();
+        crate::util::log_warn(&format!(
+            "a interface redesenha sem parar com o programa parado ({fps:.0} quadros/s; {jobs}); pedidos: {}",
+            list.join("; ")
+        ));
+        let mut logs = crate::util::lock(&LOGS);
+        *logs = (logs.0 + 1, Some(Instant::now()));
+    }
+    *w = None;
 }
 
 /// Imagem da prévia com o isolamento de canal das Sobreposições aplicado.

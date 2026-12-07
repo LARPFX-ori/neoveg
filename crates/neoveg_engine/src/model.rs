@@ -2866,9 +2866,10 @@ impl Project {
         Self::from_json(text.trim_start_matches('\u{feff}'))
     }
 
-    /// Salva o projeto em disco com rotação de backup padrão (ativo, 3 cópias).
+    /// Salva o projeto em disco com o backup padrão: uma cópia `.bak` da
+    /// versão anterior, como o `.veg.bak` do VEGAS Pro.
     pub fn save_file(&self, path: &std::path::Path) -> Result<(), String> {
-        self.save_file_with_backup(path, true, 3)
+        self.save_file_with_backup(path, true, 1)
     }
 
     /// Salva o projeto em disco gravando em arquivo temporário, rotacionando cópias
@@ -2888,7 +2889,10 @@ impl Project {
             if let Err(e) = rotate_project_backups(path, backup_copies) {
                 // Em caso de falha na rotação (ex.: permissão temporária de leitura),
                 // não aborta o salvamento do projeto atual.
-                eprintln!("falha ao rotacionar backups de {}: {e}", path.display());
+                crate::util::log_warn(&format!(
+                    "falha ao rotacionar backups de {}: {e}",
+                    path.display()
+                ));
             }
         }
 

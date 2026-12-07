@@ -87,6 +87,14 @@ impl AudioData {
         matches!(self.pcm, Pcm::Disk(_))
     }
 
+    /// Traz do disco o trecho em volta do quadro `f` antes de tocar (não faz
+    /// nada com o áudio na memória). Não chamar no callback de áudio.
+    pub fn warm(&self, f: usize) {
+        if let Pcm::Disk(d) = &self.pcm {
+            d.warm(f);
+        }
+    }
+
     /// Constrói dados de áudio + eventos MIDI a partir de um clipe SMF decodificado.
     pub fn from_midi(clip: crate::midi::MidiClip, sample_rate: u32) -> Self {
         let sr = sample_rate.clamp(8000, 192_000);
@@ -316,8 +324,44 @@ fn finalize_audio(sr: u32, ch: usize, samples: Vec<f32>) -> Result<AudioData> {
     if samples.len() >= MAX_SAMPLES {
         crate::util::log_warn("áudio truncado: arquivo excede o limite de duração em memória");
     }
+    // longo (AU, CAF, W64, VOC, 8SVX, QOA, WAV em ADPCM...): vai para o disco
+    // e a memória da decodificação é liberada ao abrir (§3.6)
+    let stereo = samples.len() / ch.max(1) * 2;
+    if stereo >= super::pcm_disk::SPILL_SAMPLES {
+        let mut sink = sink_for(sr, ch)?;
+        sink.push(&samples);
+        drop(samples);
+        return finish_sink(sink);
+    }
     Ok(AudioData::from_interleaved(sr, ch, samples))
 }
+
+/// Destino de um decodificador: áudio longo vai para o disco enquanto é
+/// decodificado (§3.6), o curto fica na memória.
+fn sink_for(sr: u32, ch: usize) -> Result<super::pcm_disk::StereoSink> {
+    if sr == 0 || sr > 1_000_000 {
+        return Err(anyhow!("taxa de amostragem inválida"));
+    }
+    Ok(super::pcm_disk::StereoSink::new(
+        sr,
+        ch,
+        MAX_SAMPLES,
+        super::pcm_disk::SPILL_SAMPLES,
+    ))
+}
+
+fn finish_sink(sink: super::pcm_disk::StereoSink) -> Result<AudioData> {
+    let (a, cut) = sink
+        .finish()
+        .ok_or_else(|| anyhow!("nenhuma amostra de áudio decodificada"))?;
+    if cut {
+        crate::util::log_warn("áudio truncado: limite de duração, memória ou disco");
+    }
+    Ok(a)
+}
+
+/// Amostras juntadas antes de cada entrega ao `StereoSink`.
+const SINK_BATCH: usize = 1 << 14;
 
 /// Abre espaço para mais `additional` amostras sem abortar o processo quando
 /// falta memória (§0): o Rust aborta numa alocação que falha, sem pânico nem
@@ -373,6 +417,12 @@ fn decode_aac_or_m4a(path: &Path) -> Result<AudioData> {
 }
 
 fn decode_wav_aiff(path: &Path) -> Result<AudioData> {
+    // longo: lido direto do arquivo original, sem cópia (§3.6)
+    match super::pcm_disk::open_source(path, super::pcm_disk::SPILL_SAMPLES) {
+        Ok(Some(a)) => return Ok(a),
+        Ok(None) => {}
+        Err(e) => crate::util::log_warn(&format!("WAV/AIFF não lido direto do arquivo: {e}")),
+    }
     let len = std::fs::metadata(path)?.len();
     if len > MAX_FILE_BYTES {
         bail!("arquivo de áudio grande demais ({len} bytes)");
@@ -400,15 +450,21 @@ fn decode_flac_raw(path: &Path) -> Result<AudioData> {
         bail!("FLAC com formato inválido");
     }
     let scale = 1.0 / (1u64 << (info.bits_per_sample - 1)) as f32;
-    let mut out = Vec::new();
+    let mut sink = sink_for(info.sample_rate, info.channels as usize)?;
+    let mut batch = Vec::with_capacity(SINK_BATCH);
     for s in r.samples() {
         let Ok(s) = s else { break };
-        out.push(s as f32 * scale);
-        if out.len() >= MAX_SAMPLES {
-            break;
+        batch.push(s as f32 * scale);
+        if batch.len() >= SINK_BATCH {
+            let more = sink.push(&batch);
+            batch.clear();
+            if !more {
+                break;
+            }
         }
     }
-    finalize_audio(info.sample_rate, info.channels as usize, out)
+    sink.push(&batch);
+    finish_sink(sink)
 }
 
 fn decode_vorbis_raw(path: &Path) -> Result<AudioData> {
@@ -417,14 +473,16 @@ fn decode_vorbis_raw(path: &Path) -> Result<AudioData> {
         .map_err(|e| anyhow!("Ogg Vorbis inválido: {e}"))?;
     let sr = r.ident_hdr.audio_sample_rate;
     let ch = r.ident_hdr.audio_channels as usize;
-    let mut out = Vec::new();
+    let mut sink = sink_for(sr, ch.max(1))?;
+    let mut batch = Vec::new();
     while let Ok(Some(pkt)) = r.read_dec_packet_itl() {
-        out.extend(pkt.iter().map(|&v| v as f32 / 32768.0));
-        if out.len() >= MAX_SAMPLES {
+        batch.clear();
+        batch.extend(pkt.iter().map(|&v| v as f32 / 32768.0));
+        if !sink.push(&batch) {
             break;
         }
     }
-    finalize_audio(sr, ch.max(1), out)
+    finish_sink(sink)
 }
 
 fn decode_mp3_raw(path: &Path) -> Result<AudioData> {
@@ -432,15 +490,21 @@ fn decode_mp3_raw(path: &Path) -> Result<AudioData> {
     let (header, samples) = puremp3::read_mp3(f).map_err(|e| anyhow!("MP3 inválido: {e:?}"))?;
     let sr = header.sample_rate.hz();
     // o decodificador sempre entrega pares (esquerdo, direito)
-    let mut out = Vec::new();
+    let mut sink = sink_for(sr, 2)?;
+    let mut batch = Vec::with_capacity(SINK_BATCH);
     for (l, r) in samples {
-        out.push(sanitize_sample(l));
-        out.push(sanitize_sample(r));
-        if out.len() >= MAX_SAMPLES {
-            break;
+        batch.push(sanitize_sample(l));
+        batch.push(sanitize_sample(r));
+        if batch.len() >= SINK_BATCH {
+            let more = sink.push(&batch);
+            batch.clear();
+            if !more {
+                break;
+            }
         }
     }
-    finalize_audio(sr, 2, out)
+    sink.push(&batch);
+    finish_sink(sink)
 }
 
 #[cfg(test)]
