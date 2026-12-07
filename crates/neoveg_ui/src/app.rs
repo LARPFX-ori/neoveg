@@ -366,6 +366,7 @@ pub struct App {
     pub(crate) last_req: PreviewReqKey,
     pub(crate) preview_ms: f64,
     pub(crate) scopes_tex: Option<[TextureHandle; 4]>,
+    pub(crate) scopes_hist_stats: (f32, f32),
     pub(crate) scopes_config: neoveg_engine::scopes::ScopeConfig,
     /// Modo de exibição dos Escopos de Vídeo (Todos 2×2 ou escopo individual, p. 61).
     pub(crate) scopes_layout: crate::panels::ScopeViewLayout,
@@ -1120,6 +1121,7 @@ impl App {
             playback_rate: 1.0,
             preview_ms: 0.0,
             scopes_tex: None,
+            scopes_hist_stats: (0.0, 0.0),
             scopes_config: neoveg_engine::scopes::ScopeConfig::default(),
             scopes_layout: crate::panels::ScopeViewLayout::default(),
             tl: TimelineState::default(),
@@ -3192,7 +3194,8 @@ impl App {
                 self.expanded_ab_tex = None;
             }
             if let Some(sc) = res.scopes {
-                let opts = egui::TextureOptions::NEAREST;
+                let opts = egui::TextureOptions::LINEAR;
+                self.scopes_hist_stats = (sc.hist_mean, sc.hist_std_dev);
                 let hist = rgba_to_color_image(&sc.histogram);
                 let wave = rgba_to_color_image(&sc.waveform);
                 let vec = rgba_to_color_image(&sc.vectorscope);

@@ -3427,5 +3427,7 @@
   "Balanço de branco": "Balance des blancs",
   "Curvas de Cor": "Courbes de couleur",
   "Curvas HSL": "Courbes TSL",
-  "Arraste na roda para ajustar cor; duplo clique zera": "Faites glisser sur la roue pour ajuster la couleur ; double-clic réinitialise"
+  "Arraste na roda para ajustar cor; duplo clique zera": "Faites glisser sur la roue pour ajuster la couleur ; double-clic réinitialise",
+  "Desvio padrão": "Écart-type",
+  "RGB + Luma": "RVB + Luma"
 }

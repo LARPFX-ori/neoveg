@@ -3427,5 +3427,7 @@
   "Balanço de branco": "ホワイトバランス",
   "Curvas de Cor": "カラーカーブ",
   "Curvas HSL": "HSL カーブ",
-  "Arraste na roda para ajustar cor; duplo clique zera": "ホイールをドラッグして色を調整（ダブルクリックでリセット）"
+  "Arraste na roda para ajustar cor; duplo clique zera": "ホイールをドラッグして色を調整（ダブルクリックでリセット）",
+  "Desvio padrão": "標準偏差",
+  "RGB + Luma": "RGB + 輝度"
 }

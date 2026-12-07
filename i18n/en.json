@@ -3427,5 +3427,7 @@
   "Balanço de branco": "White Balance",
   "Curvas de Cor": "Color Curves",
   "Curvas HSL": "HSL Curves",
-  "Arraste na roda para ajustar cor; duplo clique zera": "Drag on wheel to adjust color; double-click resets"
+  "Arraste na roda para ajustar cor; duplo clique zera": "Drag on wheel to adjust color; double-click resets",
+  "Desvio padrão": "Std. dev.",
+  "RGB + Luma": "RGB + Luma"
 }

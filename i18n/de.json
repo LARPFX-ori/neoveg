@@ -3427,5 +3427,7 @@
   "Balanço de branco": "Weißabgleich",
   "Curvas de Cor": "Farbkurven",
   "Curvas HSL": "HSL-Kurven",
-  "Arraste na roda para ajustar cor; duplo clique zera": "Im Rad ziehen, um Farbe anzupassen; Doppelklick setzt zurück"
+  "Arraste na roda para ajustar cor; duplo clique zera": "Im Rad ziehen, um Farbe anzupassen; Doppelklick setzt zurück",
+  "Desvio padrão": "Std.-Abw.",
+  "RGB + Luma": "RGB + Luma"
 }
