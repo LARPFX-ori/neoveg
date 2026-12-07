@@ -60,6 +60,8 @@ pub mod plugin_cache;
 pub mod plugin_host;
 #[forbid(unsafe_code)]
 pub mod plugins;
+/// Fronteira FFI de energia do SO (§0.3): impede a suspensão durante render.
+pub mod power;
 #[forbid(unsafe_code)]
 pub mod recovery;
 #[forbid(unsafe_code)]
