@@ -3416,6 +3416,18 @@
   "Saída principal": "Sortie principale",
   "Zerar picos": "Réinitialiser les crêtes",
   "Zerar todos os indicadores de pico do console": "Réinitialiser tous les indicateurs de crête de la console",
+  "Matiz × Matiz": "Teinte / Teinte",
+  "Matiz × Saturação": "Teinte / Saturation",
+  "Matiz × Luminância": "Teinte / Luminance",
+  "LUT de Câmera": "LUT caméra",
+  "LUT de Look": "LUT de style",
+  "Sombras": "Ombres",
+  "Médios": "Tons moyens",
+  "Realces": "Hautes lumières",
+  "Balanço de branco": "Balance des blancs",
+  "Curvas de Cor": "Courbes de couleur",
+  "Curvas HSL": "Courbes TSL",
+  "Arraste na roda para ajustar cor; duplo clique zera": "Faites glisser sur la roue pour ajuster la couleur ; double-clic réinitialise",
   "Desvio padrão": "Écart-type",
   "RGB + Luma": "RVB + Luma"
 }

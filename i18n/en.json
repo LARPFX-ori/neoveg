@@ -3416,6 +3416,18 @@
   "Saída principal": "Main Output",
   "Zerar picos": "Reset Peaks",
   "Zerar todos os indicadores de pico do console": "Reset all console peak hold indicators",
+  "Matiz × Matiz": "Hue vs. Hue",
+  "Matiz × Saturação": "Hue vs. Saturation",
+  "Matiz × Luminância": "Hue vs. Luminance",
+  "LUT de Câmera": "Camera LUT",
+  "LUT de Look": "Look LUT",
+  "Sombras": "Shadows",
+  "Médios": "Midtones",
+  "Realces": "Highlights",
+  "Balanço de branco": "White Balance",
+  "Curvas de Cor": "Color Curves",
+  "Curvas HSL": "HSL Curves",
+  "Arraste na roda para ajustar cor; duplo clique zera": "Drag on wheel to adjust color; double-click resets",
   "Desvio padrão": "Std. dev.",
   "RGB + Luma": "RGB + Luma"
 }

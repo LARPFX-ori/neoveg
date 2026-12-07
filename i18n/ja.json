@@ -3416,6 +3416,18 @@
   "Saída principal": "メイン出力",
   "Zerar picos": "ピークをリセット",
   "Zerar todos os indicadores de pico do console": "コンソールのすべてのピーク表示をリセット",
+  "Matiz × Matiz": "色相 vs 色相",
+  "Matiz × Saturação": "色相 vs 彩度",
+  "Matiz × Luminância": "色相 vs 輝度",
+  "LUT de Câmera": "カメラ LUT",
+  "LUT de Look": "ルック LUT",
+  "Sombras": "シャドウ",
+  "Médios": "ミッドトーン",
+  "Realces": "ハイライト",
+  "Balanço de branco": "ホワイトバランス",
+  "Curvas de Cor": "カラーカーブ",
+  "Curvas HSL": "HSL カーブ",
+  "Arraste na roda para ajustar cor; duplo clique zera": "ホイールをドラッグして色を調整（ダブルクリックでリセット）",
   "Desvio padrão": "標準偏差",
   "RGB + Luma": "RGB + 輝度"
 }
