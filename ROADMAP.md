@@ -75,6 +75,26 @@ Este documento acompanha os marcos técnicos do **Neoveg**, editor de vídeo nã
     - **OFX:** renderização por tiles (`OfxImageEffectPropSupportsTiles = 1`, `compute_render_tiles`), contexto *General* com múltiplas entradas auxiliares conectadas (`aux_srcs`, passando a composição das trilhas abaixo como entrada `Background`), e **geradores de mídia OFX** (`OfxImageEffectContextGenerator`, `GenSpec::Ofx`, categoria *Terceiros* em *Geradores de Mídia* com arrastar/inserir e edição de parâmetros);
     - **VST3:** **automação de parâmetros em tempo real com precisão de amostra** (`Vst3ParamValue.keys`, `Vst3ParamPoint`, filas multi-ponto `IParameterChanges`/`IParamValueQueue` amostradas por bloco no mixer + keyframes na UI), **editor gráfico nativo do plug-in (`IPlugView`/`IPlugFrame`)** em janela Win32 isolada (`--plugin-host edit-vst3`, sincronizando parâmetros editados e `IComponent::getState`), e **instrumentos VST3 com MIDI** (`IEventList` com `kNoteOnEvent`/`kNoteOffEvent`, ativação de barramento `kEvent`, parser SMF `.mid`/`.midi` em sala limpa em `midi.rs` com fuzzing e prévia polifônica de fallback).
 
+## Próximos passos da interface (prioridades de 2026-12-07)
+
+Ordem de trabalho da `neoveg_ui` por impacto no uso diário. A tabela completa, com a situação de cada item, está em `docs_obsidian/ui_references/matriz_de_paridade.md`, seção 4.
+
+- **P0:**
+  - vários pontos de envelope selecionados e movidos juntos (próximo PR);
+  - escopos do Auto Ripple;
+  - impedir a suspensão do computador durante render, gravação e captura.
+- **P1:**
+  - busca por digitação nas listas;
+  - seletor de Efeitos de Vídeo com presets e prévia animada;
+  - modos de composição restantes;
+  - mais efeitos e transições nativos;
+  - SVG como imagem.
+- **P2:**
+  - câmera lenta por fluxo óptico e rastreamento planar;
+  - gravação de disco;
+  - idiomas novos e escrita da direita para a esquerda;
+  - saída JSON na CLI e servidor MCP.
+
 ## Paridade de UI/UX com os manuais do VEGAS Pro
 
 Levantamento feito capítulo por capítulo nos manuais do usuário do VEGAS Pro e conferido no código do `main`. As páginas são as do manual. Cada item entrou pela interface do Neoveg, com nomes e desenho próprios (`AGENTS.md` §1 e §2). Todos os itens abaixo estão implementados.

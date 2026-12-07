@@ -135,3 +135,26 @@ O estudo comparativo da evolução do VEGAS Pro (das versões clássicas às mod
 | **Edição & Sequências** | Camada Moderna | Pacote `.neoveg` (ZIP) com uma entrada `.nvegseq` por sequência; abas com o nome do arquivo da sequência; importação/exportação de `.nvegseq` avulso (`sequence.import_nvegseq` / `sequence.export_nvegseq` + arrastar-e-soltar); JSON antigo continua abrindo | Implementado | `crates/neoveg_engine/src/{package,model,commands}.rs`, `crates/neoveg_ui/src/{timeline,app}.rs` |
 | **Edição & Sequências** | Camada Moderna | Projeto `.neoveg` aninhado aberto e editado em aba própria na janela do Neoveg (sessão, desfazer e mídia por aba; Salvar grava todos; propagação ao vivo em memória inclusive para projetos netos; recuperação automática cobrindo principal e abas aninhadas modificadas) | Implementado | `crates/neoveg_ui/src/{doc_tabs,app,timeline}.rs`, `crates/neoveg_engine/src/{session,recovery,media/mod,playback}.rs` |
 | **IA & Transcrição** | Camada Moderna | **Transcrição de Fala por IA e Edição pelo Texto** (modelo `Transcript`/`Segment`/`Word` em `Ticks`, detecção de silêncios, corte *ripple* pelo texto e geração de regiões de legenda com modelos Whisper baixados sob demanda fora do repositório) | Implementado (transcrição/edição offline sob demanda) | `crates/neoveg_engine/src/speech/{mod,transcript,edit,model_cache}.rs`, `crates/neoveg_ui/src/transcript_panel.rs` |
+
+---
+
+## 4. Prioridades de UI/UX (revisão de 2026-12-07)
+
+Revisão do backlog da `neoveg_ui` por impacto no trabalho diário. A comparação com o anúncio público de outro editor em Rust (página do release e README, sem ler código, §2.1) só serviu para lembrar funções. Cada item segue a semântica do VEGAS Pro.
+
+Já implementados, portanto fora do backlog: dock completo com layouts, cabeçalhos de trilha com todos os controles, régua SMPTE com o Visor de Tempo, auto-crossfade, alças de fade, ganho e opacidade, e menus de contexto de evento, trilha e régua.
+
+| Prioridade | Item | Situação |
+| --- | --- | --- |
+| **P0** | Vários pontos de envelope selecionados (`Ctrl`/`Shift`+clique, caixa), movidos e apagados juntos; duplo clique cria e puxa o ponto | Lacuna (o arraste move um ponto só) |
+| **P0** | Escopos do Auto Ripple (*trilhas afetadas*, *+ barramentos, marcadores e regiões*, *todas as trilhas*); ripple leva envelopes e keyframes de trilha | Parcial (só liga e desliga) |
+| **P0** | Impedir a suspensão do computador durante render, gravação e captura (§0) | Lacuna |
+| **P1** | Busca por digitação nas listas (Explorer, Mídia do Projeto, Efeitos de Vídeo, Transições, Geradores) | Lacuna |
+| **P1** | Seletor de Efeitos de Vídeo com presets e prévia animada | Parcial (presets existem; prévia animada, não) |
+| **P1** | Modos de composição *Dodge*, *Burn*, *Cut*, *Difference Squared* e *Custom Map* | Parcial |
+| **P1** | Mais efeitos e transições nativos, por categoria do VEGAS | Parcial (60 efeitos, 38 transições) |
+| **P1** | SVG importado como imagem | Lacuna |
+| **P2** | Câmera lenta por fluxo óptico; rastreamento planar de 4 pontos | Lacuna / parcial |
+| **P2** | Gravação de disco (DVD, VCD, CD de áudio), como em *Ferramentas › Gravar disco* | Lacuna (só a folha `.cue`) |
+| **P2** | Idiomas novos e escrita da direita para a esquerda | Parcial (6 idiomas) |
+| **P2** | Saída JSON na CLI e servidor MCP com permissão por ação | Lacuna |
