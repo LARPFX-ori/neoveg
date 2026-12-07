@@ -6,7 +6,7 @@
 
 use crate::media::MediaCache;
 use crate::model::{EnvKind, GenSpec, Id, MarkerKind, TextSpec, TrackKind};
-use crate::session::EditorSession;
+use crate::session::{EditorSession, PostEditRipple};
 use crate::time::Ticks;
 use neoveg_common::{tr, tr_args, tr_menu_path, Language, LayoutType};
 use std::collections::HashMap;
@@ -4256,6 +4256,43 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "options.auto_ripple_scope_tracks",
+        label: "Ripple automático: trilhas afetadas",
+        menu_path: "Opções/Escopo do ripple automático/Trilhas afetadas",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: always_enabled,
+        run: |s, h| {
+            s.opts.auto_ripple_scope = PostEditRipple::AffectedTracks;
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
+        id: "options.auto_ripple_scope_markers",
+        label: "Ripple automático: trilhas afetadas, barramentos, marcadores e regiões",
+        menu_path:
+            "Opções/Escopo do ripple automático/Trilhas afetadas, barramentos, marcadores e regiões",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: always_enabled,
+        run: |s, h| {
+            s.opts.auto_ripple_scope = PostEditRipple::AffectedBusesMarkers;
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
+        id: "options.auto_ripple_scope_all",
+        label: "Ripple automático: todas as trilhas, marcadores e regiões",
+        menu_path: "Opções/Escopo do ripple automático/Todas as trilhas, marcadores e regiões",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: always_enabled,
+        run: |s, h| {
+            s.opts.auto_ripple_scope = PostEditRipple::All;
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
         id: "options.ignore_grouping",
         label: "Ignorar agrupamento de eventos",
         menu_path: "Opções/Ignorar agrupamento de eventos",
@@ -5234,6 +5271,77 @@ mod tests {
         assert_eq!(s.project.event(idc).unwrap().start, secs(2));
         assert_eq!(s.project.event(id_outra).unwrap().start, secs(3));
         assert_eq!(s.project.markers[0].t, secs(3));
+    }
+
+    /// Ripple automático com escopo (VEGAS Pro, botão ▾ do Auto Ripple):
+    /// "trilhas afetadas" leva os eventos e os envelopes da trilha;
+    /// "+ marcadores" também os marcadores e regiões; "todas" também as outras
+    /// trilhas. Um passo de desfazer.
+    #[test]
+    fn ripple_automatico_respeita_o_escopo() {
+        use crate::model::{EnvKind, EnvPoint, Envelope, Region};
+        let secs = Ticks::from_secs_i64;
+        let m = midia_teste();
+        let base = || {
+            let mut p = Project::new_default();
+            let a = Event::new(&m, secs(0), secs(2));
+            let b = Event::new(&m, secs(2), secs(2));
+            let c = Event::new(&m, secs(4), secs(2));
+            let outra = Event::new(&m, secs(5), secs(1));
+            let ids = (b.id, c.id, outra.id);
+            p.media.push(m.clone());
+            p.tracks[0].events = vec![a, b, c];
+            p.tracks[1].events = vec![outra];
+            let mut env = Envelope::new(EnvKind::Volume);
+            env.points.push(EnvPoint {
+                t: secs(5),
+                ..env.points[0].clone()
+            });
+            p.tracks[0].envelopes.push(env);
+            p.markers
+                .push(Marker::new(secs(5), MarkerKind::default(), "m"));
+            p.regions.push(Region {
+                id: crate::model::new_id(),
+                start: secs(4),
+                end: secs(6),
+                label: "r".into(),
+            });
+            (p, ids)
+        };
+        let run = |scope: &str| {
+            let (p, (idb, idc, id_outra)) = base();
+            let mut s = EditorSession::new(p);
+            let mut h = HeadlessHost;
+            run_command("options.auto_ripple", &mut s, &mut h).unwrap();
+            run_command(scope, &mut s, &mut h).unwrap();
+            s.sel_events.insert(idb);
+            let undo = s.undo.len();
+            run_command("edit.delete", &mut s, &mut h).unwrap();
+            assert_eq!(s.undo.len(), undo + 1, "um passo de desfazer");
+            let ev = |id| s.project.event(id).unwrap().start;
+            let env_t = s.project.tracks[0].envelopes[0].points.last().unwrap().t;
+            (
+                ev(idc),
+                ev(id_outra),
+                env_t,
+                s.project.markers[0].t,
+                (s.project.regions[0].start, s.project.regions[0].end),
+            )
+        };
+        let (c, outra, env, mk, rg) = run("options.auto_ripple_scope_tracks");
+        assert_eq!((c, outra, env), (secs(2), secs(5), secs(3)));
+        assert_eq!(
+            (mk, rg),
+            (secs(5), (secs(4), secs(6))),
+            "marcadores e regiões ficam"
+        );
+
+        let (c, outra, _, mk, rg) = run("options.auto_ripple_scope_markers");
+        assert_eq!((c, outra), (secs(2), secs(5)), "a outra trilha fica");
+        assert_eq!((mk, rg), (secs(3), (secs(2), secs(4))));
+
+        let (c, outra, _, mk, _) = run("options.auto_ripple_scope_all");
+        assert_eq!((c, outra, mk), (secs(2), secs(3), secs(3)));
     }
 
     /// Aparar o fim de um evento para frente empurra o que vem depois
