@@ -3332,5 +3332,8 @@
   "Abre Preferências > Aparência e Layout para alternar entre os 7 temas.": "Öffnet Einstellungen > Darstellung & Layout für die 7 Designs.",
   "Plug-ins OFX e VST3": "OFX- & VST3-Plug-ins",
   "Abre o Gerenciador de Plug-ins para explorar efeitos de vídeo e áudio.": "Öffnet den Plug-in-Manager für Video- und Audioeffekte.",
-  "Não foi possível abrir o endereço: {err}": "Adresse konnte nicht geöffnet werden: {err}"
+  "Não foi possível abrir o endereço: {err}": "Adresse konnte nicht geöffnet werden: {err}",
+  "Saída principal": "Hauptausgang",
+  "Zerar picos": "Spitzen zurücksetzen",
+  "Zerar todos os indicadores de pico do console": "Alle Spitzenwertanzeigen der Mischkonsole zurücksetzen"
 }

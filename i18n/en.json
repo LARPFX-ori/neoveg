@@ -3332,5 +3332,8 @@
   "Abre Preferências > Aparência e Layout para alternar entre os 7 temas.": "Opens Preferences > Appearance & Layout to switch between the 7 themes.",
   "Plug-ins OFX e VST3": "OFX & VST3 Plug-ins",
   "Abre o Gerenciador de Plug-ins para explorar efeitos de vídeo e áudio.": "Opens the Plug-In Manager to browse video and audio effects.",
-  "Não foi possível abrir o endereço: {err}": "Could not open address: {err}"
+  "Não foi possível abrir o endereço: {err}": "Could not open address: {err}",
+  "Saída principal": "Main Output",
+  "Zerar picos": "Reset Peaks",
+  "Zerar todos os indicadores de pico do console": "Reset all console peak hold indicators"
 }

@@ -3332,5 +3332,8 @@
   "Abre Preferências > Aparência e Layout para alternar entre os 7 temas.": "Ouvre Préférences > Apparence et disposition pour choisir parmi les 7 thèmes.",
   "Plug-ins OFX e VST3": "Plug-ins OFX et VST3",
   "Abre o Gerenciador de Plug-ins para explorar efeitos de vídeo e áudio.": "Ouvre le Gestionnaire de plug-ins pour parcourir effets vidéo et audio.",
-  "Não foi possível abrir o endereço: {err}": "Impossible d'ouvrir l'adresse : {err}"
+  "Não foi possível abrir o endereço: {err}": "Impossible d'ouvrir l'adresse : {err}",
+  "Saída principal": "Sortie principale",
+  "Zerar picos": "Réinitialiser les crêtes",
+  "Zerar todos os indicadores de pico do console": "Réinitialiser tous les indicateurs de crête de la console"
 }

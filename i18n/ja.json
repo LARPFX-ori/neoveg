@@ -3332,5 +3332,8 @@
   "Abre Preferências > Aparência e Layout para alternar entre os 7 temas.": "設定の「外観とレイアウト」を開き、7種類のテーマを切り替えます。",
   "Plug-ins OFX e VST3": "OFX / VST3 プラグイン",
   "Abre o Gerenciador de Plug-ins para explorar efeitos de vídeo e áudio.": "プラグインマネージャーを開き、ビデオ・オーディオエフェクトを一覧表示します。",
-  "Não foi possível abrir o endereço: {err}": "アドレスを開けませんでした: {err}"
+  "Não foi possível abrir o endereço: {err}": "アドレスを開けませんでした: {err}",
+  "Saída principal": "メイン出力",
+  "Zerar picos": "ピークをリセット",
+  "Zerar todos os indicadores de pico do console": "コンソールのすべてのピーク表示をリセット"
 }
