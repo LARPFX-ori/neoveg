@@ -3520,5 +3520,7 @@
   "Automática": "אוטומטי",
   "Esquerda para direita (LTR)": "משמאל לימין (LTR)",
   "Direita para esquerda (RTL)": "מימין לשמאל (RTL)",
-  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "האצת קומפוזיטור, אפקטים, מעברים, Pan/Crop, תלת-ממד וצבע על GPU (wgpu)"
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "האצת קומפוזיטור, אפקטים, מעברים, Pan/Crop, תלת-ממד וצבע על GPU (wgpu)",
+  "Efeitos de mídia...": "Media FX...",
+  "Efeitos de mídia — {name}": "Media FX — {name}"
 }

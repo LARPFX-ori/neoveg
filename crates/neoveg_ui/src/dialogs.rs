@@ -3870,6 +3870,12 @@ impl App {
             FxTarget::InputBus(id) => self.project.input_bus_mut(id).map(|b| &mut b.fx),
             FxTarget::MasterAudio => Some(&mut self.project.master.fx),
             FxTarget::MasterVideo => Some(&mut self.project.master.video_fx),
+            FxTarget::Media(id) => {
+                if self.project.media(id).is_none() {
+                    return None;
+                }
+                Some(self.project.media_fx.entry(id).or_default())
+            }
         }
     }
 
@@ -3970,6 +3976,18 @@ impl App {
                 self.cursor,
                 None,
             ),
+            FxTarget::Media(id) => {
+                let Some(m) = self.project.media(id) else {
+                    self.dlg.fx_target = None;
+                    return;
+                };
+                (
+                    tr_args(lang, "Efeitos de mídia — {name}", &[("name", &m.name)]),
+                    false,
+                    Ticks::ZERO,
+                    None,
+                )
+            }
         };
         let tol = self.project.settings.frame_dur().div_i64(2);
         let fmt_local = self.fmt_time(local_t);
@@ -5180,6 +5198,10 @@ impl App {
                 *chain = chain_copy;
             }
             self.dialog_change();
+        }
+        // mídia sem efeitos não guarda cadeia vazia no projeto
+        if matches!(target, FxTarget::Media(_)) {
+            self.project.media_fx.retain(|_, v| !v.is_empty());
         }
         if !open {
             self.dlg.fx_target = None;

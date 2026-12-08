@@ -181,6 +181,7 @@ impl ProjectMediaState {
 
 enum MediaRowAction {
     AddAtCursor(Id),
+    MediaFx(Id),
     OpenTrimmer(Id),
     OpenNestedTab(Id),
     AddAsTake(Id),
@@ -808,6 +809,23 @@ impl App {
             {
                 if let Some(mid) = active_mid {
                     self.open_in_trimmer(mid);
+                }
+            }
+            let active_has_video = active_mid
+                .and_then(|mid| self.project.media(mid))
+                .is_some_and(|m| m.has_video);
+            if icons::icon_button_named(
+                ui,
+                Icon::FxSparkle,
+                tr(lang, "Efeitos de mídia..."),
+                false,
+                active_has_video,
+                &self.theme,
+            )
+            .clicked()
+            {
+                if let Some(mid) = active_mid {
+                    self.open_fx_target(crate::FxTarget::Media(mid));
                 }
             }
             if icons::icon_button_named(
@@ -1939,6 +1957,10 @@ impl App {
                 }
             });
             ui.separator();
+            if m.has_video && ui.button(tr(self.lang(), "Efeitos de mídia...")).clicked() {
+                actions.push(MediaRowAction::MediaFx(m.id));
+                ui.close_menu();
+            }
             if m.can_build_proxy() && ui.button(tr(self.lang(), "Gerar proxy de vídeo")).clicked()
             {
                 actions.push(MediaRowAction::BuildProxy(m.id));
@@ -2018,6 +2040,7 @@ impl App {
                     }
                 }
                 MediaRowAction::BuildProxy(id) => self.build_proxy_for_media(id),
+                MediaRowAction::MediaFx(id) => self.open_fx_target(crate::FxTarget::Media(id)),
                 MediaRowAction::EditGenerated(id) => self.dlg.gen_editor = Some(id),
                 MediaRowAction::OpenExternal(app, id) => {
                     self.send_to_external_app(app, None, Some(id));

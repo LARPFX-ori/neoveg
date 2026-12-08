@@ -3520,5 +3520,7 @@
   "Automática": "Automática",
   "Esquerda para direita (LTR)": "Esquerda para direita (LTR)",
   "Direita para esquerda (RTL)": "Direita para esquerda (RTL)",
-  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)"
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)",
+  "Efeitos de mídia...": "Efeitos de mídia...",
+  "Efeitos de mídia — {name}": "Efeitos de mídia — {name}"
 }

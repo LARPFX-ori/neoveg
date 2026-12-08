@@ -2829,3 +2829,43 @@ fn titulo_da_janela_so_quando_muda() {
     }
     assert_eq!(titles, 1, "título enviado só no primeiro quadro");
 }
+
+/// Media FX: a cadeia da mídia abre pela Mídia do Projeto, vale para a
+/// mídia e não deixa cadeia vazia no projeto; mídia inexistente é recusada.
+#[test]
+fn efeitos_de_midia_abrem_e_nao_guardam_cadeia_vazia() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_context(&ctx, None);
+    let mid = new_id();
+    app.project.media.push(crate::model::MediaItem {
+        id: mid,
+        name: "clipe.mp4".into(),
+        source: crate::model::MediaSource::File {
+            path: "clipe.mp4".into(),
+        },
+        duration: None,
+        has_video: true,
+        has_audio: false,
+        width: 64,
+        height: 36,
+        fps: None,
+        info: String::new(),
+        proxy_path: None,
+    });
+    assert!(app.fx_chain_mut(FxTarget::Media(new_id())).is_none());
+    app.open_fx_target(FxTarget::Media(mid));
+    assert_eq!(app.dlg.fx_target, Some(FxTarget::Media(mid)));
+    assert!(app.dlg.fx_chooser_open, "cadeia vazia abre o seletor");
+    if let Some(c) = app.fx_chain_mut(FxTarget::Media(mid)) {
+        c.push(FxInstance::new(FxKind::Sepia));
+    }
+    assert_eq!(app.project.media_fx(mid).len(), 1);
+    if let Some(c) = app.fx_chain_mut(FxTarget::Media(mid)) {
+        c.clear();
+    }
+    let _ = ctx.run(egui::RawInput::default(), |c| app.frame_ui(c));
+    assert!(
+        app.project.media_fx.is_empty(),
+        "cadeia vazia sai do projeto"
+    );
+}
