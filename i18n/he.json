@@ -3526,7 +3526,18 @@
   "Prévia automática: tocar o arquivo ao selecioná-lo": "Auto Preview: play the file when it is selected",
   "Este arquivo não tem áudio para a prévia.": "This file has no audio to preview.",
   "Prévia falhou: {err}": "Preview failed: {err}",
+  "Desligar o computador ao terminar a renderização": "Shut down the computer when rendering finishes",
+  "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.": "Saves the project's recovery copy and shuts down 60 s after a successful render.",
+  "Desligamento cancelado: a cópia de recuperação falhou ({err}).": "Shutdown canceled: the recovery copy failed ({err}).",
+  "O computador será desligado em {secs} s. Para cancelar: shutdown /a (Windows) ou shutdown -c (Linux).": "The computer will shut down in {secs} s. To cancel: shutdown /a (Windows) or shutdown -c (Linux).",
+  "Não foi possível desligar o computador: {err}": "Could not shut down the computer: {err}",
   "Mapa de deslocamento": "Displacement Map",
   "Mapa de altura": "Height Map",
-  "Mapa de relevo": "Bump Map"
+  "Mapa de relevo": "Bump Map",
+  "Compassos e batidas": "Measures & Beats",
+  "Pés e quadros 16 mm (40 quadros/pé)": "Feet & Frames 16mm (40 fpf)",
+  "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
+  "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
+  "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
 }

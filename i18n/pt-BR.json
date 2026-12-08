@@ -3526,7 +3526,18 @@
   "Prévia automática: tocar o arquivo ao selecioná-lo": "Prévia automática: tocar o arquivo ao selecioná-lo",
   "Este arquivo não tem áudio para a prévia.": "Este arquivo não tem áudio para a prévia.",
   "Prévia falhou: {err}": "Prévia falhou: {err}",
+  "Desligar o computador ao terminar a renderização": "Desligar o computador ao terminar a renderização",
+  "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.": "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.",
+  "Desligamento cancelado: a cópia de recuperação falhou ({err}).": "Desligamento cancelado: a cópia de recuperação falhou ({err}).",
+  "O computador será desligado em {secs} s. Para cancelar: shutdown /a (Windows) ou shutdown -c (Linux).": "O computador será desligado em {secs} s. Para cancelar: shutdown /a (Windows) ou shutdown -c (Linux).",
+  "Não foi possível desligar o computador: {err}": "Não foi possível desligar o computador: {err}",
   "Mapa de deslocamento": "Mapa de deslocamento",
   "Mapa de altura": "Mapa de altura",
-  "Mapa de relevo": "Mapa de relevo"
+  "Mapa de relevo": "Mapa de relevo",
+  "Compassos e batidas": "Compassos e batidas",
+  "Pés e quadros 16 mm (40 quadros/pé)": "Pés e quadros 16 mm (40 quadros/pé)",
+  "Pés e quadros 35 mm (16 quadros/pé)": "Pés e quadros 35 mm (16 quadros/pé)",
+  "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 qps)",
+  "SMPTE EBU (25 qps)": "SMPTE EBU (25 qps)",
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 qps)"
 }
