@@ -3441,5 +3441,11 @@
   "RGB + Luma": "RGB + Luma",
   "Expandir curvas de parâmetros": "Expandir curvas de parámetros",
   "Recolher curvas de parâmetros": "Contraer curvas de parámetros",
-  "Alternar quadro-chave no cursor": "Alternar fotograma clave en el cursor"
+  "Alternar quadro-chave no cursor": "Alternar fotograma clave en el cursor",
+  "Mostrar/ocultar pastas": "Mostrar/ocultar bandejas",
+  "Editar mídia gerada": "Editar medio generado",
+  "Atualizar lista de arquivos": "Actualizar lista de archivos",
+  "Graves": "Graves",
+  "Agudos": "Agudos",
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Arrastre los puntos para ajustar frecuencia y ganancia; doble clic reinicia la ganancia"
 }

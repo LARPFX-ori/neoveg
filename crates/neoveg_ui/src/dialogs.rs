@@ -4532,6 +4532,18 @@ impl App {
                                 }
                                 let specs = fx.kind.params();
                                 let fx_id = fx.id;
+                                if fx.kind == FxKind::ParametricEq {
+                                    changed |= parametric_eq_graph_ui(
+                                        ui,
+                                        fx,
+                                        specs,
+                                        local_t,
+                                        tol,
+                                        &self.theme,
+                                        lang,
+                                    );
+                                    ui.add_space(4.0);
+                                }
                                 egui::Grid::new("params").num_columns(3).show(ui, |ui| {
                                     for (pi, spec) in specs.iter().enumerate() {
                                         let Some(p) = fx.params.get_mut(pi) else {
@@ -9995,4 +10007,468 @@ mod animated_rows_tests {
             "only the animated one has a row"
         );
     }
+
+    #[test]
+    fn equalizador_moderno_mapeia_frequencia_ganho_e_curva_sem_panico() {
+        let l = 20.0;
+        let r = 320.0;
+        for f in [20.0_f32, 100.0, 1000.0, 8000.0, 20000.0] {
+            let x = eq_freq_to_x(f, l, r);
+            let back = eq_x_to_freq(x, l, r);
+            assert!(
+                ((back - f) / f).abs() < 1e-2,
+                "roundtrip de frequência falhou para {f}: {back}"
+            );
+        }
+        let top = 10.0;
+        let bot = 170.0;
+        for db in [-24.0_f32, -6.0, 0.0, 6.0, 24.0] {
+            let y = eq_db_to_y(db, top, bot);
+            let back = eq_y_to_db(y, top, bot);
+            assert!(
+                (back - db).abs() < 1e-3,
+                "roundtrip dB falhou para {db}: {back}"
+            );
+        }
+        // Com ganhos em 0 dB, resposta é plana em toda a faixa
+        let flat_eq = EqBands {
+            low_f: 100.0,
+            low_g: 0.0,
+            mid_f: 1000.0,
+            mid_g: 0.0,
+            mid_q: 1.0,
+            high_f: 8000.0,
+            high_g: 0.0,
+        };
+        assert!(parametric_eq_response_db(1000.0, flat_eq).abs() < 1e-5);
+        // Ganho positivo em médios eleva a curva em 1 kHz
+        let boost_eq = EqBands {
+            mid_g: 6.0,
+            ..flat_eq
+        };
+        let boost = parametric_eq_response_db(1000.0, boost_eq);
+        assert!(
+            (boost - 6.0).abs() < 0.1,
+            "boost esperado ~6 dB, obtido {boost}"
+        );
+
+        // Entradas hostis nunca entram em pânico nem produzem NaN
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -100.0, 0.0] {
+            assert!(eq_freq_to_x(bad, l, r).is_finite());
+            assert!(eq_x_to_freq(bad, l, r).is_finite());
+            assert!(eq_db_to_y(bad, top, bot).is_finite());
+            assert!(eq_y_to_db(bad, top, bot).is_finite());
+            let bad_eq = EqBands {
+                low_f: bad,
+                low_g: bad,
+                mid_f: bad,
+                mid_g: bad,
+                mid_q: bad,
+                high_f: bad,
+                high_g: bad,
+            };
+            assert!(parametric_eq_response_db(bad, bad_eq).is_finite());
+        }
+    }
+}
+
+const EQ_MIN_HZ: f32 = 20.0;
+const EQ_MAX_HZ: f32 = 20_000.0;
+const EQ_MAX_DB: f32 = 24.0;
+
+#[derive(Clone, Copy)]
+struct EqBands {
+    low_f: f32,
+    low_g: f32,
+    mid_f: f32,
+    mid_g: f32,
+    mid_q: f32,
+    high_f: f32,
+    high_g: f32,
+}
+
+/// Mapeia frequência logarítmica (`20 Hz..=20 kHz`) para X no gráfico de EQ (§0.4).
+fn eq_freq_to_x(hz: f32, left: f32, right: f32) -> f32 {
+    let l = if left.is_finite() { left } else { 0.0 };
+    let r = if right.is_finite() && right >= l {
+        right
+    } else {
+        l
+    };
+    let f = if hz.is_finite() {
+        hz.clamp(EQ_MIN_HZ, EQ_MAX_HZ)
+    } else {
+        1000.0
+    };
+    let lo = EQ_MIN_HZ.ln();
+    let hi = EQ_MAX_HZ.ln();
+    let t = ((f.ln() - lo) / (hi - lo)).clamp(0.0, 1.0);
+    l + t * (r - l)
+}
+
+/// Mapeia X do gráfico de EQ de volta para frequência logarítmica (`20 Hz..=20 kHz`).
+fn eq_x_to_freq(x: f32, left: f32, right: f32) -> f32 {
+    if !x.is_finite() || !left.is_finite() || !right.is_finite() || right - left <= 1e-6 {
+        return 1000.0;
+    }
+    let t = ((x - left) / (right - left)).clamp(0.0, 1.0);
+    let lo = EQ_MIN_HZ.ln();
+    let hi = EQ_MAX_HZ.ln();
+    (lo + t * (hi - lo)).exp().clamp(EQ_MIN_HZ, EQ_MAX_HZ)
+}
+
+/// Mapeia ganho (`-24..=+24 dB`) para coordenada Y no gráfico de EQ.
+fn eq_db_to_y(db: f32, top: f32, bottom: f32) -> f32 {
+    let t0 = if top.is_finite() { top } else { 0.0 };
+    let b0 = if bottom.is_finite() && bottom >= t0 {
+        bottom
+    } else {
+        t0
+    };
+    let v = if db.is_finite() {
+        db.clamp(-EQ_MAX_DB, EQ_MAX_DB)
+    } else {
+        0.0
+    };
+    let frac = ((v + EQ_MAX_DB) / (2.0 * EQ_MAX_DB)).clamp(0.0, 1.0);
+    b0 - frac * (b0 - t0)
+}
+
+/// Mapeia coordenada Y no gráfico de EQ de volta para ganho (`-24..=+24 dB`).
+fn eq_y_to_db(y: f32, top: f32, bottom: f32) -> f32 {
+    if !y.is_finite() || !top.is_finite() || !bottom.is_finite() || bottom - top <= 1e-6 {
+        return 0.0;
+    }
+    let frac = ((bottom - y) / (bottom - top)).clamp(0.0, 1.0);
+    (-EQ_MAX_DB + frac * 2.0 * EQ_MAX_DB).clamp(-EQ_MAX_DB, EQ_MAX_DB)
+}
+
+/// Contribuição individual em dB de cada banda (Low Shelf, Peaking, High Shelf).
+fn eq_band_responses_db(hz: f32, eq: EqBands) -> [f32; 3] {
+    let f = if hz.is_finite() {
+        hz.clamp(EQ_MIN_HZ, EQ_MAX_HZ)
+    } else {
+        1000.0
+    };
+    let lf = if eq.low_f.is_finite() {
+        eq.low_f.clamp(EQ_MIN_HZ, 4000.0)
+    } else {
+        100.0
+    };
+    let lg = if eq.low_g.is_finite() {
+        eq.low_g.clamp(-EQ_MAX_DB, EQ_MAX_DB)
+    } else {
+        0.0
+    };
+    let mf = if eq.mid_f.is_finite() {
+        eq.mid_f.clamp(EQ_MIN_HZ, EQ_MAX_HZ)
+    } else {
+        1000.0
+    };
+    let mg = if eq.mid_g.is_finite() {
+        eq.mid_g.clamp(-EQ_MAX_DB, EQ_MAX_DB)
+    } else {
+        0.0
+    };
+    let mq = if eq.mid_q.is_finite() {
+        eq.mid_q.clamp(0.1, 10.0)
+    } else {
+        1.0
+    };
+    let hf = if eq.high_f.is_finite() {
+        eq.high_f.clamp(200.0, EQ_MAX_HZ)
+    } else {
+        8000.0
+    };
+    let hg = if eq.high_g.is_finite() {
+        eq.high_g.clamp(-EQ_MAX_DB, EQ_MAX_DB)
+    } else {
+        0.0
+    };
+
+    let low_ratio = (f / lf).clamp(1e-4, 1e4);
+    let low_db = lg / (1.0 + low_ratio * low_ratio);
+
+    let oct = (f / mf).ln() / std::f32::consts::LN_2;
+    let bw = (1.0 / mq).clamp(0.1, 6.0);
+    let mid_db = mg * (-0.5 * (oct / (0.65 * bw)).powi(2)).exp();
+
+    let high_ratio = (hf / f).clamp(1e-4, 1e4);
+    let high_db = hg / (1.0 + high_ratio * high_ratio);
+
+    [low_db, mid_db, high_db]
+}
+
+/// Resposta composta em dB do EQ Paramétrico de 3 bandas.
+fn parametric_eq_response_db(hz: f32, eq: EqBands) -> f32 {
+    let [a, b, c] = eq_band_responses_db(hz, eq);
+    (a + b + c).clamp(-EQ_MAX_DB, EQ_MAX_DB)
+}
+
+/// Gráfico interativo de resposta de frequência para `FxKind::ParametricEq`
+/// inspirado no *Modern Equalizer* do VEGAS Pro 2026: grade logarítmica
+/// `20 Hz–20 kHz`, preenchimento por banda, curva composta branca e nós
+/// coloridos arrastáveis (duplo clique zera o ganho da banda).
+fn parametric_eq_graph_ui(
+    ui: &mut egui::Ui,
+    fx: &mut FxInstance,
+    specs: &[ParamSpec],
+    local_t: Ticks,
+    tol: Ticks,
+    theme: &crate::theme::ThemeColors,
+    lang: Language,
+) -> bool {
+    if fx.params.len() < 7 || specs.len() < 7 {
+        return false;
+    }
+    let mut low_f = fx.params[0].eval(local_t);
+    let mut low_g = fx.params[1].eval(local_t);
+    let mut mid_f = fx.params[2].eval(local_t);
+    let mut mid_g = fx.params[3].eval(local_t);
+    let mid_q = fx.params[4].eval(local_t);
+    let mut high_f = fx.params[5].eval(local_t);
+    let mut high_g = fx.params[6].eval(local_t);
+
+    let w = ui.available_width().clamp(220.0, 560.0);
+    let h = 166.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
+    let plot = Rect::from_min_max(
+        pos2(rect.left() + 34.0, rect.top() + 8.0),
+        pos2(rect.right() - 8.0, rect.bottom() - 18.0),
+    );
+    let drag_id = ui.make_persistent_id(("eq_drag_band", fx.id));
+    let mut active_band: Option<usize> = ui.data(|d| d.get_temp(drag_id));
+    let mut changed = false;
+
+    let band_colors = [
+        Color32::from_rgb(232, 82, 82),  // Graves (Low Shelf)
+        Color32::from_rgb(112, 214, 92), // Médios (Peaking)
+        Color32::from_rgb(76, 178, 240), // Agudos (High Shelf)
+    ];
+    let band_names = [tr(lang, "Graves"), tr(lang, "Médios"), tr(lang, "Agudos")];
+    let nodes = [
+        (
+            eq_freq_to_x(low_f, plot.left(), plot.right()),
+            eq_db_to_y(low_g, plot.top(), plot.bottom()),
+        ),
+        (
+            eq_freq_to_x(mid_f, plot.left(), plot.right()),
+            eq_db_to_y(mid_g, plot.top(), plot.bottom()),
+        ),
+        (
+            eq_freq_to_x(high_f, plot.left(), plot.right()),
+            eq_db_to_y(high_g, plot.top(), plot.bottom()),
+        ),
+    ];
+
+    if resp.drag_started() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            active_band = nodes
+                .iter()
+                .enumerate()
+                .map(|(i, &(nx, ny))| (i, (nx - pos.x).hypot(ny - pos.y)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, d)| *d <= 18.0)
+                .map(|(i, _)| i);
+            ui.data_mut(|d| d.insert_temp(drag_id, active_band));
+        }
+    }
+    if resp.dragged() {
+        if let (Some(bi), Some(pos)) = (active_band, resp.interact_pointer_pos()) {
+            let new_f = eq_x_to_freq(pos.x, plot.left(), plot.right());
+            let new_g = eq_y_to_db(pos.y, plot.top(), plot.bottom());
+            match bi {
+                0 => {
+                    low_f = new_f.clamp(specs[0].min, specs[0].max);
+                    low_g = new_g.clamp(specs[1].min, specs[1].max);
+                    fx.params[0].edit_at(local_t, low_f, tol);
+                    fx.params[1].edit_at(local_t, low_g, tol);
+                    changed = true;
+                }
+                1 => {
+                    mid_f = new_f.clamp(specs[2].min, specs[2].max);
+                    mid_g = new_g.clamp(specs[3].min, specs[3].max);
+                    fx.params[2].edit_at(local_t, mid_f, tol);
+                    fx.params[3].edit_at(local_t, mid_g, tol);
+                    changed = true;
+                }
+                2 => {
+                    high_f = new_f.clamp(specs[5].min, specs[5].max);
+                    high_g = new_g.clamp(specs[6].min, specs[6].max);
+                    fx.params[5].edit_at(local_t, high_f, tol);
+                    fx.params[6].edit_at(local_t, high_g, tol);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        ui.data_mut(|d| d.insert_temp::<Option<usize>>(drag_id, None));
+    }
+    if resp.double_clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            if let Some((bi, _)) = nodes
+                .iter()
+                .enumerate()
+                .map(|(i, &(nx, ny))| (i, (nx - pos.x).hypot(ny - pos.y)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, d)| *d <= 18.0)
+            {
+                let g_idx = match bi {
+                    0 => 1,
+                    1 => 3,
+                    _ => 6,
+                };
+                fx.params[g_idx].edit_at(local_t, 0.0, tol);
+                changed = true;
+            }
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 2.0, Color32::from_rgb(16, 17, 20));
+        p.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(1.0_f32, theme.border),
+            StrokeKind::Inside,
+        );
+
+        let grid_col = Color32::from_rgba_unmultiplied(140, 145, 155, 34);
+        let font = egui::FontId::monospace(8.0);
+        // Grade vertical logarítmica de frequência
+        for hz in [
+            30.0_f32, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 15000.0,
+        ] {
+            let x = eq_freq_to_x(hz, plot.left(), plot.right());
+            p.line_segment(
+                [pos2(x, plot.top()), pos2(x, plot.bottom())],
+                Stroke::new(1.0_f32, grid_col),
+            );
+        }
+        for (hz, lbl) in [
+            (100.0_f32, "100 Hz"),
+            (1000.0, "1000 Hz"),
+            (10000.0, "10000 Hz"),
+        ] {
+            let x = eq_freq_to_x(hz, plot.left(), plot.right());
+            p.text(
+                pos2(x, rect.bottom() - 8.0),
+                egui::Align2::CENTER_CENTER,
+                lbl,
+                font.clone(),
+                theme.text_muted,
+            );
+        }
+
+        // Grade horizontal de ganho em dB
+        for db in [-18, -12, -6, 0, 6, 12, 18] {
+            let y = eq_db_to_y(db as f32, plot.top(), plot.bottom());
+            let stroke = if db == 0 {
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(200, 205, 215, 95))
+            } else {
+                Stroke::new(1.0_f32, grid_col)
+            };
+            p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], stroke);
+            p.text(
+                pos2(plot.left() - 4.0, y),
+                egui::Align2::RIGHT_CENTER,
+                format!("{db:+} dB"),
+                font.clone(),
+                theme.text_muted,
+            );
+        }
+
+        let samples: usize = 96;
+        let zero_y = eq_db_to_y(0.0, plot.top(), plot.bottom());
+        let mut sum_pts = Vec::with_capacity(samples + 1);
+        let mut band_pts = [
+            Vec::with_capacity(samples + 1),
+            Vec::with_capacity(samples + 1),
+            Vec::with_capacity(samples + 1),
+        ];
+        let eq_bands = EqBands {
+            low_f,
+            low_g,
+            mid_f,
+            mid_g,
+            mid_q,
+            high_f,
+            high_g,
+        };
+        for s in 0..=samples {
+            let x = plot.left() + (s as f32 / samples as f32) * plot.width();
+            let hz = eq_x_to_freq(x, plot.left(), plot.right());
+            let b = eq_band_responses_db(hz, eq_bands);
+            for (pts, &db) in band_pts.iter_mut().zip(&b) {
+                pts.push(pos2(x, eq_db_to_y(db, plot.top(), plot.bottom())));
+            }
+            let sum_db = parametric_eq_response_db(hz, eq_bands);
+            sum_pts.push(pos2(x, eq_db_to_y(sum_db, plot.top(), plot.bottom())));
+        }
+
+        // Preenchimento translúcido por banda entre a curva e a linha 0 dB
+        for (bi, pts) in band_pts.iter().enumerate() {
+            let col = band_colors[bi];
+            let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 36);
+            for w_pair in pts.windows(2) {
+                let a = w_pair[0];
+                let b = w_pair[1];
+                if (a.y - zero_y).abs() < 0.5 && (b.y - zero_y).abs() < 0.5 {
+                    continue;
+                }
+                p.add(egui::Shape::convex_polygon(
+                    vec![pos2(a.x, zero_y), a, b, pos2(b.x, zero_y)],
+                    fill,
+                    Stroke::NONE,
+                ));
+            }
+            p.add(egui::Shape::line(
+                pts.clone(),
+                Stroke::new(1.0_f32, col.gamma_multiply(0.55)),
+            ));
+        }
+
+        // Curva composta branca de destaque
+        p.add(egui::Shape::line(
+            sum_pts,
+            Stroke::new(2.0_f32, Color32::from_rgb(240, 242, 248)),
+        ));
+
+        // Nós coloridos arrastáveis de cada banda
+        let live_nodes = [(low_f, low_g), (mid_f, mid_g), (high_f, high_g)];
+        for (bi, &(bf, bg)) in live_nodes.iter().enumerate() {
+            let c = pos2(
+                eq_freq_to_x(bf, plot.left(), plot.right()),
+                eq_db_to_y(bg, plot.top(), plot.bottom()),
+            );
+            let col = band_colors[bi];
+            let is_active = active_band == Some(bi);
+            p.circle_filled(
+                c,
+                if is_active { 6.0 } else { 5.0 },
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 210),
+            );
+            p.circle_stroke(
+                c,
+                if is_active { 6.0 } else { 5.0 },
+                Stroke::new(1.5_f32, Color32::WHITE),
+            );
+            p.text(
+                pos2(c.x, (c.y - 11.0).max(plot.top() + 6.0)),
+                egui::Align2::CENTER_CENTER,
+                band_names[bi],
+                egui::FontId::proportional(9.0),
+                col,
+            );
+        }
+    }
+
+    let _ = resp.on_hover_text(tr(
+        lang,
+        "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho",
+    ));
+    changed
 }

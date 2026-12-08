@@ -281,6 +281,30 @@ fn thumb_time(spec: &GenSpec) -> f64 {
     }
 }
 
+/// Compõe pixels com transparência (`a < 255`) sobre um tabuleiro alfa escuro
+/// no padrão do VEGAS Pro, mantendo miniaturas opacas inalteradas.
+pub(crate) fn composite_over_checkerboard(rgba: &mut [u8], w: usize, h: usize) {
+    if w == 0 || h == 0 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+        return;
+    }
+    let has_alpha = rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 250);
+    if !has_alpha {
+        return;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let a = rgba[idx + 3] as u32;
+            let bg: u32 = if ((x / 8) + (y / 8)) % 2 == 0 { 54 } else { 74 };
+            let inv = 255 - a;
+            rgba[idx] = ((rgba[idx] as u32 * a + bg * inv) / 255) as u8;
+            rgba[idx + 1] = ((rgba[idx + 1] as u32 * a + bg * inv) / 255) as u8;
+            rgba[idx + 2] = ((rgba[idx + 2] as u32 * a + bg * inv) / 255) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+}
+
 /// Miniatura de um preset (RGBA 8 bits), usada pela thread e pelos testes.
 pub(crate) fn render_thumb(spec: &GenSpec, fonts: &generate::Fonts) -> egui::ColorImage {
     let img = generate::render(
@@ -291,7 +315,9 @@ pub(crate) fn render_thumb(spec: &GenSpec, fonts: &generate::Fonts) -> egui::Col
         fonts,
     );
     let size = [img.width() as usize, img.height() as usize];
-    egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())
+    let mut raw = img.into_raw();
+    composite_over_checkerboard(&mut raw, size[0], size[1]);
+    egui::ColorImage::from_rgba_unmultiplied(size, &raw)
 }
 
 /// Estado da janela Geradores de Mídia.
@@ -873,5 +899,25 @@ mod tests {
         });
         assert!((thumb_time(&spec) - 5.0).abs() < 1e-9);
         assert_eq!(thumb_time(&GenSpec::ColorBars), 0.0);
+    }
+
+    #[test]
+    fn tabuleiro_alfa_compoe_transparencia_e_preserva_opacos() {
+        // Imagem opaca não é alterada
+        let mut opaque = vec![10, 20, 30, 255, 40, 50, 60, 255];
+        let orig = opaque.clone();
+        composite_over_checkerboard(&mut opaque, 2, 1);
+        assert_eq!(opaque, orig);
+
+        // Imagem transparente ganha tabuleiro alternado opaco
+        let mut trans = vec![0u8; 16 * 8 * 4];
+        composite_over_checkerboard(&mut trans, 16, 8);
+        assert_eq!(trans[3], 255);
+        assert_ne!(trans[0], trans[8 * 4]);
+
+        // Buffer curto ou dimensões nulas nunca entram em pânico
+        let mut empty = vec![];
+        composite_over_checkerboard(&mut empty, 0, 0);
+        composite_over_checkerboard(&mut empty, 10, 10);
     }
 }

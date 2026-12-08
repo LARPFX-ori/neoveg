@@ -3441,5 +3441,11 @@
   "RGB + Luma": "RGB + Luma",
   "Expandir curvas de parâmetros": "Parameterkurven erweitern",
   "Recolher curvas de parâmetros": "Parameterkurven einklappen",
-  "Alternar quadro-chave no cursor": "Keyframe am Cursor umschalten"
+  "Alternar quadro-chave no cursor": "Keyframe am Cursor umschalten",
+  "Mostrar/ocultar pastas": "Bins ein-/ausblenden",
+  "Editar mídia gerada": "Generierte Medien bearbeiten",
+  "Atualizar lista de arquivos": "Dateiliste aktualisieren",
+  "Graves": "Tiefen",
+  "Agudos": "Höhen",
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Punkte ziehen für Frequenz und Pegel; Doppelklick setzt Pegel zurück"
 }
