@@ -468,7 +468,6 @@ impl MfVideoReader {
         let path_owned = path.to_path_buf();
         let w = info.width;
         let h = info.height;
-        let mut stride = info.stride;
         let frame_hns = (HNS_PER_SEC as f64 / info.fps.as_f64().max(1.0)).round() as i64;
 
         let handle = std::thread::Builder::new()
@@ -488,7 +487,7 @@ impl MfVideoReader {
                         return;
                     }
                 };
-                stride = negotiated.stride;
+                let mut stride = negotiated.stride;
                 let _ = init_tx.send(Ok(()));
 
                 let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
