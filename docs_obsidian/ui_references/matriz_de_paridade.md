@@ -152,9 +152,9 @@ Já implementados, portanto fora do backlog: dock completo com layouts, cabeçal
 | **P1** | Busca por digitação nas listas (Explorer, Mídia do Projeto, Efeitos de Vídeo, Transições, Geradores) | Implementado (PR #314) |
 | **P1** | Seletor de Efeitos de Vídeo com presets e prévia animada | Implementado (`fx_browser.rs` `hover_anim` + presets) |
 | **P1** | Modos de composição *Dodge*, *Burn*, *Cut*, *Difference Squared* e *Custom Map* | Implementado (*Dodge*, *Burn*, *Cut*, *Difference Squared* no PR #315) |
-| **P1** | Mais efeitos e transições nativos, por categoria do VEGAS | Implementado (72 efeitos de vídeo, 50 transições nativas) |
+| **P1** | Mais efeitos e transições nativos, por categoria do VEGAS | Implementado (72 efeitos de vídeo, 50 transições nativas, PR #320) |
 | **P1** | SVG importado como imagem | Implementado (PR #316) |
-| **P2** | Câmera lenta por fluxo óptico; rastreamento planar de 4 pontos | Lacuna / parcial |
-| **P2** | Gravação de disco (DVD, VCD, CD de áudio), como em *Ferramentas › Gravar disco* | Lacuna (só a folha `.cue`) |
-| **P2** | Idiomas novos e escrita da direita para a esquerda | Parcial (6 idiomas) |
-| **P2** | Saída JSON na CLI e servidor MCP com permissão por ação | Lacuna |
+| **P2** | Câmera lenta por fluxo óptico; rastreamento planar de 4 pontos | Implementado (`VideoResampleMode::OpticalFlow`, `planar_track.rs` / Corner Pin, PR #321) |
+| **P2** | Gravação de disco (DVD, VCD, CD de áudio), como em *Ferramentas › Gravar disco* | Implementado (`disc.rs`, ISO 9660 nativo, `tools.burn_disc`, PR #322) |
+| **P2** | Idiomas novos e escrita da direita para a esquerda | Implementado (10 idiomas — `it`, `zh-CN`, `ar`, `he` —, `TextDirection` + shaping árabe e fallbacks RTL/CJK, PR #323) |
+| **P2** | Saída JSON na CLI e servidor MCP com permissão por ação | Implementado (`--json`, `--inspect`, `--mcp` + `--mcp-allow`, PR #324) |
