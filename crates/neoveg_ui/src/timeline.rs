@@ -31,11 +31,11 @@ const MARKER_H: f32 = 18.0;
 const RULER_H: f32 = 22.0;
 const TOP_H: f32 = LOOP_H + MARKER_H + RULER_H;
 const TRACK_FOOTER_H: f32 = 26.0;
-const STATUS_BAR_H: f32 = 22.0;
+const STATUS_BAR_H: f32 = 20.0;
 const BOTTOM_BARS_H: f32 = TRACK_FOOTER_H + STATUS_BAR_H;
 const EDGE_PX: f32 = 5.0;
-const DOC_TAB_H: f32 = 22.0;
-const SEQ_TAB_H: f32 = 22.0;
+const DOC_TAB_H: f32 = 20.0;
+const SEQ_TAB_H: f32 = 20.0;
 /// Recuo vertical do título do evento abaixo da linha de opacidade/ganho no topo.
 const EVENT_TITLE_TOP_PAD: f32 = 5.5;
 
@@ -3697,6 +3697,18 @@ impl App {
                 );
             }
             let use_gutter = h >= 42.0;
+            if indent > 0.0 {
+                // Faixa vertical recuada de grupo/pasta à esquerda do número da trilha (VEGAS Pro)
+                let margin_r = Rect::from_min_size(r.min, vec2(indent, h));
+                painter.rect_filled(margin_r, 0.0, self.theme.extreme_bg);
+                painter.line_segment(
+                    [
+                        pos2(margin_r.right(), r.top()),
+                        pos2(margin_r.right(), r.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, self.theme.border),
+                );
+            }
             let gutter_col = shade(
                 self.track_rgb(track.color),
                 if selected { 1.05 } else { 0.88 },
@@ -4332,14 +4344,26 @@ impl App {
                     let t = &mut self.project.tracks[ti];
                     let am = t.automation_mode;
                     if kind == TrackKind::Audio {
-                        ui.label(egui::RichText::new(tr(lang, "Vol")).small());
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}: {:+.1} dB",
+                                tr(lang, "Vol"),
+                                t.volume_db
+                            ))
+                            .small()
+                            .monospace(),
+                        );
+                        let slider_w = (ui.available_width() - 4.0).clamp(44.0, 140.0);
                         let before_db = t.volume_db;
-                        let r = ui.add(
-                            egui::Slider::new(&mut t.volume_db, -60.0..=12.0)
-                                .show_value(true)
-                                .suffix(" dB")
-                                .fixed_decimals(1)
-                                .trailing_fill(true),
+                        let r = vegas_track_level_slider(
+                            ui,
+                            ui.id().with(("th_vol", tid)),
+                            &mut t.volume_db,
+                            -60.0,
+                            12.0,
+                            Some(0.0),
+                            slider_w,
+                            &theme_hdr,
                         );
                         if slider_moved_by_other_button(ui, &r) {
                             t.volume_db = before_db;
@@ -4361,14 +4385,23 @@ impl App {
                         }
                         changed_track |= r.changed() || r.double_clicked();
                     } else {
-                        ui.label(egui::RichText::new(tr(lang, "Nível")).small());
                         let mut pct = t.opacity * 100.0;
+                        ui.label(
+                            egui::RichText::new(format!("{}: {:.1}%", tr(lang, "Nível"), pct))
+                                .small()
+                                .monospace(),
+                        );
+                        let slider_w = (ui.available_width() - 28.0).clamp(44.0, 130.0);
                         let before_pct = pct;
-                        let r = ui.add(
-                            egui::Slider::new(&mut pct, 0.0..=100.0)
-                                .suffix(" %")
-                                .fixed_decimals(0)
-                                .trailing_fill(true),
+                        let r = vegas_track_level_slider(
+                            ui,
+                            ui.id().with(("th_lvl", tid)),
+                            &mut pct,
+                            0.0,
+                            100.0,
+                            None,
+                            slider_w,
+                            &theme_hdr,
                         );
                         if slider_moved_by_other_button(ui, &r) {
                             pct = before_pct;
@@ -4376,7 +4409,11 @@ impl App {
                         if r.drag_started() {
                             want_checkpoint = true;
                         }
-                        if r.changed() {
+                        if r.double_clicked() {
+                            pct = 100.0;
+                            t.opacity = 1.0;
+                            changed_track = true;
+                        } else if r.changed() {
                             t.opacity = pct / 100.0;
                             changed_track = true;
                         }
@@ -4440,9 +4477,23 @@ impl App {
                 child.horizontal(|ui| {
                     let t = &mut self.project.tracks[ti];
                     let am = t.automation_mode;
-                    ui.label(egui::RichText::new(tr(lang, "Pan")).small());
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}: {}",
+                            tr(lang, "Pan"),
+                            EnvKind::Pan.format(t.pan)
+                        ))
+                        .small(),
+                    );
+                    let pan_w = (ui.available_width() - 72.0).clamp(40.0, 110.0);
                     let before_pan = t.pan;
-                    let r = ui.add(egui::Slider::new(&mut t.pan, -1.0..=1.0).show_value(false));
+                    let r = vegas_track_pan_slider(
+                        ui,
+                        ui.id().with(("th_pan", tid)),
+                        &mut t.pan,
+                        pan_w,
+                        &theme_hdr,
+                    );
                     if slider_moved_by_other_button(ui, &r) {
                         t.pan = before_pan;
                     }
@@ -4459,7 +4510,6 @@ impl App {
                         auto_released = true;
                     }
                     changed_track |= r.changed() || r.double_clicked();
-                    ui.label(egui::RichText::new(EnvKind::Pan.format(t.pan)).small());
                     {
                         let bus_list: Vec<(Id, String)> = self
                             .project
@@ -10569,4 +10619,217 @@ mod slider_button_tests {
             "alça de ganho ({gain_y}) não pode cortar o título ({title_top})"
         );
     }
+
+    #[test]
+    fn vegas_track_sliders_mapeiam_valores_sem_panico() {
+        let l = 10.0;
+        let r = 110.0;
+        for v in [-60.0_f32, -12.0, 0.0, 12.0] {
+            let x = super::vegas_h_val_to_x(v, -60.0, 12.0, l, r);
+            let back = super::vegas_h_x_to_val(x, -60.0, 12.0, l, r);
+            assert!((back - v).abs() < 1e-3, "roundtrip falhou para {v}: {back}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -999.0, 999.0] {
+            let x = super::vegas_h_val_to_x(bad, -1.0, 1.0, l, r);
+            assert!(x.is_finite() && (l..=r).contains(&x));
+            let v = super::vegas_h_x_to_val(bad, -1.0, 1.0, l, r);
+            assert!(v.is_finite() && (-1.0..=1.0).contains(&v));
+        }
+        assert_eq!(super::vegas_h_x_to_val(50.0, 0.0, 100.0, 10.0, 10.0), 50.0);
+    }
+}
+
+/// Mapeia valor em `[min, max]` para coordenada X de um controle horizontal do VEGAS (§0.4).
+pub(crate) fn vegas_h_val_to_x(
+    val: f32,
+    min: f32,
+    max: f32,
+    rail_left: f32,
+    rail_right: f32,
+) -> f32 {
+    let l = if rail_left.is_finite() {
+        rail_left
+    } else {
+        0.0
+    };
+    let r = if rail_right.is_finite() && rail_right >= l {
+        rail_right
+    } else {
+        l
+    };
+    let span = max - min;
+    let t =
+        if val.is_finite() && min.is_finite() && max.is_finite() && span.is_finite() && span > 1e-6
+        {
+            ((val - min) / span).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+    l + t * (r - l)
+}
+
+/// Mapeia coordenada X de volta para `[min, max]` (§0.4).
+pub(crate) fn vegas_h_x_to_val(x: f32, min: f32, max: f32, rail_left: f32, rail_right: f32) -> f32 {
+    let lo = if min.is_finite() { min } else { 0.0 };
+    let hi = if max.is_finite() && max >= lo {
+        max
+    } else {
+        lo
+    };
+    if !x.is_finite()
+        || !rail_left.is_finite()
+        || !rail_right.is_finite()
+        || rail_right - rail_left <= 1e-6
+    {
+        return (lo + hi) * 0.5;
+    }
+    let t = ((x - rail_left) / (rail_right - rail_left)).clamp(0.0, 1.0);
+    (lo + t * (hi - lo)).clamp(lo, hi)
+}
+
+/// Controle horizontal de Nível/Volume no estilo VEGAS Pro: trilho fino escuro e
+/// manopla retangular clara `[||]` (responde apenas ao botão esquerdo).
+#[allow(clippy::too_many_arguments)]
+fn vegas_track_level_slider(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    val: &mut f32,
+    min: f32,
+    max: f32,
+    unity_mark: Option<f32>,
+    width: f32,
+    theme: &crate::theme::ThemeColors,
+) -> egui::Response {
+    let w = width.max(28.0);
+    let (rect, base_resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click_and_drag());
+    let mut resp = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .union(base_resp);
+    let pad_x = 6.0_f32.min((w * 0.25).max(1.0));
+    let rl = rect.left() + pad_x;
+    let rr = (rect.right() - pad_x).max(rl + 1.0);
+
+    if resp.dragged_by(egui::PointerButton::Primary) {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let next = vegas_h_x_to_val(pos.x, min, max, rl, rr);
+            if (next - *val).abs() > 1e-4 {
+                *val = next;
+                resp.mark_changed();
+            }
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let cy = rect.center().y;
+        let rail = Rect::from_min_max(pos2(rl, cy - 1.5), pos2(rr, cy + 1.5));
+        p.rect_filled(rail, 1.0, theme.extreme_bg);
+        p.rect_stroke(
+            rail,
+            1.0,
+            Stroke::new(1.0_f32, theme.border),
+            StrokeKind::Inside,
+        );
+        if let Some(u) = unity_mark {
+            let ux = vegas_h_val_to_x(u, min, max, rl, rr);
+            p.line_segment(
+                [pos2(ux, cy - 5.0), pos2(ux, cy + 5.0)],
+                Stroke::new(1.0_f32, theme.text_muted.gamma_multiply(0.65)),
+            );
+        }
+        let tx = vegas_h_val_to_x(*val, min, max, rl, rr);
+        let fill = if resp.dragged() || resp.hovered() {
+            Color32::from_rgb(245, 245, 248)
+        } else {
+            Color32::from_rgb(222, 224, 228)
+        };
+        let knob = Rect::from_center_size(pos2(tx, cy), vec2(10.0, 13.0));
+        p.rect_filled(knob, 1.0, fill);
+        p.rect_stroke(
+            knob,
+            1.0,
+            Stroke::new(1.0_f32, Color32::from_rgb(26, 28, 32)),
+            StrokeKind::Inside,
+        );
+        let grip = Stroke::new(1.0_f32, Color32::from_rgb(56, 58, 64));
+        p.line_segment(
+            [
+                pos2(tx - 1.5, knob.top() + 2.5),
+                pos2(tx - 1.5, knob.bottom() - 2.5),
+            ],
+            grip,
+        );
+        p.line_segment(
+            [
+                pos2(tx + 1.5, knob.top() + 2.5),
+                pos2(tx + 1.5, knob.bottom() - 2.5),
+            ],
+            grip,
+        );
+    }
+    resp
+}
+
+/// Controle horizontal de Pan no estilo VEGAS Pro: trilho fino escuro e ponteiro
+/// triangular `▼` (responde apenas ao botão esquerdo).
+fn vegas_track_pan_slider(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    pan: &mut f32,
+    width: f32,
+    theme: &crate::theme::ThemeColors,
+) -> egui::Response {
+    let w = width.max(28.0);
+    let (rect, base_resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click_and_drag());
+    let mut resp = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .union(base_resp);
+    let pad_x = 5.0_f32.min((w * 0.25).max(1.0));
+    let rl = rect.left() + pad_x;
+    let rr = (rect.right() - pad_x).max(rl + 1.0);
+
+    if resp.dragged_by(egui::PointerButton::Primary) {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let next = vegas_h_x_to_val(pos.x, -1.0, 1.0, rl, rr);
+            if (next - *pan).abs() > 1e-4 {
+                *pan = next;
+                resp.mark_changed();
+            }
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let cy = rect.center().y + 1.5;
+        let rail = Rect::from_min_max(pos2(rl, cy - 1.5), pos2(rr, cy + 1.5));
+        p.rect_filled(rail, 1.0, theme.extreme_bg);
+        p.rect_stroke(
+            rail,
+            1.0,
+            Stroke::new(1.0_f32, theme.border),
+            StrokeKind::Inside,
+        );
+        let cx = vegas_h_val_to_x(0.0, -1.0, 1.0, rl, rr);
+        p.line_segment(
+            [pos2(cx, cy - 3.0), pos2(cx, cy + 3.0)],
+            Stroke::new(1.0_f32, theme.text_muted.gamma_multiply(0.55)),
+        );
+        let tx = vegas_h_val_to_x(*pan, -1.0, 1.0, rl, rr);
+        let fill = if resp.dragged() || resp.hovered() {
+            Color32::from_rgb(248, 248, 250)
+        } else {
+            Color32::from_rgb(228, 230, 234)
+        };
+        let tri = vec![
+            pos2(tx - 4.5, cy - 5.0),
+            pos2(tx + 4.5, cy - 5.0),
+            pos2(tx, cy + 1.0),
+        ];
+        p.add(Shape::convex_polygon(
+            tri,
+            fill,
+            Stroke::new(1.0_f32, Color32::from_rgb(26, 28, 32)),
+        ));
+    }
+    resp
 }

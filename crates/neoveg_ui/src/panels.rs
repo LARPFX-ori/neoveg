@@ -2202,44 +2202,36 @@ impl App {
 
     fn master_bus_controls(&mut self, ui: &mut egui::Ui, tall_dock: bool) {
         let lang = self.lang();
+        let theme = self.theme.clone();
         let mut changed = false;
         let mut monitor_changed = false;
+
+        // Barra superior de ícones do Master Bus no formato VEGAS Pro:
+        // Propriedades do projeto, Mono, Dim (-20 dB) e Barramento Preview.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            if ui
-                .small_button("fx")
-                .on_hover_text(tr(lang, "Efeitos do Master Bus (áudio)"))
+            if icons::small_icon_button(ui, Icon::GearProps, None, false, &theme)
+                .on_hover_text(tr(lang, "Propriedades do projeto..."))
                 .clicked()
             {
-                self.open_fx_target(FxTarget::MasterAudio);
+                self.exec_cmd(None, "file.project_props");
             }
-            if ui
+            let mono_btn = ui
                 .selectable_label(self.master_mono, "Mono")
-                .on_hover_text(tr(lang, "Downmix Stereo -> Mono na monitoração"))
-                .clicked()
-            {
+                .on_hover_text(tr(lang, "Downmix Stereo -> Mono na monitoração"));
+            if mono_btn.clicked() {
                 self.master_mono = !self.master_mono;
                 monitor_changed = true;
             }
-            if ui
+            let dim_btn = ui
                 .selectable_label(self.master_dim, "Dim")
                 .on_hover_text(tr(
                     lang,
                     "Atenuar saída de monitoração em -20 dB (Dim Output)",
-                ))
-                .clicked()
-            {
+                ));
+            if dim_btn.clicked() {
                 self.master_dim = !self.master_dim;
                 monitor_changed = true;
-            }
-            if ui
-                .selectable_label(self.project.master.mute, "M")
-                .on_hover_text(tr(lang, "Silenciar Master Bus (Mute)"))
-                .clicked()
-            {
-                self.checkpoint();
-                self.project.master.mute = !self.project.master.mute;
-                changed = true;
             }
             if tall_dock {
                 let pv_btn = icons::small_icon_button(
@@ -2247,7 +2239,7 @@ impl App {
                     Icon::BusTrack,
                     None,
                     self.master_show_preview_bus,
-                    &self.theme,
+                    &theme,
                 );
                 pv_btn.widget_info(|| {
                     egui::WidgetInfo::labeled(
@@ -2267,33 +2259,21 @@ impl App {
                 }
             }
         });
-        if monitor_changed {
-            self.sync_master_monitor_audio();
-        }
-        // Medidores: fader, canal L, escala e canal R formam um grupo centrado
-        // na largura do painel e com a altura do painel, como no console do
-        // VEGAS Pro. Antes o grupo ficava colado à esquerda e, num painel alto,
-        // parava em 240 px e deixava o resto do painel vazio.
-        let vis_h = (ui.clip_rect().bottom() - ui.cursor().top()).max(110.0);
-        let meter_h = if tall_dock {
-            (ui.available_height().min(vis_h) - MASTER_BOTTOM_ROWS_H).max(36.0)
-        } else {
-            (vis_h - MASTER_BOTTOM_ROWS_H - 12.0).clamp(110.0, 210.0)
-        };
+        ui.separator();
+
         let show_preview_strip =
             tall_dock && self.master_show_preview_bus && ui.available_width() >= 118.0;
-        let with_scale = (tall_dock && meter_h >= 78.0)
-            || (!tall_dock && meter_h >= 120.0 && ui.available_width() >= 96.0);
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), meter_h), Sense::hover());
-        let lay = master_strip_layout(row, show_preview_strip, with_scale);
 
-        if let Some(pr) = lay.preview {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(pr), |ui| {
+        // Cabeçalho de canais (Preview | Master com fx e M), como no VEGAS Pro
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if show_preview_strip {
                 ui.vertical(|ui| {
+                    ui.set_width(MASTER_PREVIEW_W + MASTER_GAP);
                     ui.label(
                         egui::RichText::new(tr(lang, "Prévia"))
                             .small()
-                            .color(self.theme.text_muted),
+                            .color(theme.text_muted),
                     );
                     if ui
                         .selectable_label(self.master_preview_mute, "M")
@@ -2303,57 +2283,116 @@ impl App {
                         self.master_preview_mute = !self.master_preview_mute;
                         monitor_changed = true;
                     }
-                    let pv_h = (meter_h - 46.0).max(28.0);
-                    let pv_s = ui
-                        .scope(|ui| {
-                            ui.spacing_mut().slider_width = (pv_h - 4.0).max(24.0);
-                            ui.add_sized(
-                                [20.0, pv_h],
-                                egui::Slider::new(&mut self.master_preview_vol_db, -60.0..=12.0)
-                                    .vertical()
-                                    .show_value(false),
-                            )
-                        })
-                        .inner
-                        .on_hover_text(tr(
-                            lang,
-                            "Volume do barramento Preview (duplo clique para 0,0 dB)",
-                        ));
-                    if pv_s.double_clicked() {
-                        self.master_preview_vol_db = 0.0;
-                        monitor_changed = true;
-                    } else if pv_s.changed() {
-                        monitor_changed = true;
-                    }
-                    ui.label(
-                        egui::RichText::new(format!("{:+.0}", self.master_preview_vol_db))
-                            .monospace()
-                            .small()
-                            .color(self.theme.text_muted),
+                });
+                ui.separator();
+            }
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // Ícone quadrado característico do barramento Master
+                    let (sq_r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_stroke(
+                        sq_r,
+                        0.0,
+                        Stroke::new(1.2_f32, theme.text_primary),
+                        StrokeKind::Inside,
                     );
+                    p.rect_filled(sq_r.shrink(3.0), 0.0, theme.text_primary);
+                    ui.label(egui::RichText::new(tr(lang, "Master")).strong().small());
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let fx_lbl = if self.project.master.fx.is_empty() {
+                        "fx"
+                    } else {
+                        "FX"
+                    };
+                    if ui
+                        .small_button(fx_lbl)
+                        .on_hover_text(tr(lang, "Efeitos do Master Bus (áudio)"))
+                        .clicked()
+                    {
+                        self.open_fx_target(FxTarget::MasterAudio);
+                    }
+                    if ui
+                        .selectable_label(self.project.master.mute, "M")
+                        .on_hover_text(tr(lang, "Silenciar Master Bus (Mute)"))
+                        .clicked()
+                    {
+                        self.checkpoint();
+                        self.project.master.mute = !self.project.master.mute;
+                        changed = true;
+                    }
                 });
             });
+        });
+
+        if monitor_changed {
+            self.sync_master_monitor_audio();
+        }
+        // Medidores: fader estilo VEGAS, canal L, escala e canal R centrados na
+        // largura do painel e acompanhando toda a altura disponível.
+        let vis_h = (ui.clip_rect().bottom() - ui.cursor().top()).max(110.0);
+        let meter_h = if tall_dock {
+            (ui.available_height().min(vis_h) - MASTER_BOTTOM_ROWS_H).max(36.0)
+        } else {
+            (vis_h - MASTER_BOTTOM_ROWS_H - 12.0).clamp(110.0, 210.0)
+        };
+        let with_scale = (tall_dock && meter_h >= 78.0)
+            || (!tall_dock && meter_h >= 120.0 && ui.available_width() >= 96.0);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), meter_h), Sense::hover());
+        let lay = master_strip_layout(row, show_preview_strip, with_scale);
+
+        if let Some(pr) = lay.preview {
+            let pv_fader_r = Rect::from_min_max(
+                pos2(pr.left() + 4.0, pr.top()),
+                pos2(
+                    (pr.right() - 4.0).max(pr.left() + 18.0),
+                    (pr.bottom() - 14.0).max(pr.top() + 24.0),
+                ),
+            );
+            let pv_resp = vegas_master_v_fader(
+                ui,
+                pv_fader_r,
+                ui.id().with("master_preview_fader"),
+                &mut self.master_preview_vol_db,
+                false,
+                &theme,
+            )
+            .on_hover_text(tr(
+                lang,
+                "Volume do barramento Preview (duplo clique para 0,0 dB)",
+            ));
+            if pv_resp.double_clicked() {
+                self.master_preview_vol_db = 0.0;
+                monitor_changed = true;
+            } else if pv_resp.changed() {
+                monitor_changed = true;
+            }
+            ui.painter().text(
+                pos2(pr.center().x, pr.bottom() - 6.0),
+                egui::Align2::CENTER_CENTER,
+                format!("{:+.0}", self.master_preview_vol_db),
+                egui::FontId::monospace(8.5),
+                theme.text_muted,
+            );
             let sep_x = pr.right() + MASTER_GAP;
             ui.painter().vline(
                 sep_x,
                 row.y_range(),
-                egui::Stroke::new(1.0_f32, self.theme.text_muted.gamma_multiply(0.4)),
+                egui::Stroke::new(1.0_f32, theme.border),
             );
         }
 
-        // Usa scope_builder em vez de ui.put() para não rebobinar o cursor da coluna
-        // e configura slider_width para o fader vertical acompanhar toda a altura do medidor.
-        let slider = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(lay.fader), |ui| {
-                ui.spacing_mut().slider_width = (lay.fader.height() - 4.0).max(24.0);
-                ui.add_sized(
-                    lay.fader.size(),
-                    egui::Slider::new(&mut self.project.master.volume_db, -60.0..=12.0)
-                        .vertical()
-                        .show_value(false),
-                )
-            })
-            .inner;
+        let slider = vegas_master_v_fader(
+            ui,
+            lay.fader,
+            ui.id().with("master_bus_fader"),
+            &mut self.project.master.volume_db,
+            self.master_channels_locked,
+            &theme,
+        );
         if slider.drag_started() {
             self.checkpoint();
         }
@@ -2369,16 +2408,26 @@ impl App {
             crate::timeline::draw_meter_channel(ui.painter(), lay.left, self.master_hold[0]);
             crate::timeline::draw_meter_channel(ui.painter(), lay.right, self.master_hold[1]);
             let sp = ui.painter_at(sr.expand2(vec2(0.0, 6.0)));
-            let font = egui::FontId::monospace(8.0);
-            for db in [0, -3, -6, -12, -18, -24, -36, -48, -57] {
+            let font = egui::FontId::monospace(7.5);
+            let dense_ticks: &[i32] = &[
+                -3, -6, -9, -12, -15, -18, -21, -24, -27, -30, -33, -36, -39, -42, -45, -48, -51,
+                -54, -57,
+            ];
+            let sparse_ticks: &[i32] = &[0, -3, -6, -12, -18, -24, -36, -48, -57];
+            let ticks = if sr.height() >= 220.0 {
+                dense_ticks
+            } else {
+                sparse_ticks
+            };
+            for &db in ticks {
                 let n = ((db as f32 + 60.0) / 66.0).clamp(0.0, 1.0);
                 let y = sr.bottom() - n * sr.height();
                 sp.text(
                     pos2(sr.center().x, y),
                     egui::Align2::CENTER_CENTER,
-                    format!("{db}"),
+                    format!("{}", db.abs()),
                     font.clone(),
-                    self.theme.text_muted,
+                    theme.text_muted,
                 );
             }
         } else {
@@ -2409,9 +2458,9 @@ impl App {
                 fmt_pk(pk_max),
                 pk_font,
                 if pk_max > -0.1 {
-                    self.theme.offline_fg
+                    theme.offline_fg
                 } else {
-                    self.theme.text_muted
+                    theme.text_muted
                 },
             );
         } else {
@@ -2422,9 +2471,9 @@ impl App {
                     fmt_pk(v),
                     pk_font.clone(),
                     if v > -0.1 {
-                        self.theme.offline_fg
+                        theme.offline_fg
                     } else {
-                        self.theme.text_muted
+                        theme.text_muted
                     },
                 );
             }
@@ -2448,7 +2497,7 @@ impl App {
                 Icon::LockClosed,
                 None,
                 self.master_channels_locked,
-                &self.theme,
+                &theme,
             )
             .on_hover_text(lock_tip)
             .clicked()
@@ -2469,12 +2518,8 @@ impl App {
         }
     }
 
-    pub(crate) fn master_bus_panel(&mut self, ui: &mut egui::Ui, is_floating: bool) {
-        let lang = self.lang();
+    pub(crate) fn master_bus_panel(&mut self, ui: &mut egui::Ui, _is_floating: bool) {
         ui.vertical(|ui| {
-            if !is_floating {
-                ui.label(egui::RichText::new(tr(lang, "Master")).strong().small());
-            }
             self.master_bus_controls(ui, true);
         });
     }
@@ -7421,6 +7466,135 @@ pub(crate) fn master_strip_layout(
     }
 }
 
+/// Converte volume em dB (`-60..=+12`) para posição Y dentro do trilho do fader.
+pub(crate) fn master_db_to_y(db: f32, rail_top: f32, rail_bottom: f32) -> f32 {
+    let top = if rail_top.is_finite() { rail_top } else { 0.0 };
+    let bot = if rail_bottom.is_finite() && rail_bottom >= top {
+        rail_bottom
+    } else {
+        top
+    };
+    let v = if db.is_finite() {
+        db.clamp(-60.0, 12.0)
+    } else {
+        0.0
+    };
+    let t = ((v + 60.0) / 72.0).clamp(0.0, 1.0);
+    bot - t * (bot - top)
+}
+
+/// Converte posição Y do ponteiro no trilho do fader de volta para dB (`-60..=+12`).
+pub(crate) fn master_y_to_db(y: f32, rail_top: f32, rail_bottom: f32) -> f32 {
+    if !y.is_finite()
+        || !rail_top.is_finite()
+        || !rail_bottom.is_finite()
+        || rail_bottom - rail_top <= 1e-6
+    {
+        return 0.0;
+    }
+    let t = ((rail_bottom - y) / (rail_bottom - rail_top)).clamp(0.0, 1.0);
+    (-60.0 + t * 72.0).clamp(-60.0, 12.0)
+}
+
+/// Fader vertical no estilo VEGAS Pro: trilho fino escuro, marca de 0 dB e
+/// manopla retangular clara `[=]` (ou dupla `[=][=]` quando canais L/R travados).
+fn vegas_master_v_fader(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    db: &mut f32,
+    dual_handle: bool,
+    theme: &crate::theme::ThemeColors,
+) -> egui::Response {
+    let mut resp = ui.interact(rect, id, Sense::click_and_drag());
+    let pad_y = 7.0_f32.min((rect.height() * 0.25).max(1.0));
+    let rail_top = rect.top() + pad_y;
+    let rail_bot = (rect.bottom() - pad_y).max(rail_top + 1.0);
+    let before = *db;
+
+    if resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let next = master_y_to_db(pos.y, rail_top, rail_bot);
+            if (next - *db).abs() > 1e-4 {
+                *db = next;
+                resp.mark_changed();
+            }
+        }
+    }
+    if (before - *db).abs() > 1e-4 {
+        resp.mark_changed();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let cx = rect.center().x;
+        // Trilho vertical recuado
+        let slot = Rect::from_min_max(pos2(cx - 1.5, rail_top), pos2(cx + 1.5, rail_bot));
+        p.rect_filled(slot, 1.0, theme.extreme_bg);
+        p.rect_stroke(
+            slot,
+            1.0,
+            Stroke::new(1.0_f32, theme.border),
+            StrokeKind::Inside,
+        );
+        // Marcação de 0 dB (unidade)
+        let y0 = master_db_to_y(0.0, rail_top, rail_bot);
+        let tick_stroke = Stroke::new(1.0_f32, theme.text_muted.gamma_multiply(0.7));
+        p.line_segment([pos2(cx - 7.0, y0), pos2(cx - 3.0, y0)], tick_stroke);
+        p.line_segment([pos2(cx + 3.0, y0), pos2(cx + 7.0, y0)], tick_stroke);
+
+        // Manopla clara no estilo VEGAS (`[=][=]` para Master travado, `[=]` simples)
+        let ty = master_db_to_y(*db, rail_top, rail_bot);
+        let fill = if resp.dragged() || resp.hovered() {
+            Color32::from_rgb(245, 245, 248)
+        } else {
+            Color32::from_rgb(220, 222, 226)
+        };
+        let border = Stroke::new(1.0_f32, Color32::from_rgb(28, 30, 34));
+        let grip = Stroke::new(1.0_f32, Color32::from_rgb(56, 58, 64));
+        if dual_handle && rect.width() >= 20.0 {
+            for dx in [-5.5_f32, 5.5_f32] {
+                let knob = Rect::from_center_size(pos2(cx + dx, ty), vec2(9.0, 12.0));
+                p.rect_filled(knob, 1.0, fill);
+                p.rect_stroke(knob, 1.0, border, StrokeKind::Inside);
+                p.line_segment(
+                    [
+                        pos2(knob.left() + 2.0, ty - 1.5),
+                        pos2(knob.right() - 2.0, ty - 1.5),
+                    ],
+                    grip,
+                );
+                p.line_segment(
+                    [
+                        pos2(knob.left() + 2.0, ty + 1.5),
+                        pos2(knob.right() - 2.0, ty + 1.5),
+                    ],
+                    grip,
+                );
+            }
+        } else {
+            let knob = Rect::from_center_size(pos2(cx, ty), vec2(12.0, 12.0));
+            p.rect_filled(knob, 1.0, fill);
+            p.rect_stroke(knob, 1.0, border, StrokeKind::Inside);
+            p.line_segment(
+                [
+                    pos2(knob.left() + 2.5, ty - 1.5),
+                    pos2(knob.right() - 2.5, ty - 1.5),
+                ],
+                grip,
+            );
+            p.line_segment(
+                [
+                    pos2(knob.left() + 2.5, ty + 1.5),
+                    pos2(knob.right() - 2.5, ty + 1.5),
+                ],
+                grip,
+            );
+        }
+    }
+    resp
+}
+
 #[cfg(test)]
 mod master_strip_tests {
     use super::*;
@@ -7783,5 +7957,26 @@ mod safe_guide_tests {
                 assert!(s2.x >= 1.0 && s2.y >= 1.0);
             }
         }
+    }
+
+    #[test]
+    fn master_fader_db_e_y_convertem_sem_panico() {
+        let top = 20.0;
+        let bot = 220.0;
+        for db in [-60.0_f32, -24.0, -6.0, 0.0, 6.0, 12.0] {
+            let y = master_db_to_y(db, top, bot);
+            let back = master_y_to_db(y, top, bot);
+            assert!(
+                (back - db).abs() < 1e-3,
+                "roundtrip falhou para {db}: {back}"
+            );
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -999.0, 999.0] {
+            let y = master_db_to_y(bad, top, bot);
+            assert!(y.is_finite() && (top..=bot).contains(&y));
+            let db = master_y_to_db(bad, top, bot);
+            assert!(db.is_finite() && (-60.0..=12.0).contains(&db));
+        }
+        assert_eq!(master_y_to_db(50.0, 100.0, 100.0), 0.0);
     }
 }
