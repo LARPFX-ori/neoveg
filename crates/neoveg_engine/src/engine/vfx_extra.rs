@@ -1077,6 +1077,334 @@ pub(crate) fn apply_with_fps(
             let text = format_ticks(t.max(Ticks::ZERO), fps, 48_000, fmt);
             draw_timecode_overlay(f, &text, x_pct, y_pct, scale_pct, bg_alpha);
         }
+        FxKind::BlackRestore => {
+            let thr = g(v, 0, 0.08).clamp(0.0, 0.5);
+            let soft = g(v, 1, 0.08).clamp(0.01, 0.5);
+            map_color(f, |c| {
+                let y = luma(c);
+                let factor = smoothstep(thr, (thr + soft).min(1.0), y);
+                [c[0] * factor, c[1] * factor, c[2] * factor]
+            });
+        }
+        FxKind::BroadcastColors => {
+            let l_min = g(v, 0, 0.0627).clamp(0.0, 0.25);
+            let l_max = g(v, 1, 0.9216).clamp(0.75, 1.0);
+            let c_max = g(v, 2, 1.0).clamp(0.5, 1.2);
+            map_color(f, |c| {
+                let y = luma(c);
+                let y_safe = y.clamp(l_min, l_max);
+                let mut r = y_safe + (c[0] - y) * c_max;
+                let mut gg = y_safe + (c[1] - y) * c_max;
+                let mut b = y_safe + (c[2] - y) * c_max;
+                // Reduz saturação se algum canal exceder os limites legais de transmissão
+                let hi = r.max(gg).max(b);
+                let lo = r.min(gg).min(b);
+                let mut scale = 1.0_f32;
+                if hi > l_max && hi - y_safe > 1e-5 {
+                    scale = scale.min((l_max - y_safe) / (hi - y_safe));
+                }
+                if lo < l_min && y_safe - lo > 1e-5 {
+                    scale = scale.min((y_safe - l_min) / (y_safe - lo));
+                }
+                scale = scale.clamp(0.0, 1.0);
+                r = (y_safe + (r - y_safe) * scale).clamp(l_min, l_max);
+                gg = (y_safe + (gg - y_safe) * scale).clamp(l_min, l_max);
+                b = (y_safe + (b - y_safe) * scale).clamp(l_min, l_max);
+                [r, gg, b]
+            });
+        }
+        FxKind::ColorCurves => {
+            let sh = g(v, 0, 0.0).clamp(-0.5, 0.5);
+            let mid = g(v, 1, 0.0).clamp(-0.5, 0.5);
+            let hi = g(v, 2, 0.0).clamp(-0.5, 0.5);
+            let ctr = g(v, 3, 0.0).clamp(-1.0, 1.0);
+            let curve = |x: f32| -> f32 {
+                let x = x.clamp(0.0, 1.0);
+                let w_sh = (1.0 - x).powi(2);
+                let w_mid = 2.0 * x * (1.0 - x);
+                let w_hi = x * x;
+                let y = (x + sh * w_sh + mid * w_mid + hi * w_hi).clamp(0.0, 1.0);
+                let s = y * y * (3.0 - 2.0 * y);
+                let out = if ctr >= 0.0 {
+                    y * (1.0 - ctr) + s * ctr
+                } else {
+                    y * (1.0 + ctr) + 0.5 * (-ctr)
+                };
+                out.clamp(0.0, 1.0)
+            };
+            map_color(f, |c| [curve(c[0]), curve(c[1]), curve(c[2])]);
+        }
+        FxKind::LabAdjust => {
+            let dl = g(v, 0, 0.0).clamp(-0.5, 0.5);
+            let da = g(v, 1, 0.0).clamp(-0.5, 0.5);
+            let db = g(v, 2, 0.0).clamp(-0.5, 0.5);
+            map_color(f, |c| {
+                // Espaço oponente perceptual (L, a: verde-magenta, b: azul-amarelo)
+                let y = (luma(c) + dl).clamp(0.0, 1.0);
+                let a_ch = (c[0] - c[1]) + da;
+                let b_ch = (0.5 * (c[0] + c[1]) - c[2]) + db;
+                let r = (y + 0.5 * a_ch + 0.3 * b_ch).clamp(0.0, 1.0);
+                let gg = (y - 0.5 * a_ch + 0.3 * b_ch).clamp(0.0, 1.0);
+                let bl = (y - 0.7 * b_ch).clamp(0.0, 1.0);
+                [r, gg, bl]
+            });
+        }
+        FxKind::SoftContrast => {
+            let ctr = g(v, 0, 0.45).clamp(0.0, 1.0);
+            let bri = g(v, 1, 0.0).clamp(-0.5, 0.5);
+            let vig = g(v, 2, 0.25).clamp(0.0, 1.0);
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 {
+                let wf = w as f32;
+                let hf = h as f32;
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    let ny = (y as f32 + 0.5) / hf - 0.5;
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let al = p[3];
+                        if al <= 1e-6 {
+                            continue;
+                        }
+                        let nx = (x as f32 + 0.5) / wf - 0.5;
+                        let r2 = (nx * nx + ny * ny) * 4.0;
+                        let v_mul = (1.0 - vig * smoothstep(0.25, 1.35, r2)).clamp(0.15, 1.0);
+                        let sc = |u: f32| {
+                            let x = (u / al + bri).clamp(0.0, 1.0);
+                            let s = x * x * (3.0 - 2.0 * x);
+                            ((x * (1.0 - ctr) + s * ctr) * v_mul).clamp(0.0, 1.0) * al
+                        };
+                        *p = [sc(p[0]), sc(p[1]), sc(p[2]), al];
+                    }
+                });
+            }
+        }
+        FxKind::Starburst => {
+            let thr = g(v, 0, 0.78).clamp(0.2, 0.99);
+            let amt = g(v, 1, 0.8).clamp(0.0, 2.0);
+            let spikes = g(v, 2, 4.0).round().clamp(2.0, 8.0) as usize;
+            let ang0 = g(v, 3, 30.0).to_radians();
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 && amt > 1e-4 {
+                let src = f.clone();
+                let steps = 8usize;
+                let radius = (w.min(h) as f32 * 0.06).clamp(3.0, 32.0);
+                let dirs: Vec<(f32, f32)> = (0..spikes)
+                    .map(|k| {
+                        let a = ang0 + k as f32 * std::f32::consts::PI / spikes as f32;
+                        (a.cos(), a.sin())
+                    })
+                    .collect();
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let mut add = [0.0_f32; 3];
+                        for &(dx, dy) in &dirs {
+                            for s in 1..=steps {
+                                let d = (s as f32 / steps as f32) * radius;
+                                let fall = 1.0 - s as f32 / (steps as f32 + 1.0);
+                                for sign in [-1.0_f32, 1.0] {
+                                    let q = src.sample(
+                                        x as f32 + 0.5 + dx * d * sign,
+                                        y as f32 + 0.5 + dy * d * sign,
+                                    );
+                                    let yq = luma([q[0], q[1], q[2]]);
+                                    if yq > thr {
+                                        let ex = (yq - thr) / (1.0 - thr).max(1e-4) * fall;
+                                        add[0] += q[0] * ex;
+                                        add[1] += q[1] * ex;
+                                        add[2] += q[2] * ex;
+                                    }
+                                }
+                            }
+                        }
+                        let norm = amt / (spikes * steps) as f32;
+                        let al = p[3].max(1e-6);
+                        p[0] = (p[0] + add[0] * norm).min(al);
+                        p[1] = (p[1] + add[1] * norm).min(al);
+                        p[2] = (p[2] + add[2] * norm).min(al);
+                    }
+                });
+            }
+        }
+        FxKind::Glint => {
+            let thr = g(v, 0, 0.8).clamp(0.2, 0.99);
+            let amt = g(v, 1, 0.7).clamp(0.0, 2.0);
+            let spread = g(v, 2, 14.0).clamp(2.0, 40.0);
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 && amt > 1e-4 {
+                let src = f.clone();
+                let steps = 7usize;
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let mut add = [0.0_f32; 3];
+                        for &(dx, dy) in &[(1.0_f32, 0.0_f32), (0.0, 1.0)] {
+                            for s in 1..=steps {
+                                let d = (s as f32 / steps as f32) * spread;
+                                let fall = 1.0 - s as f32 / (steps as f32 + 1.0);
+                                let phase = s as f32 / steps as f32;
+                                // Reflexo prismático sutil (R/G/B deslocados)
+                                let tint = [
+                                    0.7 + 0.5 * (phase * 3.1).cos(),
+                                    0.7 + 0.5 * (phase * 3.1 - 2.0).cos(),
+                                    0.7 + 0.5 * (phase * 3.1 - 4.0).cos(),
+                                ];
+                                for sign in [-1.0_f32, 1.0] {
+                                    let q = src.sample(
+                                        x as f32 + 0.5 + dx * d * sign,
+                                        y as f32 + 0.5 + dy * d * sign,
+                                    );
+                                    let yq = luma([q[0], q[1], q[2]]);
+                                    if yq > thr {
+                                        let ex = (yq - thr) / (1.0 - thr).max(1e-4) * fall;
+                                        add[0] += q[0] * ex * tint[0];
+                                        add[1] += q[1] * ex * tint[1];
+                                        add[2] += q[2] * ex * tint[2];
+                                    }
+                                }
+                            }
+                        }
+                        let norm = amt / (steps as f32 * 1.8);
+                        let al = p[3].max(1e-6);
+                        p[0] = (p[0] + add[0] * norm).min(al);
+                        p[1] = (p[1] + add[1] * norm).min(al);
+                        p[2] = (p[2] + add[2] * norm).min(al);
+                    }
+                });
+            }
+        }
+        FxKind::Defocus => {
+            let rad = g(v, 0, 5.0).clamp(0.0, 20.0);
+            let bokeh = g(v, 1, 0.5).clamp(0.0, 2.0);
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 && rad > 0.25 {
+                let src = f.clone();
+                // Amostragem circular em disco (2 anéis concêntricos + centro = 21 amostras)
+                let mut taps = Vec::with_capacity(21);
+                taps.push((0.0_f32, 0.0_f32));
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::TAU / 8.0;
+                    taps.push((a.cos() * rad * 0.5, a.sin() * rad * 0.5));
+                }
+                for k in 0..12 {
+                    let a = k as f32 * std::f32::consts::TAU / 12.0;
+                    taps.push((a.cos() * rad, a.sin() * rad));
+                }
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let mut acc = [0.0_f32; 4];
+                        let mut wsum = 0.0_f32;
+                        for &(dx, dy) in &taps {
+                            let q = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                            let lum = luma([q[0], q[1], q[2]]);
+                            let wt = 1.0 + bokeh * (lum * lum * lum);
+                            for (ac, &qv) in acc.iter_mut().zip(&q) {
+                                *ac += qv * wt;
+                            }
+                            wsum += wt;
+                        }
+                        if wsum > 1e-6 {
+                            *p = [acc[0] / wsum, acc[1] / wsum, acc[2] / wsum, acc[3] / wsum];
+                        }
+                    }
+                });
+            }
+        }
+        FxKind::DirectionalBlur => {
+            let amt = g(v, 0, 10.0).clamp(0.0, 40.0);
+            let ang = g(v, 1, 0.0).to_radians();
+            if amt > 0.2 {
+                let dx = ang.cos() * amt;
+                let dy = ang.sin() * amt;
+                let steps = ((amt * 0.8).round() as usize).clamp(3, 21);
+                directional_blur(f, steps, |_, _, u| (dx * (u - 0.5), dy * (u - 0.5)));
+            }
+        }
+        FxKind::ChromaticAberration => {
+            let amt = g(v, 0, 0.4).clamp(0.0, 1.0);
+            let dr = g(v, 1, 4.0).clamp(-20.0, 20.0) * amt;
+            let db = g(v, 2, -4.0).clamp(-20.0, 20.0) * amt;
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 && (dr.abs() > 0.05 || db.abs() > 0.05) {
+                let src = f.clone();
+                let cx = w as f32 * 0.5;
+                let cy = h as f32 * 0.5;
+                let max_r = cx.hypot(cy).max(1.0);
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let fx = x as f32 + 0.5;
+                        let fy = y as f32 + 0.5;
+                        let rx = (fx - cx) / max_r;
+                        let ry = (fy - cy) / max_r;
+                        let pr = src.sample(fx + rx * dr, fy + ry * dr);
+                        let pg = src.px[y * w + x];
+                        let pb = src.sample(fx + rx * db, fy + ry * db);
+                        *p = [pr[0], pg[1], pb[2], pg[3]];
+                    }
+                });
+            }
+        }
+        FxKind::Glitch => {
+            let amt = g(v, 0, 0.45).clamp(0.0, 1.0);
+            let blocks = g(v, 1, 14.0).round().clamp(2.0, 48.0) as usize;
+            let rgb_sep = g(v, 2, 6.0).clamp(0.0, 30.0) * amt;
+            let seed = g(v, 3, 1.0).round().max(0.0) as u32 ^ seed_of(t);
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 && amt > 1e-3 {
+                let src = f.clone();
+                let band_h = (h / blocks).max(1);
+                let max_shift = (w as f32 * 0.08 * amt).clamp(0.0, 80.0);
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    let b_idx = y / band_h;
+                    let gate = noise01(b_idx, 1, seed, 11);
+                    let shift = if gate > 1.0 - amt * 0.65 {
+                        (noise01(b_idx, 2, seed, 23) * 2.0 - 1.0) * max_shift
+                    } else {
+                        0.0
+                    };
+                    let scan = if y.is_multiple_of(3) {
+                        1.0 - 0.12 * amt
+                    } else {
+                        1.0
+                    };
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let fx = (x as f32 + 0.5 + shift).rem_euclid(w as f32);
+                        let fy = y as f32 + 0.5;
+                        let pr = src.sample((fx + rgb_sep).rem_euclid(w as f32), fy);
+                        let pg = src.sample(fx, fy);
+                        let pb = src.sample((fx - rgb_sep).rem_euclid(w as f32), fy);
+                        *p = [pr[0] * scan, pg[1] * scan, pb[2] * scan, pg[3]];
+                    }
+                });
+            }
+        }
+        FxKind::Halftone => {
+            let dot_sz = g(v, 0, 6.0).clamp(2.0, 24.0);
+            let ang = g(v, 1, 45.0).to_radians();
+            let mix = g(v, 2, 1.0).clamp(0.0, 1.0);
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 && mix > 1e-4 {
+                let ca = ang.cos();
+                let sa = ang.sin();
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let al = p[3];
+                        if al <= 1e-6 {
+                            continue;
+                        }
+                        let c = [p[0] / al, p[1] / al, p[2] / al];
+                        let lum = luma(c);
+                        let fx = x as f32 + 0.5;
+                        let fy = y as f32 + 0.5;
+                        let u = ((fx * ca - fy * sa) / dot_sz).rem_euclid(1.0) - 0.5;
+                        let vv = ((fx * sa + fy * ca) / dot_sz).rem_euclid(1.0) - 0.5;
+                        let dist = u.hypot(vv) * 2.0;
+                        let rad = (1.0 - lum).clamp(0.0, 1.0).sqrt();
+                        let ink = 1.0 - smoothstep(rad - 0.12, rad + 0.12, dist);
+                        let out_l = 1.0 - ink;
+                        let res = mix3(c, [out_l, out_l, out_l], mix);
+                        *p = [res[0] * al, res[1] * al, res[2] * al, al];
+                    }
+                });
+            }
+        }
         _ => return false,
     }
     true
@@ -1685,5 +2013,43 @@ mod tests {
             Ticks::ZERO,
             FrameRate::FPS_29_97,
         ));
+    }
+
+    #[test]
+    fn novos_efeitos_nativos_processam_sem_panico() {
+        let kinds = [
+            FxKind::BlackRestore,
+            FxKind::BroadcastColors,
+            FxKind::ColorCurves,
+            FxKind::LabAdjust,
+            FxKind::SoftContrast,
+            FxKind::Starburst,
+            FxKind::Glint,
+            FxKind::Defocus,
+            FxKind::DirectionalBlur,
+            FxKind::ChromaticAberration,
+            FxKind::Glitch,
+            FxKind::Halftone,
+        ];
+        for kind in kinds {
+            assert!(
+                FxKind::VIDEO.contains(&kind),
+                "{kind:?} deve estar em VIDEO"
+            );
+            assert!(kind.category().is_some(), "{kind:?} deve ter categoria");
+            assert_eq!(FxKind::from_id(kind.id()), Some(kind));
+            let defaults: Vec<f32> = kind.params().iter().map(|s| s.default).collect();
+            let mut f = pattern(24, 16);
+            assert!(apply(kind, &defaults, &mut f, Ticks::from_secs_i64(1)));
+            assert!(
+                f.px.iter().flatten().all(|c| c.is_finite()),
+                "{kind:?} produziu não-finito"
+            );
+            // Entradas hostis (NaN e quadro vazio) nunca entram em pânico
+            let hostile: Vec<f32> = vec![f32::NAN; defaults.len().max(1)];
+            assert!(apply(kind, &hostile, &mut f, Ticks::ZERO));
+            let mut empty = Frame::new(0, 0);
+            assert!(apply(kind, &defaults, &mut empty, Ticks::ZERO));
+        }
     }
 }

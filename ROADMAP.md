@@ -79,16 +79,16 @@ Este documento acompanha os marcos técnicos do **Neoveg**, editor de vídeo nã
 
 Ordem de trabalho da `neoveg_ui` por impacto no uso diário. A tabela completa, com a situação de cada item, está em `docs_obsidian/ui_references/matriz_de_paridade.md`, seção 4.
 
-- **P0:**
-  - vários pontos de envelope selecionados e movidos juntos (próximo PR);
-  - escopos do Auto Ripple;
-  - impedir a suspensão do computador durante render, gravação e captura.
-- **P1:**
-  - busca por digitação nas listas;
-  - seletor de Efeitos de Vídeo com presets e prévia animada;
-  - modos de composição restantes;
-  - mais efeitos e transições nativos;
-  - SVG como imagem.
+- **P0 *(Concluído)*:**
+  - vários pontos de envelope selecionados e movidos juntos (PR #312);
+  - escopos do Auto Ripple (PR #311);
+  - impedir a suspensão do computador durante render, gravação e captura (PR #310).
+- **P1 *(Concluído)*:**
+  - busca por digitação nas listas (PR #314);
+  - seletor de Efeitos de Vídeo com presets e prévia animada (`fx_browser.rs`);
+  - modos de composição restantes (PR #315);
+  - mais efeitos e transições nativos (72 efeitos de vídeo e 50 transições nativas);
+  - SVG como imagem (PR #316).
 - **P2:**
   - câmera lenta por fluxo óptico e rastreamento planar;
   - gravação de disco;
