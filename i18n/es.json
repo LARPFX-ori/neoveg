@@ -3447,5 +3447,20 @@
   "Atualizar lista de arquivos": "Actualizar lista de archivos",
   "Graves": "Graves",
   "Agudos": "Agudos",
-  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Arrastre los puntos para ajustar frecuencia y ganancia; doble clic reinicia la ganancia"
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Arrastre los puntos para ajustar frecuencia y ganancia; doble clic reinicia la ganancia",
+  "Gravar disco (CD de áudio / DVD / VCD)...": "Grabar disco (CD de audio / DVD / VCD)...",
+  "Gravar disco (CD de áudio / DVD / VCD)": "Grabar disco (CD de audio / DVD / VCD)",
+  "Gravar disco...": "Grabar disco...",
+  "CD de áudio (Red Book WAV + CUE + ISO)": "CD de audio (Red Book WAV + CUE + ISO)",
+  "DVD-Vídeo (VIDEO_TS + capítulos + ISO)": "DVD-Vídeo (VIDEO_TS + capítulos + ISO)",
+  "VCD 2.0 (MPEGAV + capítulos + ISO)": "VCD 2.0 (MPEGAV + capítulos + ISO)",
+  "Prepara estrutura de autoração, folha .cue/capítulos e imagem ISO 9660 pronta para gravação.": "Prepara carpetas de autoría, hoja .cue/capítulos e imagen ISO 9660 lista para grabar.",
+  "Formato do disco": "Formato de disco",
+  "Padrão de vídeo": "Estándar de vídeo",
+  "Rótulo do volume": "Etiqueta de volumen",
+  "Pasta de saída": "Carpeta de salida",
+  "Gerar imagem ISO 9660 (.iso)": "Generar imagen ISO 9660 (.iso)",
+  "Faixas de CD detectadas": "Pistas de CD detectadas",
+  "Capítulos detectados": "Capítulos detectados",
+  "Gerar pacote / ISO do disco": "Generar paquete / ISO de disco"
 }

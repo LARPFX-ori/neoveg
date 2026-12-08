@@ -3447,5 +3447,20 @@
   "Atualizar lista de arquivos": "Dateiliste aktualisieren",
   "Graves": "Tiefen",
   "Agudos": "Höhen",
-  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Punkte ziehen für Frequenz und Pegel; Doppelklick setzt Pegel zurück"
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Punkte ziehen für Frequenz und Pegel; Doppelklick setzt Pegel zurück",
+  "Gravar disco (CD de áudio / DVD / VCD)...": "Disc brennen (Audio-CD / DVD / VCD)...",
+  "Gravar disco (CD de áudio / DVD / VCD)": "Disc brennen (Audio-CD / DVD / VCD)",
+  "Gravar disco...": "Disc brennen...",
+  "CD de áudio (Red Book WAV + CUE + ISO)": "Audio-CD (Red Book WAV + CUE + ISO)",
+  "DVD-Vídeo (VIDEO_TS + capítulos + ISO)": "DVD-Video (VIDEO_TS + Kapitel + ISO)",
+  "VCD 2.0 (MPEGAV + capítulos + ISO)": "VCD 2.0 (MPEGAV + Kapitel + ISO)",
+  "Prepara estrutura de autoração, folha .cue/capítulos e imagem ISO 9660 pronta para gravação.": "Erstellt Authoring-Ordner, .cue-/Kapitellisten und ein brennfertiges ISO-9660-Abbild.",
+  "Formato do disco": "Disc-Format",
+  "Padrão de vídeo": "Videonorm",
+  "Rótulo do volume": "Datenträgername",
+  "Pasta de saída": "Ausgabeordner",
+  "Gerar imagem ISO 9660 (.iso)": "ISO-9660-Abbild (.iso) erzeugen",
+  "Faixas de CD detectadas": "Erkannte CD-Titel",
+  "Capítulos detectados": "Erkannte Kapitel",
+  "Gerar pacote / ISO do disco": "Disc-Paket / ISO erstellen"
 }

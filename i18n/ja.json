@@ -3447,5 +3447,20 @@
   "Atualizar lista de arquivos": "ファイル一覧を更新",
   "Graves": "低域",
   "Agudos": "高域",
-  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "ポイントをドラッグして周波数とゲインを調整、ダブルクリックでゲインをリセット"
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "ポイントをドラッグして周波数とゲインを調整、ダブルクリックでゲインをリセット",
+  "Gravar disco (CD de áudio / DVD / VCD)...": "ディスクを作成 (オーディオCD / DVD / VCD)...",
+  "Gravar disco (CD de áudio / DVD / VCD)": "ディスクを作成 (オーディオCD / DVD / VCD)",
+  "Gravar disco...": "ディスクを作成...",
+  "CD de áudio (Red Book WAV + CUE + ISO)": "オーディオCD (Red Book WAV + CUE + ISO)",
+  "DVD-Vídeo (VIDEO_TS + capítulos + ISO)": "DVD-ビデオ (VIDEO_TS + チャプター + ISO)",
+  "VCD 2.0 (MPEGAV + capítulos + ISO)": "VCD 2.0 (MPEGAV + チャプター + ISO)",
+  "Prepara estrutura de autoração, folha .cue/capítulos e imagem ISO 9660 pronta para gravação.": "オーサリング構造、.cue/チャプターリスト、書き込み用ISO 9660イメージを作成します。",
+  "Formato do disco": "ディスク形式",
+  "Padrão de vídeo": "ビデオ規格",
+  "Rótulo do volume": "ボリュームラベル",
+  "Pasta de saída": "出力フォルダー",
+  "Gerar imagem ISO 9660 (.iso)": "ISO 9660 イメージ (.iso) を生成",
+  "Faixas de CD detectadas": "検出されたCDトラック",
+  "Capítulos detectados": "検出されたチャプター",
+  "Gerar pacote / ISO do disco": "ディスクパッケージ / ISO を生成"
 }
