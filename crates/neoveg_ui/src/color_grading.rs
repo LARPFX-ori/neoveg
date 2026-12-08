@@ -2231,14 +2231,14 @@ impl Default for CurveView {
 
 impl CurveView {
     /// Ponto da curva (0..1) para a fração da área (0..1, y para cima).
-    fn to_view(self, x: f32, y: f32) -> (f32, f32) {
+    fn curve_to_view(self, x: f32, y: f32) -> (f32, f32) {
         (
             (x - self.cx) * self.zoom + 0.5,
             (y - self.cy) * self.zoom + 0.5,
         )
     }
 
-    fn from_view(self, vx: f32, vy: f32) -> (f32, f32) {
+    fn view_to_curve(self, vx: f32, vy: f32) -> (f32, f32) {
         let z = self.zoom.max(1.0);
         ((vx - 0.5) / z + self.cx, (vy - 0.5) / z + self.cy)
     }
@@ -2267,7 +2267,7 @@ impl CurveView {
 
     /// Zoom por `factor` mantendo parado o ponto sob o ponteiro (`vx`, `vy`).
     fn zoom_at(self, factor: f32, vx: f32, vy: f32) -> Self {
-        let (px, py) = self.from_view(vx, vy);
+        let (px, py) = self.view_to_curve(vx, vy);
         let zoom = (self.zoom * factor).clamp(1.0, 8.0);
         CurveView {
             zoom,
@@ -2335,12 +2335,12 @@ fn draw_rgb_curve_editor(
     ui.ctx().data_mut(|d| d.insert_temp(view_id, view));
     let mut changed = false;
     let to_screen = |x: f32, y: f32| -> Pos2 {
-        let (vx, vy) = view.to_view(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        let (vx, vy) = view.curve_to_view(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
         pos2(rect.left() + vx * w, rect.bottom() - vy * h)
     };
     let to_norm = |p: Pos2| -> [f32; 2] {
         let (vx, vy) = frac(p);
-        let (x, y) = view.from_view(vx, vy);
+        let (x, y) = view.view_to_curve(vx, vy);
         [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)]
     };
 
@@ -2411,8 +2411,8 @@ fn draw_rgb_curve_editor(
         Stroke::new(1.0_f32, theme.border.gamma_multiply(0.7)),
     );
     // amostra só o trecho visível (mais detalhe com zoom)
-    let (x0, _) = view.from_view(0.0, 0.0);
-    let (x1, _) = view.from_view(1.0, 0.0);
+    let (x0, _) = view.view_to_curve(0.0, 0.0);
+    let (x1, _) = view.view_to_curve(1.0, 0.0);
     let (x0, x1) = (x0.clamp(0.0, 1.0), x1.clamp(0.0, 1.0));
     let xs: Vec<f32> = (0..=64).map(|s| x0 + (x1 - x0) * s as f32 / 64.0).collect();
 
@@ -2467,14 +2467,14 @@ mod tests {
     #[test]
     fn zoom_das_curvas_fica_no_ponteiro_e_dentro_da_curva() {
         let v = CurveView::default();
-        assert_eq!(v.to_view(0.25, 0.75), (0.25, 0.75));
+        assert_eq!(v.curve_to_view(0.25, 0.75), (0.25, 0.75));
         let z = v.zoom_at(2.0, 0.5, 0.5);
         assert_eq!(z.zoom, 2.0);
-        let (x, y) = z.from_view(0.5, 0.5);
+        let (x, y) = z.view_to_curve(0.5, 0.5);
         assert!((x - 0.5).abs() < 1e-6 && (y - 0.5).abs() < 1e-6);
         // ida e volta
-        let (vx, vy) = z.to_view(0.6, 0.4);
-        let (bx, by) = z.from_view(vx, vy);
+        let (vx, vy) = z.curve_to_view(0.6, 0.4);
+        let (bx, by) = z.view_to_curve(vx, vy);
         assert!((bx - 0.6).abs() < 1e-5 && (by - 0.4).abs() < 1e-5);
         // no canto, a vista para na borda da curva
         let c = v.zoom_at(4.0, 0.0, 0.0);
