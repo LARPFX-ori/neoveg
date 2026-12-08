@@ -122,6 +122,7 @@ pub enum MediaSortCol {
 }
 
 pub struct ProjectMediaState {
+    pub show_bins: bool,
     pub view_mode: MediaViewMode,
     pub thumb_size: MediaThumbSize,
     pub filter_target: MediaFilterTarget,
@@ -144,6 +145,7 @@ pub struct ProjectMediaState {
 impl Default for ProjectMediaState {
     fn default() -> Self {
         Self {
+            show_bins: true,
             view_mode: MediaViewMode::Thumbnails,
             thumb_size: MediaThumbSize::Medium,
             filter_target: MediaFilterTarget::All,
@@ -469,20 +471,22 @@ impl App {
             |ui| {
                 ui.set_min_height(avail_h);
                 ui.set_max_height(avail_h);
-                ui.vertical(|ui| {
-                    ui.set_width(left_w);
-                    ui.set_max_width(left_w);
-                    ui.set_min_height(avail_h);
-                    ui.set_max_height(avail_h);
-                    egui::ScrollArea::vertical()
-                        .id_salt("pm_bins_tree")
-                        .max_height(avail_h)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            self.draw_bins_rail(ui);
-                        });
-                });
-                ui.separator();
+                if self.project_media.show_bins {
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        ui.set_max_width(left_w);
+                        ui.set_min_height(avail_h);
+                        ui.set_max_height(avail_h);
+                        egui::ScrollArea::vertical()
+                            .id_salt("pm_bins_tree")
+                            .max_height(avail_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                self.draw_bins_rail(ui);
+                            });
+                    });
+                    ui.separator();
+                }
                 // Usa a largura restante real: se a árvore lateral alargar além
                 // de `left_w` (por idioma ou nome de pasta), a coluna de mídias
                 // absorve a diferença sem estourar a largura do painel nem criar
@@ -727,6 +731,18 @@ impl App {
             ui.spacing_mut().item_spacing.x = 3.0;
             if icons::icon_button_named(
                 ui,
+                Icon::TrackFolder,
+                tr(lang, "Mostrar/ocultar pastas"),
+                self.project_media.show_bins,
+                true,
+                &self.theme,
+            )
+            .clicked()
+            {
+                self.project_media.show_bins = !self.project_media.show_bins;
+            }
+            if icons::icon_button_named(
+                ui,
                 Icon::ImportMedia,
                 tr(lang, "Importar mídia para o projeto"),
                 false,
@@ -777,6 +793,9 @@ impl App {
                 self.remove_unused_media();
             }
             let active_mid = self.session.active_media_id;
+            let active_is_gen = active_mid
+                .and_then(|mid| self.project.media(mid))
+                .is_some_and(|m| matches!(m.source, MediaSource::Generated(_)));
             if icons::icon_button_named(
                 ui,
                 Icon::TrimmerBlade,
@@ -789,6 +808,20 @@ impl App {
             {
                 if let Some(mid) = active_mid {
                     self.open_in_trimmer(mid);
+                }
+            }
+            if icons::icon_button_named(
+                ui,
+                Icon::GearProps,
+                tr(lang, "Editar mídia gerada"),
+                false,
+                active_is_gen,
+                &self.theme,
+            )
+            .clicked()
+            {
+                if let Some(mid) = active_mid {
+                    self.dlg.gen_editor = Some(mid);
                 }
             }
             ui.separator();

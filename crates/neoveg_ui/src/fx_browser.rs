@@ -634,22 +634,36 @@ impl App {
                     .show(ui, |ui| {
                         for k in &list {
                             let fav = self.prefs.fx_favorites.contains(&fav_id(*k));
+                            let sel = self.fx_browser.selected == Some(*k);
                             ui.horizontal(|ui| {
-                                if ui
-                                    .selectable_label(fav, if fav { "★" } else { "☆" })
-                                    .on_hover_text(if fav {
-                                        tr(lang, "Tirar dos favoritos")
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                // Hierarquia VEGAS Pro: selo `fx` à esquerda, nome no meio, ★ à direita
+                                ui.label(egui::RichText::new("fx").monospace().small().color(
+                                    if sel {
+                                        self.theme.accent
                                     } else {
-                                        tr(lang, "Marcar como favorito")
-                                    })
-                                    .clicked()
-                                {
-                                    toggle_fav = Some(*k);
-                                }
-                                let sel = self.fx_browser.selected == Some(*k);
+                                        self.theme.text_muted
+                                    },
+                                ));
                                 if ui.selectable_label(sel, k.name_in(lang)).clicked() {
                                     select = Some(*k);
                                 }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .selectable_label(fav, if fav { "★" } else { "☆" })
+                                            .on_hover_text(if fav {
+                                                tr(lang, "Tirar dos favoritos")
+                                            } else {
+                                                tr(lang, "Marcar como favorito")
+                                            })
+                                            .clicked()
+                                        {
+                                            toggle_fav = Some(*k);
+                                        }
+                                    },
+                                );
                             });
                         }
                     });
