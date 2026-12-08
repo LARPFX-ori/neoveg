@@ -3466,10 +3466,18 @@ pub enum BlendMode {
     Lighten,
     Darken,
     Difference,
+    /// Clarear cor (*Dodge*): ilumina o fundo pelo brilho da origem.
+    Dodge,
+    /// Escurecer cor (*Burn*): escurece o fundo pelo escuro da origem.
+    Burn,
+    /// Diferença ao quadrado (*Difference Squared*).
+    DifferenceSquared,
+    /// Recortar (*Cut*): a origem abre um buraco no fundo e não aparece.
+    Cut,
 }
 
 impl BlendMode {
-    pub const ALL: [BlendMode; 10] = [
+    pub const ALL: [BlendMode; 14] = [
         BlendMode::SourceAlpha,
         BlendMode::Add,
         BlendMode::Subtract,
@@ -3480,6 +3488,10 @@ impl BlendMode {
         BlendMode::Lighten,
         BlendMode::Darken,
         BlendMode::Difference,
+        BlendMode::Dodge,
+        BlendMode::Burn,
+        BlendMode::DifferenceSquared,
+        BlendMode::Cut,
     ];
     pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
         let pt = match self {
@@ -3493,6 +3505,10 @@ impl BlendMode {
             BlendMode::Lighten => "Clarear",
             BlendMode::Darken => "Escurecer",
             BlendMode::Difference => "Diferença",
+            BlendMode::Dodge => "Subexpor cor (dodge)",
+            BlendMode::Burn => "Superexpor cor (burn)",
+            BlendMode::DifferenceSquared => "Diferença ao quadrado",
+            BlendMode::Cut => "Recortar",
         };
         neoveg_common::tr(lang, pt)
     }
@@ -3513,6 +3529,10 @@ impl BlendMode {
             BlendMode::Lighten => "Lighten",
             BlendMode::Darken => "Darken",
             BlendMode::Difference => "Difference",
+            BlendMode::Dodge => "Dodge",
+            BlendMode::Burn => "Burn",
+            BlendMode::DifferenceSquared => "DifferenceSquared",
+            BlendMode::Cut => "Cut",
         }
     }
 
@@ -3527,6 +3547,10 @@ impl BlendMode {
             "Lighten" => BlendMode::Lighten,
             "Darken" => BlendMode::Darken,
             "Difference" => BlendMode::Difference,
+            "Dodge" => BlendMode::Dodge,
+            "Burn" => BlendMode::Burn,
+            "DifferenceSquared" => BlendMode::DifferenceSquared,
+            "Cut" => BlendMode::Cut,
             _ => BlendMode::SourceAlpha,
         }
     }
