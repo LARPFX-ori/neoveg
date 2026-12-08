@@ -108,7 +108,7 @@ pub fn open_image_file(path: &Path) -> Result<RgbaImage> {
 pub fn is_extra_image_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "dpx" | "cin" | "wbmp" | "xbm" | "xpm" | "iff" | "ilbm" | "lbm"
+        "dpx" | "cin" | "wbmp" | "xbm" | "xpm" | "iff" | "ilbm" | "lbm" | "svg"
     )
 }
 
@@ -121,8 +121,52 @@ pub fn decode_extra_image(ext: &str, bytes: &[u8]) -> Result<RgbaImage> {
         "xbm" => decode_xbm(bytes),
         "xpm" => decode_xpm(bytes),
         "iff" | "ilbm" | "lbm" => decode_iff_ilbm(bytes),
+        "svg" => decode_svg(bytes),
         other => bail!("formato extra de imagem desconhecido: .{other}"),
     }
+}
+
+/// Maior lado da imagem gerada de um SVG (nítido até um quadro 4K).
+const SVG_MAX_W: f32 = 3840.0;
+const SVG_MAX_H: f32 = 2160.0;
+
+/// Desenha um SVG como imagem fixa (formas, traços, gradientes, transparência,
+/// recortes e máscaras), no tamanho que cabe em 4K mantendo a proporção.
+/// Entrada hostil (§0.4): imagens externas citadas pelo SVG não são lidas do
+/// disco; texto não é desenhado (sem fontes do sistema).
+// shortcut: sem texto e sem .svgz; ligar a feature `text` (fontes) e um gunzip com limite se pedirem
+fn decode_svg(bytes: &[u8]) -> Result<RgbaImage> {
+    use resvg::{tiny_skia, usvg};
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &resolvers)
+        .map_err(|e| anyhow!("SVG inválido: {e}"))?;
+    let size = tree.size();
+    let (sw, sh) = (size.width(), size.height());
+    if !(sw.is_finite() && sh.is_finite() && sw > 0.0 && sh > 0.0) {
+        bail!("SVG sem tamanho válido");
+    }
+    // amplia os SVGs pequenos até caber em 4K, sem passar
+    let scale = (SVG_MAX_W / sw).min(SVG_MAX_H / sh);
+    let w = (sw * scale).round().clamp(1.0, SVG_MAX_W) as u32;
+    let h = (sh * scale).round().clamp(1.0, SVG_MAX_H) as u32;
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow!("SVG grande demais"))?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    // o tiny-skia guarda pré-multiplicado; a imagem do Neoveg é RGBA direto
+    let mut out = Vec::with_capacity((w as usize) * (h as usize) * 4);
+    for p in pixmap.pixels() {
+        let c = p.demultiply();
+        out.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    RgbaImage::from_raw(w, h, out).ok_or_else(|| anyhow!("SVG: tamanho inconsistente"))
 }
 
 /// Codifica um quadro RGBA para qualquer extensão/formato de saída suportado.
@@ -1331,6 +1375,33 @@ pub fn decode_iff_ilbm(b: &[u8]) -> Result<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SVG vira imagem fixa: cabe em 4K mantendo a proporção, desenha formas e
+    /// transparência, não lê imagens externas e recusa arquivo inválido.
+    #[test]
+    fn svg_vira_imagem_que_cabe_em_4k() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="160" height="90">
+            <rect x="0" y="0" width="80" height="90" fill="#ff0000"/>
+            <image x="0" y="0" width="10" height="10" xlink:href="C:/Windows/win.ini"/>
+        </svg>"##;
+        let img = decode_extra_image("svg", svg).expect("svg");
+        assert_eq!((img.width(), img.height()), (3840, 2160));
+        // metade esquerda vermelha opaca, direita transparente
+        assert_eq!(img.get_pixel(100, 1000).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(3700, 1000).0[3], 0);
+        // retrato fica em pé
+        let tall = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="40"/>"#;
+        let img = decode_extra_image("svg", tall).expect("svg em pé");
+        assert_eq!((img.width(), img.height()), (540, 2160));
+        for bad in [
+            &b"<svg"[..],
+            b"",
+            b"\xff\xfe",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>"#,
+        ] {
+            assert!(decode_extra_image("svg", bad).is_err(), "aceitou {bad:?}");
+        }
+    }
     use std::process::Command;
 
     fn sample_img() -> RgbaImage {

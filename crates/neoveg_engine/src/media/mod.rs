@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex};
 pub const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "gif", "tga", "icb", "vda", "vst", "ico",
     "cur", "pbm", "pgm", "ppm", "pam", "hdr", "dds", "ff", "qoi", "exr", "dpx", "cin", "wbmp",
-    "xbm", "xpm", "iff", "ilbm", "lbm",
+    "xbm", "xpm", "iff", "ilbm", "lbm", "svg",
 ];
 pub const AUDIO_EXTS: &[&str] = &[
     "wav", "wave", "bwf", "rf64", "aif", "aiff", "aifc", "flac", "ogg", "oga", "mp3", "au", "snd",

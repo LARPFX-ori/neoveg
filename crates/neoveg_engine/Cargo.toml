@@ -13,6 +13,7 @@ sha2.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 image.workspace = true
+resvg.workspace = true
 ab_glyph.workspace = true
 rayon.workspace = true
 cpal.workspace = true
