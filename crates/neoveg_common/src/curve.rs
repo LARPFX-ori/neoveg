@@ -10,18 +10,25 @@ pub type Id = u64;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+thread_local! {
+    /// Ids criados por esta thread (o contador global também anda pelas outras).
+    static IDS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub fn new_id() -> Id {
+    IDS_HERE.with(|c| c.set(c.get().wrapping_add(1)));
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Quantos ids esta thread já criou. Para conferir que uma operação não
+/// criou nenhum (§3.1) sem depender das outras threads, que também criam ids.
+pub fn ids_created_on_this_thread() -> u64 {
+    IDS_HERE.with(std::cell::Cell::get)
 }
 
 /// Garante que os próximos ids gerados sejam maiores que `max`.
 pub fn bump_ids(max: Id) {
     NEXT_ID.fetch_max(max + 1, Ordering::Relaxed);
-}
-
-/// Consulta o próximo id sem alocá-lo (útil para invariantes atômicas, §3.1).
-pub fn peek_next_id() -> Id {
-    NEXT_ID.load(Ordering::Relaxed)
 }
 
 /// Tipos de curva de fade / segmento de envelope (Linear, Fast, Slow, Smooth,

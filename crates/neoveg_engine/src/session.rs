@@ -7415,7 +7415,6 @@ mod adjustment_event_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::peek_next_id;
 
     fn sample_media(id: Id, w: u32, h: u32, fps: Option<FrameRate>) -> MediaItem {
         MediaItem {
@@ -7591,7 +7590,7 @@ mod tests {
         let gen_before = sess.generation;
         let undo_before = sess.undo.len();
         let redo_before = sess.redo.len();
-        let next_id_before = peek_next_id();
+        let ids_before = neoveg_common::curve::ids_created_on_this_thread();
 
         let bad_plan = vec![
             MoveEntry {
@@ -7628,7 +7627,11 @@ mod tests {
         assert_eq!(sess.generation, gen_before);
         assert_eq!(sess.undo.len(), undo_before);
         assert_eq!(sess.redo.len(), redo_before);
-        assert_eq!(peek_next_id(), next_id_before);
+        // só esta thread: os testes em paralelo também criam ids
+        assert_eq!(
+            neoveg_common::curve::ids_created_on_this_thread(),
+            ids_before
+        );
     }
 
     #[test]
