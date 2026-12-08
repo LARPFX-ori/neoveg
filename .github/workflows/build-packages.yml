@@ -23,6 +23,10 @@ on:
         description: "Gerar pacote portátil e instalador para Linux (x86_64)"
         type: boolean
         default: false
+      macos:
+        description: "Gerar pacote portátil (.tar.gz) e imagem .dmg Universal para macOS (arm64 + x86_64)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -177,6 +181,211 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: neoveg-linux-x86_64
+          path: dist-installer/*
+          if-no-files-found: error
+          retention-days: 14
+
+  package-macos:
+    name: Pacote e DMG Universal (macOS)
+    if: ${{ inputs.macos }}
+    runs-on: macos-14
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-universal
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Auditoria de licenças
+        run: python3 tools/check_licenses.py
+
+      - name: Compilar binários arm64 e x86_64
+        run: |
+          cargo build --release -p neoveg --bin neoveg --target aarch64-apple-darwin
+          cargo build --release -p neoveg --bin neoveg --target x86_64-apple-darwin
+
+      - name: Montar binário universal, .tar.gz, .app/.dmg e SHA256SUMS.txt
+        shell: python
+        run: |
+          import hashlib, pathlib, shutil, stat, subprocess, sys, tarfile, tempfile, tomllib
+          root = pathlib.Path(".").resolve()
+          sys.path.insert(0, str(root))
+          import build_portable
+
+          with (root / "Cargo.toml").open("rb") as f:
+              version = str(tomllib.load(f)["workspace"]["package"]["version"])
+
+          arm_bin = root / "target" / "aarch64-apple-darwin" / "release" / "neoveg"
+          x64_bin = root / "target" / "x86_64-apple-darwin" / "release" / "neoveg"
+          assert arm_bin.is_file(), f"Binário arm64 ausente: {arm_bin}"
+          assert x64_bin.is_file(), f"Binário x86_64 ausente: {x64_bin}"
+
+          dist = root / "dist"
+          out_dir = root / "dist-installer"
+          if dist.exists():
+              shutil.rmtree(dist)
+          if out_dir.exists():
+              shutil.rmtree(out_dir)
+          dist.mkdir(parents=True)
+          out_dir.mkdir(parents=True)
+
+          univ_bin = dist / "neoveg"
+          subprocess.run(
+              ["lipo", "-create", str(arm_bin), str(x64_bin), "-output", str(univ_bin)],
+              check=True,
+          )
+          univ_bin.chmod(univ_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+          lipo_out = subprocess.run(
+              ["lipo", "-info", str(univ_bin)],
+              capture_output=True,
+              text=True,
+              check=True,
+          ).stdout.strip()
+          print("lipo -info:", lipo_out)
+          assert "arm64" in lipo_out and "x86_64" in lipo_out, f"Binário não universal: {lipo_out}"
+
+          def copy_resources(dest_root: pathlib.Path) -> None:
+              for doc in ("README.md", "ROADMAP.md", "ATTRIBUTION.md", "LICENSE-MIT", "LICENSE-APACHE"):
+                  src = root / doc
+                  if src.is_file():
+                      shutil.copy2(src, dest_root / doc)
+              i18n_src = root / "i18n"
+              if i18n_src.is_dir():
+                  i18n_dst = dest_root / "i18n"
+                  i18n_dst.mkdir(parents=True, exist_ok=True)
+                  for f in sorted(i18n_src.glob("*.json")):
+                      shutil.copy2(f, i18n_dst / f.name)
+              fonts_src = root / "assets" / "fonts"
+              if fonts_src.is_dir():
+                  fonts_dst = dest_root / "assets" / "fonts"
+                  fonts_dst.mkdir(parents=True, exist_ok=True)
+                  for src in sorted(fonts_src.rglob("*")):
+                      if src.is_file():
+                          dst = fonts_dst / src.relative_to(fonts_src)
+                          dst.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copy2(src, dst)
+              for bundled in ("scripts", "extensions"):
+                  bsrc = root / bundled
+                  if not bsrc.is_dir():
+                      continue
+                  for src in sorted(bsrc.rglob("*")):
+                      if src.is_file() and src.suffix.lower() in {".cs", ".json", ".md", ".txt"}:
+                          dst = dest_root / bundled / src.relative_to(bsrc)
+                          dst.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copy2(src, dst)
+
+          copy_resources(dist)
+          for runtime_dir in ("logs", "autosave", "layouts"):
+              (dist / runtime_dir).mkdir(exist_ok=True)
+          build_portable.ensure_no_forbidden_files(dist)
+
+          top = f"Neoveg-{version}-macos-universal"
+          out_tar = out_dir / f"{top}.tar.gz"
+          with tarfile.open(out_tar, "w:gz", compresslevel=6) as t:
+              for p in sorted(dist.rglob("*")):
+                  rel = p.relative_to(dist)
+                  t.add(p, arcname=f"{top}/{rel.as_posix()}", recursive=False)
+
+          with tempfile.TemporaryDirectory() as tmp:
+              stage = pathlib.Path(tmp) / "dmg_stage"
+              app = stage / "Neoveg.app"
+              contents = app / "Contents"
+              macos_dir = contents / "MacOS"
+              res_dir = contents / "Resources"
+              macos_dir.mkdir(parents=True)
+              res_dir.mkdir(parents=True)
+
+              app_bin = macos_dir / "neoveg"
+              shutil.copy2(univ_bin, app_bin)
+              app_bin.chmod(app_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+              copy_resources(res_dir)
+              (res_dir / "instalado.json").write_text('{"mode":"app_bundle"}\n', encoding="utf-8")
+
+              plist = f"""<?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>pt_BR</string>
+            <key>CFBundleExecutable</key>
+            <string>neoveg</string>
+            <key>CFBundleIdentifier</key>
+            <string>org.neoveg.editor</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>Neoveg</string>
+            <key>CFBundleDisplayName</key>
+            <string>Neoveg</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>{version}</string>
+            <key>CFBundleVersion</key>
+            <string>{version}</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>11.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          """
+              (contents / "Info.plist").write_text(plist, encoding="utf-8")
+              build_portable.ensure_no_forbidden_files(app)
+
+              subprocess.run(
+                  ["codesign", "--force", "--deep", "--sign", "-", str(app)],
+                  check=True,
+              )
+              (stage / "Applications").symlink_to("/Applications")
+
+              out_dmg = out_dir / f"Neoveg-{version}-macos-universal.dmg"
+              subprocess.run(
+                  [
+                      "hdiutil",
+                      "create",
+                      "-volname",
+                      f"Neoveg {version}",
+                      "-srcfolder",
+                      str(stage),
+                      "-ov",
+                      "-format",
+                      "UDZO",
+                      str(out_dmg),
+                  ],
+                  check=True,
+              )
+
+          def sha256(path: pathlib.Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          artifacts = sorted(
+              p for p in out_dir.iterdir() if p.is_file() and p.name != "SHA256SUMS.txt"
+          )
+          lines = [f"{sha256(a)}  {a.name}" for a in artifacts]
+          sums_txt = out_dir / "SHA256SUMS.txt"
+          sums_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print(sums_txt.read_text(encoding="utf-8"))
+
+      - name: Publicar artefatos macOS Universal
+        uses: actions/upload-artifact@v4
+        with:
+          name: neoveg-macos-universal
           path: dist-installer/*
           if-no-files-found: error
           retention-days: 14
