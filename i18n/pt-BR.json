@@ -3455,5 +3455,20 @@
   "Fluxo óptico (câmera lenta)": "Fluxo óptico (câmera lenta)",
   "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)",
   "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "Aplicar fixação em perspectiva (Corner Pin 4 pontos)",
-  "Limpar fixação planar (Corner Pin)": "Limpar fixação planar (Corner Pin)"
+  "Limpar fixação planar (Corner Pin)": "Limpar fixação planar (Corner Pin)",
+  "Gravar disco (CD de áudio / DVD / VCD)...": "Gravar disco (CD de áudio / DVD / VCD)...",
+  "Gravar disco (CD de áudio / DVD / VCD)": "Gravar disco (CD de áudio / DVD / VCD)",
+  "Gravar disco...": "Gravar disco...",
+  "CD de áudio (Red Book WAV + CUE + ISO)": "CD de áudio (Red Book WAV + CUE + ISO)",
+  "DVD-Vídeo (VIDEO_TS + capítulos + ISO)": "DVD-Vídeo (VIDEO_TS + capítulos + ISO)",
+  "VCD 2.0 (MPEGAV + capítulos + ISO)": "VCD 2.0 (MPEGAV + capítulos + ISO)",
+  "Prepara estrutura de autoração, folha .cue/capítulos e imagem ISO 9660 pronta para gravação.": "Prepara estrutura de autoração, folha .cue/capítulos e imagem ISO 9660 pronta para gravação.",
+  "Formato do disco": "Formato do disco",
+  "Padrão de vídeo": "Padrão de vídeo",
+  "Rótulo do volume": "Rótulo do volume",
+  "Pasta de saída": "Pasta de saída",
+  "Gerar imagem ISO 9660 (.iso)": "Gerar imagem ISO 9660 (.iso)",
+  "Faixas de CD detectadas": "Faixas de CD detectadas",
+  "Capítulos detectados": "Capítulos detectados",
+  "Gerar pacote / ISO do disco": "Gerar pacote / ISO do disco"
 }

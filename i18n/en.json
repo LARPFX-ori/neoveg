@@ -3455,5 +3455,20 @@
   "Fluxo óptico (câmera lenta)": "Optical flow (slow motion)",
   "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "4-point planar tracking (scale / rotation / perspective)",
   "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "Apply perspective corner pin (4-point)",
-  "Limpar fixação planar (Corner Pin)": "Clear planar corner pin"
+  "Limpar fixação planar (Corner Pin)": "Clear planar corner pin",
+  "Gravar disco (CD de áudio / DVD / VCD)...": "Burn Disc (Audio CD / DVD / VCD)...",
+  "Gravar disco (CD de áudio / DVD / VCD)": "Burn Disc (Audio CD / DVD / VCD)",
+  "Gravar disco...": "Burn Disc...",
+  "CD de áudio (Red Book WAV + CUE + ISO)": "Audio CD (Red Book WAV + CUE + ISO)",
+  "DVD-Vídeo (VIDEO_TS + capítulos + ISO)": "DVD-Video (VIDEO_TS + chapters + ISO)",
+  "VCD 2.0 (MPEGAV + capítulos + ISO)": "VCD 2.0 (MPEGAV + chapters + ISO)",
+  "Prepara estrutura de autoração, folha .cue/capítulos e imagem ISO 9660 pronta para gravação.": "Builds authoring folders, .cue/chapter sheets, and a burn-ready ISO 9660 image.",
+  "Formato do disco": "Disc format",
+  "Padrão de vídeo": "Video standard",
+  "Rótulo do volume": "Volume label",
+  "Pasta de saída": "Output folder",
+  "Gerar imagem ISO 9660 (.iso)": "Generate ISO 9660 image (.iso)",
+  "Faixas de CD detectadas": "CD tracks detected",
+  "Capítulos detectados": "Chapters detected",
+  "Gerar pacote / ISO do disco": "Build disc package / ISO"
 }

@@ -1366,6 +1366,12 @@ pub struct Dialogs {
     pub cmd_marker_arg: String,
     pub work_folders_open: bool,
     pub work_folders_draft: Option<neoveg_engine::model::WorkFolders>,
+    pub burn_disc_open: bool,
+    pub burn_disc_format: neoveg_engine::disc::DiscFormat,
+    pub burn_disc_tv: neoveg_engine::disc::TvStandard,
+    pub burn_disc_volume: String,
+    pub burn_disc_dir: String,
+    pub burn_disc_write_iso: bool,
     pub notes_ui: crate::project_notes::ProjectNotesUiState,
     pub adv_save: crate::dlg_advanced_save::AdvancedSaveUiState,
     /// Janela *Mídia não encontrada* (Localizar mídia ausente).
@@ -1803,6 +1809,7 @@ impl App {
         self.take_chooser_window(ctx);
         self.scene_detect_window(ctx);
         self.motion_track_window(ctx);
+        self.burn_disc_window(ctx);
         self.render_window(ctx);
         self.render_progress_window(ctx);
         self.convert_windows(ctx);
@@ -3136,6 +3143,151 @@ impl App {
         }
         if !open || close {
             self.dlg.motion_track_src = None;
+        }
+    }
+
+    fn burn_disc_window(&mut self, ctx: &egui::Context) {
+        if !self.dlg.burn_disc_open {
+            return;
+        }
+        use neoveg_engine::disc::{author_disc, DiscAuthorOptions, DiscFormat, TvStandard};
+        let lang = self.lang();
+        if self.dlg.burn_disc_volume.is_empty() {
+            self.dlg.burn_disc_volume = "NEOVEG_DISC".into();
+        }
+        let cd_tracks = self
+            .project
+            .markers
+            .iter()
+            .filter(|m| m.kind == MarkerKind::CdTrack)
+            .count()
+            .max(1);
+        let chapters = self
+            .project
+            .markers
+            .iter()
+            .filter(|m| m.kind == MarkerKind::Standard)
+            .count()
+            .max(1);
+        let mut open = true;
+        let mut run_author = false;
+        let mut close = false;
+        crate::dialog_window::DialogWindow::new(tr(lang, "Gravar disco (CD de áudio / DVD / VCD)"))
+            .id(egui::Id::new("burn_disc_win"))
+            .open(&mut open)
+            .resizable(false)
+            .default_width(430.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
+            .show(ctx, |ui| {
+                ui.label(tr(
+                    lang,
+                    "Prepara estrutura de autoração, folha .cue/capítulos e imagem ISO 9660 pronta para gravação.",
+                ));
+                ui.separator();
+                egui::Grid::new("burn_disc_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(tr(lang, "Formato do disco"));
+                        egui::ComboBox::from_id_salt("burn_disc_fmt")
+                            .width(260.0)
+                            .selected_text(self.dlg.burn_disc_format.name_in(lang))
+                            .show_ui(ui, |ui| {
+                                for fmt in DiscFormat::ALL {
+                                    ui.selectable_value(
+                                        &mut self.dlg.burn_disc_format,
+                                        fmt,
+                                        fmt.name_in(lang),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+
+                        if self.dlg.burn_disc_format != DiscFormat::AudioCd {
+                            ui.label(tr(lang, "Padrão de vídeo"));
+                            egui::ComboBox::from_id_salt("burn_disc_tv")
+                                .width(180.0)
+                                .selected_text(self.dlg.burn_disc_tv.label())
+                                .show_ui(ui, |ui| {
+                                    for std in TvStandard::ALL {
+                                        ui.selectable_value(
+                                            &mut self.dlg.burn_disc_tv,
+                                            std,
+                                            std.label(),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                        }
+
+                        ui.label(tr(lang, "Rótulo do volume"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.dlg.burn_disc_volume)
+                                .desired_width(220.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(tr(lang, "Pasta de saída"));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.dlg.burn_disc_dir)
+                                    .desired_width(210.0),
+                            );
+                            if ui.small_button(tr(lang, "Procurar...")).clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    self.dlg.burn_disc_dir = dir.to_string_lossy().to_string();
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    });
+
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut self.dlg.burn_disc_write_iso,
+                    tr(lang, "Gerar imagem ISO 9660 (.iso)"),
+                );
+                let summary = if self.dlg.burn_disc_format == DiscFormat::AudioCd {
+                    format!("{}: {cd_tracks}", tr(lang, "Faixas de CD detectadas"))
+                } else {
+                    format!("{}: {chapters}", tr(lang, "Capítulos detectados"))
+                };
+                ui.label(egui::RichText::new(summary).small().color(self.theme.text_muted));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(tr(lang, "Gerar pacote / ISO do disco")).clicked() {
+                        run_author = true;
+                    }
+                    if ui.button(tr(lang, "Fechar")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if run_author {
+            let opts = DiscAuthorOptions {
+                format: self.dlg.burn_disc_format,
+                tv_standard: self.dlg.burn_disc_tv,
+                volume_id: self.dlg.burn_disc_volume.clone(),
+                output_dir: PathBuf::from(self.dlg.burn_disc_dir.trim()),
+                write_iso: self.dlg.burn_disc_write_iso,
+            };
+            match author_disc(&self.project, &self.media, &opts) {
+                Ok(rep) => {
+                    let msg = if let Some(iso) = rep.iso_path {
+                        format!("Disco gerado ({} bytes): {}", rep.iso_bytes, iso.display())
+                    } else {
+                        format!("Pacote de disco gerado em {}", rep.output_dir.display())
+                    };
+                    self.set_status(msg);
+                    self.dlg.burn_disc_open = false;
+                }
+                Err(e) => self.set_status(format!("Gravar disco: {e}")),
+            }
+        }
+        if !open || close {
+            self.dlg.burn_disc_open = false;
         }
     }
 
