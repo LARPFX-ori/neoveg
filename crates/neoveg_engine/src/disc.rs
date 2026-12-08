@@ -577,20 +577,20 @@ pub fn write_iso9660_image(
 /// Gera a folha `.cue` Red Book a partir dos marcadores e metadados de CD do projeto.
 pub fn build_audio_cd_cue(project: &Project, wav_name: &str) -> (String, usize) {
     let mut out = String::new();
-    let cd = &project.audio_cd;
+    let cd = &project.settings.audio_cd;
     if !cd.upc.trim().is_empty() {
         out.push_str(&format!("CATALOG {}\n", cd.upc.trim()));
     }
-    let perf = if !project.summary.artist.trim().is_empty() {
-        project.summary.artist.trim()
+    let perf = if !project.settings.summary.artist.trim().is_empty() {
+        project.settings.summary.artist.trim()
     } else {
-        project.summary.engineer.trim()
+        project.settings.summary.engineer.trim()
     };
     if !perf.is_empty() {
         out.push_str(&format!("PERFORMER \"{perf}\"\n"));
     }
-    let title = if !project.summary.title.trim().is_empty() {
-        project.summary.title.trim()
+    let title = if !project.settings.summary.title.trim().is_empty() {
+        project.settings.summary.title.trim()
     } else {
         "Neoveg Audio CD"
     };
@@ -606,7 +606,7 @@ pub fn build_audio_cd_cue(project: &Project, wav_name: &str) -> (String, usize) 
 
     let fmt_msf = |t: Ticks| -> String {
         let total_frames =
-            ((t.0.max(0) as i128) * 75 / i128::from(crate::time::TICKS_PER_SEC.0)) as u64;
+            ((t.0.max(0) as i128) * 75 / i128::from(crate::time::TICKS_PER_SEC)) as u64;
         let ff = total_frames % 75;
         let total_secs = total_frames / 75;
         let ss = total_secs % 60;
@@ -668,7 +668,7 @@ pub fn build_chapters_manifest(project: &Project, fps: FrameRate) -> (String, us
     }
     for (idx, m) in marks.iter().take(99).enumerate() {
         let n = idx + 1;
-        let ms = m.t.0.max(0) / crate::time::TICKS_PER_MS.0;
+        let ms = m.t.0.max(0) / crate::time::TICKS_PER_MS;
         let h = ms / 3_600_000;
         let min = (ms / 60_000) % 60;
         let s = (ms / 1_000) % 60;
