@@ -6540,10 +6540,24 @@ impl EditorSession {
             if matches!(fx.kind, FxKind::Ofx | FxKind::Vst3) {
                 continue;
             }
+            let anim = if fx.params.iter().any(|p| !p.keys.is_empty()) {
+                fx.params
+                    .iter()
+                    .map(|p| crate::prefs::SavedParamAnim {
+                        keys: p.keys.clone(),
+                        curves: p.curves.clone(),
+                        eases: p.eases.clone(),
+                        bypassed: p.bypassed,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             items.push(crate::prefs::SavedFxChainItemPref {
                 fx_kind: fx.kind.id().to_string(),
                 enabled: fx.enabled,
                 values: fx.params.iter().map(|p| p.value).collect(),
+                anim,
             });
         }
         let mut chain = crate::prefs::SavedFxChainPref {
@@ -6566,6 +6580,18 @@ impl EditorSession {
                 }
                 let mut fx = Self::instantiate_fx_with_preset(kind, &it.values);
                 fx.enabled = it.enabled;
+                let specs = kind.params();
+                for ((p, spec), a) in fx.params.iter_mut().zip(specs.iter()).zip(&it.anim) {
+                    p.keys = a
+                        .keys
+                        .iter()
+                        .filter(|k| k.1.is_finite())
+                        .map(|&(t, v)| (t, v.clamp(spec.min, spec.max)))
+                        .collect();
+                    p.curves = a.curves.iter().copied().take(p.keys.len()).collect();
+                    p.eases = a.eases.iter().copied().take(p.keys.len()).collect();
+                    p.bypassed = a.bypassed && !p.keys.is_empty();
+                }
                 Some(fx)
             })
             .collect()
@@ -8529,6 +8555,20 @@ mod tests {
         assert_eq!(built.len(), 2);
         assert!((built[0].params[0].value - 0.75).abs() < 1e-4);
         assert!(EditorSession::capture_saved_fx_chain("", false, &built).is_none());
+        // pacote com animação: os quadros-chave voltam com a curva
+        let mut animado = FxInstance::new(FxKind::Sepia);
+        animado.params[0].set_key(Ticks::ZERO, 0.1, Ticks::ZERO);
+        animado.params[0].set_key(Ticks::from_secs_i64(2), 0.9, Ticks::ZERO);
+        animado.params[0].set_curve(Ticks::ZERO, Curve::Fast, Ticks::ZERO);
+        let pacote = EditorSession::capture_saved_fx_chain("Pulso", false, &[animado.clone()])
+            .expect("pacote válido");
+        let volta = EditorSession::instantiate_saved_fx_chain(&pacote);
+        assert_eq!(volta[0].params[0].keys, animado.params[0].keys);
+        assert_eq!(
+            volta[0].params[0].curve_at(Ticks::ZERO, Ticks::ZERO),
+            Some(Curve::Fast)
+        );
+        assert_ne!(volta[0].id, animado.id);
 
         // 2. Legendas a partir de regiões + Undo em passo único.
         let mut p = Project::new_default();
