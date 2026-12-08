@@ -30,6 +30,8 @@ pub mod commands;
 #[forbid(unsafe_code)]
 pub mod crossfade;
 #[forbid(unsafe_code)]
+pub mod disc;
+#[forbid(unsafe_code)]
 pub mod edl;
 #[forbid(unsafe_code)]
 pub mod encoder;
