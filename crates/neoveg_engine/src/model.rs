@@ -3466,10 +3466,18 @@ pub enum BlendMode {
     Lighten,
     Darken,
     Difference,
+    /// Clarear cor (*Dodge*): ilumina o fundo pelo brilho da origem.
+    Dodge,
+    /// Escurecer cor (*Burn*): escurece o fundo pelo escuro da origem.
+    Burn,
+    /// Diferença ao quadrado (*Difference Squared*).
+    DifferenceSquared,
+    /// Recortar (*Cut*): a origem abre um buraco no fundo e não aparece.
+    Cut,
 }
 
 impl BlendMode {
-    pub const ALL: [BlendMode; 10] = [
+    pub const ALL: [BlendMode; 14] = [
         BlendMode::SourceAlpha,
         BlendMode::Add,
         BlendMode::Subtract,
@@ -3480,6 +3488,10 @@ impl BlendMode {
         BlendMode::Lighten,
         BlendMode::Darken,
         BlendMode::Difference,
+        BlendMode::Dodge,
+        BlendMode::Burn,
+        BlendMode::DifferenceSquared,
+        BlendMode::Cut,
     ];
     pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
         let pt = match self {
@@ -3493,6 +3505,10 @@ impl BlendMode {
             BlendMode::Lighten => "Clarear",
             BlendMode::Darken => "Escurecer",
             BlendMode::Difference => "Diferença",
+            BlendMode::Dodge => "Subexpor cor (dodge)",
+            BlendMode::Burn => "Superexpor cor (burn)",
+            BlendMode::DifferenceSquared => "Diferença ao quadrado",
+            BlendMode::Cut => "Recortar",
         };
         neoveg_common::tr(lang, pt)
     }
@@ -3513,6 +3529,10 @@ impl BlendMode {
             BlendMode::Lighten => "Lighten",
             BlendMode::Darken => "Darken",
             BlendMode::Difference => "Difference",
+            BlendMode::Dodge => "Dodge",
+            BlendMode::Burn => "Burn",
+            BlendMode::DifferenceSquared => "DifferenceSquared",
+            BlendMode::Cut => "Cut",
         }
     }
 
@@ -3527,6 +3547,10 @@ impl BlendMode {
             "Lighten" => BlendMode::Lighten,
             "Darken" => BlendMode::Darken,
             "Difference" => BlendMode::Difference,
+            "Dodge" => BlendMode::Dodge,
+            "Burn" => BlendMode::Burn,
+            "DifferenceSquared" => BlendMode::DifferenceSquared,
+            "Cut" => BlendMode::Cut,
             _ => BlendMode::SourceAlpha,
         }
     }
@@ -3656,6 +3680,53 @@ fn is_zero_f32_env(v: &f32) -> bool {
 
 fn is_default_curve(c: &Curve) -> bool {
     *c == Curve::Linear
+}
+
+/// Move juntos os pontos `sel` de um envelope (índices em ordem crescente),
+/// partindo das posições originais `orig` (mesma ordem): `dt` no tempo e `dn`
+/// na altura normalizada (0 = base, 1 = topo), como o arraste da timeline.
+/// O tempo para antes de encostar nos pontos vizinhos não selecionados (com
+/// folga `gap`) e não passa de zero; cada valor fica na faixa do envelope.
+pub fn move_env_points(
+    points: &mut [EnvPoint],
+    kind: EnvKind,
+    sel: &[usize],
+    orig: &[(Ticks, f32)],
+    dt: Ticks,
+    dn: f32,
+    gap: Ticks,
+) {
+    if sel.len() != orig.len() || sel.is_empty() {
+        return;
+    }
+    let selected = |i: usize| sel.binary_search(&i).is_ok();
+    let (mut lo, mut hi) = (Ticks::MIN_NEGATIVE, Ticks::MAX);
+    for (&i, &(t, _)) in sel.iter().zip(orig) {
+        // vizinho não selecionado mais próximo de cada lado
+        let prev = (0..i)
+            .rev()
+            .find(|&j| !selected(j))
+            .and_then(|j| points.get(j));
+        let next = (i + 1..points.len())
+            .find(|&j| !selected(j))
+            .and_then(|j| points.get(j));
+        let min_t = prev.map_or(Ticks::ZERO, |p| p.t + gap);
+        let max_t = next.map_or(Ticks::MAX, |p| p.t - gap);
+        lo = lo.max(min_t - t);
+        hi = hi.min(max_t - t);
+    }
+    let dt = if lo > hi {
+        Ticks::ZERO
+    } else {
+        dt.clamp_safe(lo, hi)
+    };
+    let dn = if dn.is_finite() { dn } else { 0.0 };
+    for (&i, &(t, v)) in sel.iter().zip(orig) {
+        if let Some(p) = points.get_mut(i) {
+            p.t = (t + dt).max(Ticks::ZERO);
+            p.v = kind.value_from_norm(kind.to_norm(v) + dn);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -7313,6 +7384,46 @@ pub fn lin_to_db(v: f32) -> f32 {
         -120.0
     } else {
         20.0 * v.log10()
+    }
+}
+
+#[cfg(test)]
+mod env_points_tests {
+    use super::*;
+
+    fn pt(s: i64, v: f32) -> EnvPoint {
+        EnvPoint {
+            t: Ticks::from_secs_i64(s),
+            v,
+            curve: Curve::Linear,
+            smoothness: 0.0,
+        }
+    }
+
+    /// Pontos selecionados andam juntos; o tempo para antes do vizinho não
+    /// selecionado e de zero; o valor fica na faixa do envelope.
+    #[test]
+    fn move_env_points_respeita_vizinhos_e_limites() {
+        let secs = Ticks::from_secs_i64;
+        let mut pts = vec![pt(0, 0.0), pt(2, 0.0), pt(3, 0.5), pt(6, 0.0)];
+        let sel = [1, 2];
+        let orig = [(secs(2), 0.0), (secs(3), 0.5)];
+        let gap = Ticks::from_raw(1);
+        move_env_points(&mut pts, EnvKind::Pan, &sel, &orig, secs(1), 0.25, gap);
+        assert_eq!((pts[1].t, pts[2].t), (secs(3), secs(4)));
+        assert!((pts[1].v - 0.5).abs() < 1e-5 && (pts[2].v - 1.0).abs() < 1e-5);
+        // para encostado no vizinho da direita (6 s), sem passar
+        move_env_points(&mut pts, EnvKind::Pan, &sel, &orig, secs(10), 0.0, gap);
+        assert_eq!(pts[2].t, secs(6) - gap);
+        assert_eq!(pts[2].t - pts[1].t, secs(1), "a distância entre eles fica");
+        // e no da esquerda (0 s)
+        move_env_points(&mut pts, EnvKind::Pan, &sel, &orig, secs(-10), -5.0, gap);
+        assert_eq!(pts[1].t, gap);
+        assert_eq!((pts[1].v, pts[2].v), (-1.0, -1.0), "o valor fica na faixa");
+        // seleção vazia ou desencontrada não mexe
+        let before: Vec<_> = pts.iter().map(|p| p.t).collect();
+        move_env_points(&mut pts, EnvKind::Pan, &[1], &[], secs(1), 0.0, gap);
+        assert_eq!(pts.iter().map(|p| p.t).collect::<Vec<_>>(), before);
     }
 }
 

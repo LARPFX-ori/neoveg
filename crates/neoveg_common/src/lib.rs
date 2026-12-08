@@ -22,7 +22,9 @@ pub mod session_marker;
 pub mod time;
 pub mod util;
 
-pub use curve::{bump_ids, new_id, peek_next_id, Curve, Fade, Id, Keyframe, Keyframes, Lerp};
+pub use curve::{
+    bump_ids, ids_created_on_this_thread, new_id, Curve, Fade, Id, Keyframe, Keyframes, Lerp,
+};
 pub use error::{NeovegError, Result};
 pub use i18n::{active_language, set_active_language, tr, tr_args, tr_menu_path, Language};
 pub use prefs::{

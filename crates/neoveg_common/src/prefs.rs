@@ -1240,7 +1240,10 @@ impl PreviewDevicePrefs {
 #[serde(default)]
 pub struct AudioDevicePrefs {
     pub driver_mode: String,
+    /// Saída de áudio pelo nome (vazio = padrão do sistema).
     pub preferred_device: String,
+    /// Entrada de gravação pelo nome (vazio = padrão do sistema).
+    pub preferred_input_device: String,
     pub buffer_ms: u32,
     pub record_offset_ms: i32,
     pub default_record_dir: String,
@@ -1251,6 +1254,7 @@ impl Default for AudioDevicePrefs {
         Self {
             driver_mode: "os_default".to_string(),
             preferred_device: String::new(),
+            preferred_input_device: String::new(),
             buffer_ms: 20,
             record_offset_ms: 0,
             default_record_dir: String::new(),
@@ -1267,6 +1271,7 @@ impl AudioDevicePrefs {
             self.driver_mode = "os_default".to_string();
         }
         self.preferred_device = clean_text_field(&self.preferred_device, 160);
+        self.preferred_input_device = clean_text_field(&self.preferred_input_device, 160);
         self.buffer_ms = self.buffer_ms.clamp(5, 250);
         self.record_offset_ms = self.record_offset_ms.clamp(-500, 500);
         self.default_record_dir = clean_text_field(&self.default_record_dir, 512);

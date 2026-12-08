@@ -278,6 +278,10 @@ pub struct DropContextMenuState {
 }
 
 pub struct TimelineState {
+    /// Pontos de envelope selecionados (dono, envelope, índice), em ordem.
+    env_sel: Vec<(EnvOwner, EnvKind, usize)>,
+    /// Posição de cada ponto selecionado quando o arraste começou.
+    env_drag_orig: Vec<(EnvOwner, EnvKind, usize, Ticks, f32)>,
     pub px_per_sec: f32,
     pub scroll_x: Ticks,
     pub scroll_y: f32,
@@ -332,6 +336,8 @@ pub struct TimelineState {
 impl Default for TimelineState {
     fn default() -> Self {
         TimelineState {
+            env_sel: Vec::new(),
+            env_drag_orig: Vec::new(),
             px_per_sec: 60.0,
             scroll_x: Ticks::ZERO,
             scroll_y: 0.0,
@@ -1645,8 +1651,139 @@ impl App {
         }
         if !(mods.shift || mods.command) {
             self.sel_events.clear();
+            self.tl.env_sel.clear();
         }
         self.sel_events.extend(hits);
+        // pontos de envelope das trilhas dentro da caixa (ferramentas Seleção e Envelope)
+        if self.opts.show_envelopes && axis != BoxAxisMode::Vertical {
+            let mut found = Vec::new();
+            for (ti, tr) in self.project.tracks.iter().enumerate() {
+                let Some(&(y0, h)) = layout.get(ti) else {
+                    continue;
+                };
+                for env in tr.envelopes.iter().filter(|e| e.visible) {
+                    for (i, p) in env.points.iter().enumerate() {
+                        let pt = pos2(self.tl.t2x(p.t, left), Self::env_y(env.kind, p.v, y0, h));
+                        let key = (EnvOwner::Track(ti), env.kind, i);
+                        if rect.contains(pt) {
+                            found.push(key);
+                        }
+                    }
+                }
+            }
+            for key in found {
+                if !self.tl.env_sel.contains(&key) {
+                    self.tl.env_sel.push(key);
+                }
+            }
+            self.tl
+                .env_sel
+                .sort_by_key(|k| (env_owner_key(k.0), k.1 as u8, k.2));
+        }
+    }
+
+    /// Clique num ponto de envelope: seleciona só ele; `Ctrl` soma ou tira da
+    /// seleção; `Shift` seleciona do último ponto selecionado do mesmo
+    /// envelope até este.
+    fn click_env_point(&mut self, key: (EnvOwner, EnvKind, usize), mods: egui::Modifiers) {
+        let (owner, kind, idx) = key;
+        if mods.command {
+            if let Some(pos) = self.tl.env_sel.iter().position(|k| *k == key) {
+                self.tl.env_sel.remove(pos);
+            } else {
+                self.tl.env_sel.push(key);
+            }
+        } else if let Some(&(_, _, from)) = self
+            .tl
+            .env_sel
+            .iter()
+            .rev()
+            .find(|k| mods.shift && k.0 == owner && k.1 == kind)
+        {
+            for i in from.min(idx)..=from.max(idx) {
+                if !self.tl.env_sel.contains(&(owner, kind, i)) {
+                    self.tl.env_sel.push((owner, kind, i));
+                }
+            }
+        } else {
+            self.tl.env_sel = vec![key];
+        }
+        self.tl
+            .env_sel
+            .sort_by_key(|k| (env_owner_key(k.0), k.1 as u8, k.2));
+    }
+
+    /// Há pontos de envelope selecionados (o Delete apaga os pontos).
+    pub(crate) fn has_env_point_selection(&self) -> bool {
+        !self.tl.env_sel.is_empty()
+    }
+
+    /// Apaga os pontos de envelope selecionados (um passo de desfazer). Cada
+    /// envelope fica com pelo menos um ponto, como no menu "Excluir ponto".
+    pub(crate) fn delete_selected_env_points(&mut self) -> usize {
+        let mut sel = std::mem::take(&mut self.tl.env_sel);
+        if sel.is_empty() {
+            return 0;
+        }
+        self.checkpoint();
+        // do maior índice para o menor, para os índices não andarem
+        sel.sort_by_key(|k| std::cmp::Reverse(k.2));
+        let mut removed = 0;
+        for (o, k, i) in sel {
+            if let Some(env) = self
+                .owner_envelopes_mut(o)
+                .and_then(|list| list.iter_mut().find(|e| e.kind == k))
+            {
+                if env.points.len() > 1 && i < env.points.len() {
+                    env.points.remove(i);
+                    removed += 1;
+                }
+            }
+        }
+        self.changed();
+        removed
+    }
+
+    /// Aplica `f` ao ponto `(owner, kind, idx)` e, se ele estiver selecionado,
+    /// a todos os pontos selecionados (menu de contexto do ponto).
+    fn for_env_targets(
+        &mut self,
+        owner: EnvOwner,
+        kind: EnvKind,
+        idx: usize,
+        f: impl Fn(&mut EnvPoint, EnvKind),
+    ) {
+        let targets = if self.tl.env_sel.contains(&(owner, kind, idx)) {
+            self.tl.env_sel.clone()
+        } else {
+            vec![(owner, kind, idx)]
+        };
+        for (o, k, i) in targets {
+            if let Some(p) = self
+                .owner_envelopes_mut(o)
+                .and_then(|list| list.iter_mut().find(|e| e.kind == k))
+                .and_then(|e| e.points.get_mut(i))
+            {
+                f(p, k);
+            }
+        }
+    }
+
+    /// Ponto de envelope de trilha na tela no último quadro (testes de interface).
+    #[cfg(test)]
+    pub(crate) fn env_point_screen_pos(&self, ti: usize, kind: EnvKind, i: usize) -> Option<Pos2> {
+        let &(y0, h) = self.tl.last_rows.get(ti)?;
+        let p = self
+            .project
+            .tracks
+            .get(ti)?
+            .envelopes
+            .iter()
+            .find(|e| e.kind == kind)?
+            .points
+            .get(i)?;
+        let left = self.tl.last_lanes.left();
+        Some(pos2(self.tl.t2x(p.t, left), Self::env_y(kind, p.v, y0, h)))
     }
 
     /// Retângulo de um evento na tela no último quadro (testes de interface).
@@ -5755,10 +5892,30 @@ impl App {
             return;
         }
         if let Some((owner, kind, Some(idx), _)) = self.hit_envelope(origin, left, rows) {
+            let key = (owner, kind, idx);
+            if !self.tl.env_sel.contains(&key) {
+                self.tl.env_sel = vec![key];
+            }
             self.checkpoint();
+            self.tl.env_drag_orig = self
+                .tl
+                .env_sel
+                .iter()
+                .filter_map(|&(o, k, i)| {
+                    let p = self
+                        .owner_envelopes(o)?
+                        .iter()
+                        .find(|e| e.kind == k)?
+                        .points
+                        .get(i)?;
+                    Some((o, k, i, p.t, p.v))
+                })
+                .collect();
             self.tl.drag = Drag::EnvPoint { owner, kind, idx };
             return;
         }
+        // clique fora de um ponto desfaz a seleção de pontos
+        self.tl.env_sel.clear();
         if let Some((ti, ei, zone)) = self.hit_event(origin, left, layout) {
             // ferramenta Envelope: eventos não se movem nem são aparados
             // (p. 239); a volta acontece antes de qualquer checkpoint
@@ -6128,6 +6285,58 @@ impl App {
                     self.project.loop_region = Some(sel);
                 }
                 self.cursor = sel.0;
+            }
+            Drag::EnvPoint { owner, kind, idx } if self.tl.env_drag_orig.len() > 1 => {
+                // vários pontos: andam juntos, pelo quanto o ponto agarrado andou
+                let Some((y0, h)) = rows.row_rect(owner) else {
+                    return;
+                };
+                let Some(&(_, _, _, at, av)) = self
+                    .tl
+                    .env_drag_orig
+                    .iter()
+                    .find(|o| o.0 == owner && o.1 == kind && o.2 == idx)
+                else {
+                    return;
+                };
+                let snapped = self.snap(t, &HashSet::new(), mods.shift);
+                let dt = if mods.command {
+                    Ticks::ZERO
+                } else {
+                    snapped - at
+                };
+                let dn = if mods.alt {
+                    0.0
+                } else {
+                    (y0 + h - 4.0 - p.y) / (h - 8.0) - kind.to_norm(av)
+                };
+                let gap = Ticks::from_raw(TICKS_PER_MS / 10);
+                let orig = self.tl.env_drag_orig.clone();
+                let mut groups: Vec<(EnvOwner, EnvKind)> =
+                    orig.iter().map(|o| (o.0, o.1)).collect();
+                groups.dedup();
+                for (o, k) in groups {
+                    let (sel, start): (Vec<usize>, Vec<(Ticks, f32)>) = orig
+                        .iter()
+                        .filter(|x| x.0 == o && x.1 == k)
+                        .map(|x| (x.2, (x.3, x.4)))
+                        .unzip();
+                    if let Some(env) = self
+                        .owner_envelopes_mut(o)
+                        .and_then(|list| list.iter_mut().find(|e| e.kind == k))
+                    {
+                        neoveg_engine::model::move_env_points(
+                            &mut env.points,
+                            k,
+                            &sel,
+                            &start,
+                            dt,
+                            dn,
+                            gap,
+                        );
+                    }
+                }
+                self.changed();
             }
             Drag::EnvPoint { owner, kind, idx } => {
                 let Some((y0, h)) = rows.row_rect(owner) else {
@@ -6631,6 +6840,12 @@ impl App {
     fn lane_click(&mut self, p: Pos2, left: f32, rows: &TimelineRows, mods: egui::Modifiers) {
         let layout = &rows.track_rects;
         let t = self.tl.x2t(p.x, left);
+        if let Some((owner, kind, Some(idx), _)) = self.hit_envelope(p, left, rows) {
+            self.click_env_point((owner, kind, idx), mods);
+            return;
+        }
+        // clique fora de um ponto desfaz a seleção de pontos
+        self.tl.env_sel.clear();
         if let Some(ti) = self.track_at(p.y, &rows.track_spans) {
             self.sel_track = Some(ti);
         }
@@ -6920,14 +7135,7 @@ impl App {
                         .clicked()
                     {
                         self.checkpoint();
-                        if let Some(env) = self
-                            .owner_envelopes_mut(owner)
-                            .and_then(|list| list.iter_mut().find(|e| e.kind == kind))
-                        {
-                            if let Some(p) = env.points.get_mut(idx) {
-                                p.curve = c;
-                            }
-                        }
+                        self.for_env_targets(owner, kind, idx, |p, _| p.curve = c);
                         self.changed();
                         ui.close_menu();
                     }
@@ -6955,28 +7163,15 @@ impl App {
                 ui.separator();
                 if ui.button(tr(lang, "Redefinir valor")).clicked() {
                     self.checkpoint();
-                    if let Some(env) = self
-                        .owner_envelopes_mut(owner)
-                        .and_then(|list| list.iter_mut().find(|e| e.kind == kind))
-                    {
-                        if let Some(p) = env.points.get_mut(idx) {
-                            p.v = kind.default_value();
-                        }
-                    }
+                    self.for_env_targets(owner, kind, idx, |p, k| p.v = k.default_value());
                     self.changed();
                     ui.close_menu();
                 }
                 if ui.button(tr(lang, "Excluir ponto")).clicked() {
-                    self.checkpoint();
-                    if let Some(env) = self
-                        .owner_envelopes_mut(owner)
-                        .and_then(|list| list.iter_mut().find(|e| e.kind == kind))
-                    {
-                        if env.points.len() > 1 {
-                            env.points.remove(idx);
-                        }
+                    if !self.tl.env_sel.contains(&(owner, kind, idx)) {
+                        self.tl.env_sel = vec![(owner, kind, idx)];
                     }
-                    self.changed();
+                    self.delete_selected_env_points();
                     ui.close_menu();
                 }
             }
@@ -7821,9 +8016,9 @@ impl App {
         painter: &egui::Painter,
         lanes: Rect,
         left: f32,
-        y0: f32,
-        h: f32,
+        (y0, h): (f32, f32),
         envelopes: &[Envelope],
+        owner: EnvOwner,
     ) {
         if !self.opts.show_envelopes {
             return;
@@ -7846,21 +8041,29 @@ impl App {
                 x += 3.0;
             }
             painter.add(Shape::line(pts, Stroke::new(1.5_f32, col)));
-            for p in &env.points {
+            for (i, p) in env.points.iter().enumerate() {
                 let px = self.tl.t2x(p.t, left);
                 if px < lanes.left() - 5.0 || px > lanes.right() + 5.0 {
                     continue;
                 }
                 let py = Self::env_y(env.kind, p.v, y0, h);
-                painter.rect_filled(
-                    Rect::from_center_size(pos2(px, py), vec2(7.0, 7.0)),
-                    1.0,
-                    col,
-                );
+                // ponto selecionado: maior e com contorno da cor de destaque
+                let selected = self
+                    .tl
+                    .env_sel
+                    .iter()
+                    .any(|&(o, k, j)| o == owner && k == env.kind && j == i);
+                let size = if selected { 9.0 } else { 7.0 };
+                let r = Rect::from_center_size(pos2(px, py), vec2(size, size));
+                painter.rect_filled(r, 1.0, col);
                 painter.rect_stroke(
-                    Rect::from_center_size(pos2(px, py), vec2(7.0, 7.0)),
+                    r,
                     1.0,
-                    Stroke::new(1.0_f32, crate::theme::contrast_on(col)),
+                    if selected {
+                        Stroke::new(2.0_f32, self.theme.accent)
+                    } else {
+                        Stroke::new(1.0_f32, crate::theme::contrast_on(col))
+                    },
                     StrokeKind::Inside,
                 );
             }
@@ -7875,6 +8078,70 @@ impl App {
     }
 
     #[allow(clippy::needless_range_loop)]
+    /// Tomada em gravação na trilha armada: o trecho já gravado, com a forma de
+    /// onda crescendo enquanto grava (como no VEGAS Pro).
+    fn draw_live_recording(&self, painter: &egui::Painter, lane: Rect, ti: usize) {
+        let Some(rec) = &self.recorder else {
+            return;
+        };
+        let Some(t) = self.project.tracks.get(ti) else {
+            return;
+        };
+        if !self.recorder_tracks.contains(&t.id) {
+            return;
+        }
+        let per_sec = neoveg_engine::playback::REC_WAVE_PER_SEC as f64;
+        let start = rec.start_cursor();
+        let secs = rec.frames_written() as f64 / f64::from(rec.sample_rate.max(1));
+        let left = lane.left();
+        let x0 = self.tl.t2x(start, left).max(lane.left());
+        let x1 = self
+            .tl
+            .t2x(start + Ticks::from_secs_f64_clamped(secs), left)
+            .min(lane.right());
+        if x1 <= x0 {
+            return;
+        }
+        let r = Rect::from_min_max(pos2(x0, lane.top() + 1.0), pos2(x1, lane.bottom() - 1.0));
+        painter.rect_filled(r, 2.0, self.theme.tl_sel_band);
+        painter.rect_stroke(
+            r,
+            2.0,
+            Stroke::new(1.0_f32, Color32::from_rgb(200, 60, 60)),
+            egui::StrokeKind::Inside,
+        );
+        // um pico por pixel visível
+        let pps = f64::from(self.tl.px_per_sec.max(1e-3));
+        let first_x = self.tl.t2x(start, left);
+        let i0 = (((x0 - first_x) as f64 / pps) * per_sec).max(0.0) as usize;
+        let i1 = (((x1 - first_x) as f64 / pps) * per_sec).ceil() as usize + 1;
+        let wave = rec.waveform(i0..i1);
+        if wave.is_empty() {
+            return;
+        }
+        let mid = r.center().y;
+        let half = r.height() * 0.45;
+        let col = self.theme.text_primary;
+        let mut x = x0.floor();
+        while x < x1 {
+            let a = ((((x - first_x) as f64 / pps) * per_sec) as usize).saturating_sub(i0);
+            let b = (((((x + 1.0 - first_x) as f64 / pps) * per_sec) as usize).saturating_sub(i0))
+                .max(a + 1);
+            let pk = wave
+                .get(a.min(wave.len())..b.min(wave.len()))
+                .and_then(|s| s.iter().copied().reduce(f32::max))
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            if pk > 0.0 {
+                painter.line_segment(
+                    [pos2(x, mid - pk * half), pos2(x, mid + pk * half)],
+                    Stroke::new(1.0_f32, col),
+                );
+            }
+            x += 1.0;
+        }
+    }
+
     fn draw_lanes(&mut self, ui: &mut egui::Ui, lanes: Rect, rows: &TimelineRows) {
         let layout = &rows.track_rects;
         let painter = ui.painter_at(lanes);
@@ -7951,6 +8218,7 @@ impl App {
                 ],
                 Stroke::new(1.0_f32, self.theme.border),
             );
+            self.draw_live_recording(&painter, lane, ti);
             let track = self.project.tracks[ti].clone();
             let muted = track.mute;
             let xfades = neoveg_engine::crossfade::track_crossfades(&track, true);
@@ -9051,7 +9319,14 @@ impl App {
                 }
             }
             // envelopes
-            self.draw_row_envelopes(&painter, lanes, left, y0, h, &track.envelopes);
+            self.draw_row_envelopes(
+                &painter,
+                lanes,
+                left,
+                (y0, h),
+                &track.envelopes,
+                EnvOwner::Track(ti),
+            );
         }
         // Trilha do Barramento de Vídeo (Ctrl+Shift+B)
         if let Some((y0, h)) = rows.video_bus_rect {
@@ -9076,18 +9351,17 @@ impl App {
                     &painter,
                     lanes,
                     left,
-                    y0,
-                    h,
+                    (y0, h),
                     &self.project.master.video_envelopes,
+                    EnvOwner::MasterVideo,
                 );
             }
         }
         // trilhas de barramentos auxiliares (B)
-        for bi in 0..rows.bus_rects.len() {
+        for (bi, &(y0, h)) in rows.bus_rects.iter().enumerate() {
             let Some(bus) = self.project.audio_buses.get(bi) else {
                 break;
             };
-            let (y0, h) = rows.bus_rects[bi];
             if y0 + h < lanes.top() || y0 > lanes.bottom() {
                 continue;
             }
@@ -9107,7 +9381,14 @@ impl App {
                 FontId::proportional(10.0),
                 self.theme.text_muted,
             );
-            self.draw_row_envelopes(&painter, lanes, left, y0, h, &bus.envelopes);
+            self.draw_row_envelopes(
+                &painter,
+                lanes,
+                left,
+                (y0, h),
+                &bus.envelopes,
+                EnvOwner::Bus(bi),
+            );
         }
         // valor do ponto de envelope durante o arrasto
         if let Drag::EnvPoint { owner, kind, idx } = self.tl.drag {
@@ -9244,6 +9525,15 @@ impl App {
                 Stroke::new(1.5_f32, self.theme.tl_playhead_live),
             );
         }
+    }
+}
+
+/// Ordem estável dos donos de envelope (para manter a seleção em ordem).
+fn env_owner_key(o: EnvOwner) -> (u8, usize) {
+    match o {
+        EnvOwner::MasterVideo => (0, 0),
+        EnvOwner::Track(i) => (1, i),
+        EnvOwner::Bus(i) => (2, i),
     }
 }
 

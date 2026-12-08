@@ -38,6 +38,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
+    "Win32_System_Power",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_Media_MediaFoundation",
@@ -48,5 +49,5 @@ vst3.workspace = true
 [lints.rust]
 # AGENTS.md §0.3: unsafe proibido em todo o crate, exceto nos módulos de
 # fronteira FFI isolados `media::mf`, `media::vaapi`, `media::videotoolbox`
-# e `plugin_host` (hosts de plug-ins).
+# e `plugin_host` (hosts de plug-ins), e `power` (energia do SO).
 unsafe_code = "deny"

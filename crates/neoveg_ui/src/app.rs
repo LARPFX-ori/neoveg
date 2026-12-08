@@ -366,6 +366,7 @@ pub struct App {
     pub(crate) last_req: PreviewReqKey,
     pub(crate) preview_ms: f64,
     pub(crate) scopes_tex: Option<[TextureHandle; 4]>,
+    pub(crate) scopes_hist_stats: (f32, f32),
     pub(crate) scopes_config: neoveg_engine::scopes::ScopeConfig,
     /// Modo de exibição dos Escopos de Vídeo (Todos 2×2 ou escopo individual, p. 61).
     pub(crate) scopes_layout: crate::panels::ScopeViewLayout,
@@ -496,11 +497,15 @@ pub struct App {
     pub(crate) encoder: crate::encoder_panel::EncoderPanelState,
     pub(crate) capture: crate::capture_panel::CapturePanelState,
     pub(crate) recorder: Option<neoveg_engine::playback::AudioRecorder>,
+    /// Impede a suspensão do PC enquanto renderiza, grava ou captura.
+    keep_awake: Option<neoveg_engine::power::KeepAwake>,
     pub(crate) recorder_tracks: Vec<Id>,
     pub(crate) recording_peaks: HashMap<Id, [f32; 2]>,
     pub project_media: crate::project_media::ProjectMediaState,
     /// Painel em uso (último clicado): recebe o contorno de destaque.
     pub(crate) focused_pane: Option<crate::dock::DockPane>,
+    /// Letras digitadas num painel de lista em foco (busca por digitação).
+    pub(crate) type_ahead: crate::type_ahead::TypeAhead,
     /// Loja de scripts e extensões (aba Loja de scripts).
     pub(crate) store: crate::store_panel::StoreState,
     /// Cache recente do espaço livre em disco (para *Record Time* na barra de status e Renderizar).
@@ -1033,7 +1038,10 @@ impl App {
         apply_pref_defaults(&mut session.opts, &prefs);
         let media = Arc::new(MediaCache::default());
         media.configure_limits(prefs.frame_cache_cap, prefs.ram_preview_mb);
-        let audio = AudioOut::new(session.snapshot.clone());
+        let audio = AudioOut::with_device(
+            session.snapshot.clone(),
+            &prefs.audio_device.preferred_device,
+        );
         let repaint_ctx = egui_ctx.clone();
         let preview = Preview::new(
             media.clone(),
@@ -1120,6 +1128,7 @@ impl App {
             playback_rate: 1.0,
             preview_ms: 0.0,
             scopes_tex: None,
+            scopes_hist_stats: (0.0, 0.0),
             scopes_config: neoveg_engine::scopes::ScopeConfig::default(),
             scopes_layout: crate::panels::ScopeViewLayout::default(),
             tl: TimelineState::default(),
@@ -1182,10 +1191,12 @@ impl App {
             encoder: crate::encoder_panel::EncoderPanelState::load_from_disk(),
             capture: crate::capture_panel::CapturePanelState::load_from_disk(),
             recorder: None,
+            keep_awake: None,
             recorder_tracks: Vec::new(),
             recording_peaks: HashMap::new(),
             project_media: crate::project_media::ProjectMediaState::default(),
             focused_pane: None,
+            type_ahead: Default::default(),
             store: crate::store_panel::StoreState::default(),
             status_disk_cache: None,
         };
@@ -3192,7 +3203,8 @@ impl App {
                 self.expanded_ab_tex = None;
             }
             if let Some(sc) = res.scopes {
-                let opts = egui::TextureOptions::NEAREST;
+                let opts = egui::TextureOptions::LINEAR;
+                self.scopes_hist_stats = (sc.hist_mean, sc.hist_std_dev);
                 let hist = rgba_to_color_image(&sc.histogram);
                 let wave = rgba_to_color_image(&sc.waveform);
                 let vec = rgba_to_color_image(&sc.vectorscope);
@@ -3590,6 +3602,7 @@ impl App {
             target_ids.clone(),
             self.cursor,
             out_wav,
+            &self.prefs.audio_device.preferred_input_device,
         ) {
             Ok(rec) => {
                 let msg = format!(
@@ -3619,6 +3632,11 @@ impl App {
     }
 
     pub fn exec_cmd(&mut self, ctx: Option<&egui::Context>, id: &str) {
+        // Delete com pontos de envelope selecionados apaga os pontos, não os eventos
+        if id == "edit.delete" && self.has_env_point_selection() {
+            self.delete_selected_env_points();
+            return;
+        }
         let mut host = GuiHost {
             playing: self.is_playing(),
             shuttle: self.shuttle,
@@ -4149,6 +4167,22 @@ impl App {
         }
         if self.dlg.capturing_shortcut.is_some() {
             return;
+        }
+        // painel de lista em foco: letras sem Ctrl/Alt buscam na lista e não
+        // disparam atalhos da timeline (um S ali não divide eventos)
+        if crate::type_ahead::is_list_pane(self.focused_pane) && !mods.command && !mods.alt {
+            let typed: String = events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if typed.chars().any(char::is_alphanumeric) {
+                self.type_ahead.push(&typed);
+                ctx.request_repaint();
+                return;
+            }
         }
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
         let ctrl = mods.command;
@@ -4926,6 +4960,17 @@ impl App {
                 self.cmd_menu_chk(ui, self.opts.quantize, "options.quantize");
                 self.cmd_menu_chk(ui, self.opts.lock_envelopes, "options.lock_envelopes");
                 self.cmd_menu_chk(ui, self.opts.auto_ripple, "options.auto_ripple");
+                ui.menu_button(tr(lang, "Escopo do ripple automático"), |ui| {
+                    use neoveg_engine::session::PostEditRipple as R;
+                    let scope = self.opts.auto_ripple_scope;
+                    for (id, v) in [
+                        ("options.auto_ripple_scope_tracks", R::AffectedTracks),
+                        ("options.auto_ripple_scope_markers", R::AffectedBusesMarkers),
+                        ("options.auto_ripple_scope_all", R::All),
+                    ] {
+                        self.cmd_menu_chk(ui, scope == v, id);
+                    }
+                });
                 self.cmd_menu_chk(ui, self.opts.ignore_grouping, "options.ignore_grouping");
                 self.cmd_menu_chk(ui, self.opts.slip_all_takes, "options.slip_all_takes");
                 self.cmd_menu_chk(ui, self.opts.loop_playback, "options.loop_playback");
@@ -6409,6 +6454,15 @@ impl App {
         self.handle_shortcuts(ctx);
         self.trimmer.visible_this_frame = false;
         self.update_meters(dt as f32);
+        // render, pré-render, gravação, captura ou fila do Encoder: o PC não suspende
+        let busy = self.render_job.is_some()
+            || self.prerender_job.is_some()
+            || self.recorder.is_some()
+            || self.capture.is_recording()
+            || self.encoder.runtime.is_running();
+        if busy != self.keep_awake.is_some() {
+            self.keep_awake = busy.then(neoveg_engine::power::KeepAwake::acquire);
+        }
         if let Some(rec) = &self.recorder {
             let pk = rec.take_peaks();
             let err = rec.last_error();

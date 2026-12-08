@@ -303,6 +303,42 @@ impl ScopeColorMatrix {
     }
 }
 
+/// Canal exibido no Histograma (paridade com o VEGAS Pro: Luminância, RGB+Luma ou canal individual).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum HistogramChannel {
+    /// Luminância (Y) sólida, padrão do VEGAS Pro.
+    #[default]
+    Luminance,
+    /// Sobreposição RGB + Luminância.
+    RgbLuma,
+    /// Apenas canal Vermelho (R).
+    Red,
+    /// Apenas canal Verde (G).
+    Green,
+    /// Apenas canal Azul (B).
+    Blue,
+}
+
+impl HistogramChannel {
+    pub const ALL: [HistogramChannel; 5] = [
+        HistogramChannel::Luminance,
+        HistogramChannel::RgbLuma,
+        HistogramChannel::Red,
+        HistogramChannel::Green,
+        HistogramChannel::Blue,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HistogramChannel::Luminance => "Luminância",
+            HistogramChannel::RgbLuma => "RGB + Luma",
+            HistogramChannel::Red => "Vermelho",
+            HistogramChannel::Green => "Verde",
+            HistogramChannel::Blue => "Azul",
+        }
+    }
+}
+
 /// Configuração completa dos escopos de vídeo.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScopeConfig {
@@ -311,6 +347,8 @@ pub struct ScopeConfig {
     pub vectorscope_targets: VectorscopeTarget,
     pub vectorscope_skin_line: bool,
     pub parade_mode: ParadeMode,
+    #[serde(default)]
+    pub histogram_channel: HistogramChannel,
     pub matrix: ScopeColorMatrix,
     pub clamp: bool,
 }
@@ -323,6 +361,7 @@ impl Default for ScopeConfig {
             vectorscope_targets: VectorscopeTarget::Percent75,
             vectorscope_skin_line: true,
             parade_mode: ParadeMode::Rgb,
+            histogram_channel: HistogramChannel::Luminance,
             matrix: ScopeColorMatrix::Rec709,
             clamp: true,
         }
@@ -334,6 +373,34 @@ pub struct ScopeImages {
     pub waveform: RgbaImage,
     pub vectorscope: RgbaImage,
     pub parade: RgbaImage,
+    /// Média (0..=255) do canal ativo no Histograma.
+    pub hist_mean: f32,
+    /// Desvio padrão (0..=255) do canal ativo no Histograma.
+    pub hist_std_dev: f32,
+}
+
+/// Calcula média e desvio padrão em 0..=255 a partir de 256 caixas de histograma.
+pub fn histogram_stats(bins: &[u32; 256]) -> (f32, f32) {
+    let mut total: u64 = 0;
+    let mut sum: f64 = 0.0;
+    for (i, &c) in bins.iter().enumerate() {
+        let count = u64::from(c);
+        total = total.saturating_add(count);
+        sum += i as f64 * count as f64;
+    }
+    if total == 0 {
+        return (0.0, 0.0);
+    }
+    let mean = sum / total as f64;
+    let mut var_sum: f64 = 0.0;
+    for (i, &c) in bins.iter().enumerate() {
+        if c > 0 {
+            let d = i as f64 - mean;
+            var_sum += d * d * f64::from(c);
+        }
+    }
+    let std_dev = (var_sum / total as f64).max(0.0).sqrt();
+    (mean as f32, std_dev as f32)
 }
 
 fn img(w: usize, h: usize) -> RgbaImage {
@@ -371,6 +438,8 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
             waveform: img(ww, wh),
             vectorscope: img(vs, vs),
             parade: img(ww, wh),
+            hist_mean: 0.0,
+            hist_std_dev: 0.0,
         };
     }
 
@@ -390,8 +459,9 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
     };
     let mut par = vec![vec![0u32; parade_cols]; ww * wh];
 
-    // Acumulador de vectorscope
+    // Acumulador de vectorscope com cor real média de cada célula (VEGAS Pro)
     let mut vec_acc = vec![0u32; vs * vs];
+    let mut vec_rgb = vec![[0f32; 3]; vs * vs];
 
     let (wr, wg, wb) = cfg.matrix.luma_weights();
 
@@ -467,31 +537,70 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
             // Vectorscope
             let vx = ((cb + 0.5) * (vs - 1) as f32).clamp(0.0, (vs - 1) as f32) as usize;
             let vy = ((0.5 - cr) * (vs - 1) as f32).clamp(0.0, (vs - 1) as f32) as usize;
-            vec_acc[vy * vs + vx] += 1;
+            let vi = vy * vs + vx;
+            vec_acc[vi] += 1;
+            vec_rgb[vi][0] += r.clamp(0.0, 1.0);
+            vec_rgb[vi][1] += g.clamp(0.0, 1.0);
+            vec_rgb[vi][2] += b.clamp(0.0, 1.0);
         }
     }
 
-    // Histograma
+    // Estatísticas (Média e Desvio padrão) do canal ativo no Histograma
+    let stat_bins = match cfg.histogram_channel {
+        HistogramChannel::Red => &hist[0],
+        HistogramChannel::Green => &hist[1],
+        HistogramChannel::Blue => &hist[2],
+        HistogramChannel::Luminance | HistogramChannel::RgbLuma => &hist[3],
+    };
+    let (hist_mean, hist_std_dev) = histogram_stats(stat_bins);
+
+    // Histograma com linhas verticais de referência em 0, 64, 128, 192, 255
     let mut histogram = img(hw, hh);
-    let maxv = hist
-        .iter()
-        .flat_map(|h| h.iter())
-        .cloned()
-        .max()
-        .unwrap_or(1)
-        .max(1) as f32;
-    let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
-    for (ci, h) in hist.iter().enumerate() {
-        for x in 0..256 {
-            let v = ((h[x] as f32 / maxv).sqrt() * (hh - 1) as f32) as usize;
-            for y in (hh - 1 - v)..hh {
-                add(
-                    &mut histogram,
-                    x,
-                    y,
-                    colors[ci],
-                    if ci == 3 { 50 } else { 90 },
-                );
+    for gx in [0usize, 32, 64, 96, 128, 160, 192, 224, 255] {
+        let major = gx % 64 == 0 || gx == 255;
+        let k = if major { 55u8 } else { 25u8 };
+        for y in 0..hh {
+            add(&mut histogram, gx, y, [215, 175, 65], k);
+        }
+    }
+    match cfg.histogram_channel {
+        HistogramChannel::RgbLuma => {
+            let maxv = hist
+                .iter()
+                .flat_map(|h| h.iter())
+                .cloned()
+                .max()
+                .unwrap_or(1)
+                .max(1) as f32;
+            let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+            for (ci, h) in hist.iter().enumerate() {
+                for x in 0..256 {
+                    let v = ((h[x] as f32 / maxv).sqrt() * (hh - 1) as f32) as usize;
+                    for y in (hh - 1 - v)..hh {
+                        add(
+                            &mut histogram,
+                            x,
+                            y,
+                            colors[ci],
+                            if ci == 3 { 50 } else { 90 },
+                        );
+                    }
+                }
+            }
+        }
+        other => {
+            let (bins, col) = match other {
+                HistogramChannel::Red => (&hist[0], [235u8, 65, 65]),
+                HistogramChannel::Green => (&hist[1], [65u8, 220, 90]),
+                HistogramChannel::Blue => (&hist[2], [75u8, 130, 245]),
+                _ => (&hist[3], [218u8, 220, 224]),
+            };
+            let maxv = bins.iter().copied().max().unwrap_or(1).max(1) as f32;
+            for x in 0..256 {
+                let v = ((bins[x] as f32 / maxv).sqrt() * (hh - 1) as f32) as usize;
+                for y in (hh - 1 - v)..hh {
+                    add(&mut histogram, x, y, col, 210);
+                }
             }
         }
     }
@@ -535,6 +644,7 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
             }
         }
         _ => {
+            // Luminância em prata/branco nítido estilo VEGAS Pro
             for (dst, &count) in waveform
                 .as_mut()
                 .as_chunks_mut::<4>()
@@ -544,17 +654,22 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
             {
                 let k = intensity(count);
                 if k > 0 {
-                    *dst = [k / 3, k, k / 3, 255];
+                    *dst = [
+                        (k as u16 * 225 / 255) as u8,
+                        (k as u16 * 232 / 255) as u8,
+                        (k as u16 * 238 / 255) as u8,
+                        255,
+                    ];
                 }
             }
         }
     }
 
-    // Linhas de referência da escala da Waveform
+    // Linhas de referência âmbar da escala da Waveform
     for line in cfg.waveform_scale.grid_lines() {
         let yy = line.pixel_y(wh);
         for x in (0..ww).step_by(2) {
-            add(&mut waveform, x, yy, line.color, 45);
+            add(&mut waveform, x, yy, [215, 175, 65], 65);
         }
     }
 
@@ -600,42 +715,90 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
         }
     }
 
-    // Linhas de grade do parade (alinhadas à mesma escala da Waveform)
+    // Linhas de grade âmbar do parade (alinhadas à mesma escala da Waveform)
     for line in cfg.waveform_scale.grid_lines() {
         let yy = line.pixel_y(wh);
         for x in (0..ww).step_by(2) {
-            add(&mut parade, x, yy, line.color, 40);
+            add(&mut parade, x, yy, [215, 175, 65], 55);
         }
     }
 
-    // Vectorscope
+    // Vectorscope colorido estilo VEGAS Pro (nuvem com cor real dos pixels)
     let mut vectorscope = img(vs, vs);
-    for (dst, &count) in vectorscope
+    for (i, dst) in vectorscope
         .as_mut()
         .as_chunks_mut::<4>()
         .0
         .iter_mut()
-        .zip(vec_acc.iter())
+        .enumerate()
     {
+        let count = vec_acc[i];
         let k = intensity(count);
-        if k > 0 {
-            *dst = [k / 2, k, k / 2, 255];
+        if k > 0 && count > 0 {
+            let inv = 1.0 / count as f32;
+            let avg_r = (vec_rgb[i][0] * inv).clamp(0.0, 1.0);
+            let avg_g = (vec_rgb[i][1] * inv).clamp(0.0, 1.0);
+            let avg_b = (vec_rgb[i][2] * inv).clamp(0.0, 1.0);
+            // Mantém legibilidade em pixels escuros elevando o brilho mínimo
+            let boost = (0.35 + 0.65 * (k as f32 / 255.0)).min(1.0);
+            let rr = ((0.22 + 0.78 * avg_r) * 255.0 * boost) as u8;
+            let gg = ((0.22 + 0.78 * avg_g) * 255.0 * boost) as u8;
+            let bb = ((0.22 + 0.78 * avg_b) * 255.0 * boost) as u8;
+            *dst = [rr, gg, bb, 255];
         }
     }
 
-    // Círculo externo (100% de saturação)
+    // Gratícula do Vectorscope: eixos centrais, anéis 20/40/60/80/100% e anel cromático
     let c = vs as f32 / 2.0;
-    for a in 0..360 {
-        let r = a as f32 * std::f32::consts::PI / 180.0;
-        let x = (c + r.cos() * (c - 2.0)) as usize;
-        let y = (c + r.sin() * (c - 2.0)) as usize;
-        add(
-            &mut vectorscope,
-            x.min(vs - 1),
-            y.min(vs - 1),
-            [255, 255, 255],
-            60,
-        );
+    let outer_r = c - 3.0;
+    let ci = c as usize;
+    for p in 2..(vs - 2) {
+        add(&mut vectorscope, p, ci.min(vs - 1), [180, 180, 185], 45);
+        add(&mut vectorscope, ci.min(vs - 1), p, [180, 180, 185], 45);
+    }
+    for frac in [0.2_f32, 0.4, 0.6, 0.8] {
+        let rad = outer_r * frac;
+        for a in (0..360).step_by(2) {
+            let r = a as f32 * std::f32::consts::PI / 180.0;
+            let x = (c + r.cos() * rad) as usize;
+            let y = (c + r.sin() * rad) as usize;
+            add(
+                &mut vectorscope,
+                x.min(vs - 1),
+                y.min(vs - 1),
+                [160, 160, 170],
+                40,
+            );
+        }
+    }
+    // Anel externo cromático + marcas de grau
+    for a in 0..720 {
+        let deg = a as f32 * 0.5;
+        let rad = deg * std::f32::consts::PI / 180.0;
+        let cb = rad.cos() * 0.5;
+        let cr = -rad.sin() * 0.5;
+        let rr = (0.5 + cr / 0.6350).clamp(0.0, 1.0);
+        let bb = (0.5 + cb / 0.5389).clamp(0.0, 1.0);
+        let gg = (0.5 - (wr * (rr - 0.5) + wb * (bb - 0.5)) / wg).clamp(0.0, 1.0);
+        let col = [(rr * 235.0) as u8, (gg * 235.0) as u8, (bb * 235.0) as u8];
+        for dr in [0.0_f32, 1.0] {
+            let x = (c + rad.cos() * (outer_r - dr)) as usize;
+            let y = (c + rad.sin() * (outer_r - dr)) as usize;
+            add(&mut vectorscope, x.min(vs - 1), y.min(vs - 1), col, 145);
+        }
+        if a % 20 == 0 {
+            for t in 2..=5 {
+                let x = (c + rad.cos() * (outer_r - t as f32)) as usize;
+                let y = (c + rad.sin() * (outer_r - t as f32)) as usize;
+                add(
+                    &mut vectorscope,
+                    x.min(vs - 1),
+                    y.min(vs - 1),
+                    [210, 210, 215],
+                    70,
+                );
+            }
+        }
     }
 
     // Linha tom de pele (Skin Tone Line / Eixo I a 123°)
@@ -666,36 +829,30 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
         }
     }
 
-    // Alvos das cores primárias e secundárias (75% ou 100%)
+    // Alvos coloridos das cores primárias e secundárias (75% ou 100%)
     let amp = cfg.vectorscope_targets.amplitude();
-    for col in [
-        [amp, 0.0, 0.0],
-        [0.0, amp, 0.0],
-        [0.0, 0.0, amp],
-        [amp, amp, 0.0],
-        [0.0, amp, amp],
-        [amp, 0.0, amp],
+    for (col, box_col) in [
+        ([amp, 0.0, 0.0], [235u8, 65, 65]),
+        ([0.0, amp, 0.0], [65, 225, 90]),
+        ([0.0, 0.0, amp], [75, 130, 245]),
+        ([amp, amp, 0.0], [235, 220, 65]),
+        ([0.0, amp, amp], [65, 225, 235]),
+        ([amp, 0.0, amp], [235, 75, 225]),
     ] {
         let l = wr * col[0] + wg * col[1] + wb * col[2];
         let cb = (col[2] - l) * 0.5389;
         let cr = (col[0] - l) * 0.6350;
         let vx = ((cb + 0.5) * (vs - 1) as f32) as i32;
         let vy = ((0.5 - cr) * (vs - 1) as f32) as i32;
-        for d in -3..=3 {
+        for d in -4..=4 {
             for (xx, yy) in [
-                (vx + d, vy - 3),
-                (vx + d, vy + 3),
-                (vx - 3, vy + d),
-                (vx + 3, vy + d),
+                (vx + d, vy - 4),
+                (vx + d, vy + 4),
+                (vx - 4, vy + d),
+                (vx + 4, vy + d),
             ] {
                 if xx >= 0 && yy >= 0 && (xx as usize) < vs && (yy as usize) < vs {
-                    add(
-                        &mut vectorscope,
-                        xx as usize,
-                        yy as usize,
-                        [255, 200, 80],
-                        120,
-                    );
+                    add(&mut vectorscope, xx as usize, yy as usize, box_col, 160);
                 }
             }
         }
@@ -706,6 +863,8 @@ pub fn compute_with_config(f: &Frame, cfg: &ScopeConfig) -> ScopeImages {
         waveform,
         vectorscope,
         parade,
+        hist_mean,
+        hist_std_dev,
     }
 }
 
@@ -743,6 +902,7 @@ mod tests {
             vectorscope_targets: VectorscopeTarget::Percent100,
             vectorscope_skin_line: false,
             parade_mode: ParadeMode::RgbWhite,
+            histogram_channel: HistogramChannel::RgbLuma,
             matrix: ScopeColorMatrix::Rec2020,
             clamp: true,
         };
@@ -794,6 +954,40 @@ mod tests {
         ] {
             let line = ire.iter().find(|l| l.label == lbl).expect("marca IRE");
             assert!((line.y_frac - (1.0 - v / 100.0)).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn histogram_stats_e_canais_funcionam_sem_panico() {
+        let empty = [0u32; 256];
+        assert_eq!(histogram_stats(&empty), (0.0, 0.0));
+
+        let mut uniform = [0u32; 256];
+        uniform[128] = 100;
+        let (m, sd) = histogram_stats(&uniform);
+        assert!((m - 128.0).abs() < 1e-3);
+        assert!(sd.abs() < 1e-3);
+
+        let mut split = [0u32; 256];
+        split[100] = 50;
+        split[140] = 50;
+        let (m2, sd2) = histogram_stats(&split);
+        assert!((m2 - 120.0).abs() < 1e-3);
+        assert!((sd2 - 20.0).abs() < 1e-3);
+
+        let frame = Frame {
+            w: 16,
+            h: 16,
+            px: vec![[0.8, 0.4, 0.2, 1.0]; 256],
+        };
+        for ch in HistogramChannel::ALL {
+            let cfg = ScopeConfig {
+                histogram_channel: ch,
+                ..ScopeConfig::default()
+            };
+            let sc = compute_with_config(&frame, &cfg);
+            assert!(sc.hist_mean.is_finite() && sc.hist_mean > 0.0);
+            assert!(sc.hist_std_dev.is_finite() && sc.hist_std_dev < 1.0);
         }
     }
 }

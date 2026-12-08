@@ -324,6 +324,23 @@ fn blend_channel(mode: BlendMode, cb: f32, cs: f32) -> f32 {
         BlendMode::Lighten => cb.max(cs),
         BlendMode::Darken => cb.min(cs),
         BlendMode::Difference => (cb - cs).abs(),
+        BlendMode::Dodge => {
+            if cs >= 1.0 {
+                1.0
+            } else {
+                (cb / (1.0 - cs)).min(1.0)
+            }
+        }
+        BlendMode::Burn => {
+            if cs <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - cb) / cs).min(1.0)
+            }
+        }
+        BlendMode::DifferenceSquared => (cb - cs) * (cb - cs),
+        // tratado em `blend`: não mistura cor, só tira alfa do fundo
+        BlendMode::Cut => cb,
     }
 }
 
@@ -346,6 +363,14 @@ pub fn blend(dst: &mut Frame, top: &Frame, mode: BlendMode, opacity: f32) {
                 let ia = 1.0 - sa;
                 for k in 0..4 {
                     d[k] = s[k] + d[k] * ia;
+                }
+                return;
+            }
+            if mode == BlendMode::Cut {
+                // a forma da origem vira transparência no fundo (pré-multiplicado)
+                let ia = 1.0 - sa;
+                for v in d.iter_mut() {
+                    *v *= ia;
                 }
                 return;
             }
@@ -1475,6 +1500,46 @@ pub fn scale_frame_fit(src: &Frame, w: usize, h: usize) -> Frame {
         dw,
         dh,
     )
+}
+
+#[cfg(test)]
+mod blend_modes_tests {
+    use super::*;
+
+    fn px(c: f32, a: f32) -> Frame {
+        let mut f = Frame::new(1, 1);
+        f.px[0] = [c * a, c * a, c * a, a];
+        f
+    }
+
+    /// Modos de composição que faltavam (VEGAS Pro): Dodge, Burn, Diferença ao
+    /// quadrado e Recortar, sobre um fundo opaco.
+    #[test]
+    fn modos_dodge_burn_diferenca_quadrado_e_recortar() {
+        let run = |mode, bg: f32, top: f32| {
+            let mut d = px(bg, 1.0);
+            blend(&mut d, &px(top, 1.0), mode, 1.0);
+            d.px[0]
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        // dodge: 0,25 / (1 - 0,5) = 0,5; origem branca satura
+        assert!(near(run(BlendMode::Dodge, 0.25, 0.5)[0], 0.5));
+        assert!(near(run(BlendMode::Dodge, 0.25, 1.0)[0], 1.0));
+        // burn: 1 - (1 - 0,75) / 0,5 = 0,5; origem preta zera
+        assert!(near(run(BlendMode::Burn, 0.75, 0.5)[0], 0.5));
+        assert!(near(run(BlendMode::Burn, 0.75, 0.0)[0], 0.0));
+        // diferença ao quadrado: (0,8 - 0,3)² = 0,25
+        assert!(near(run(BlendMode::DifferenceSquared, 0.8, 0.3)[0], 0.25));
+        // recortar: origem opaca deixa o fundo transparente; meio alfa, meio fundo
+        assert_eq!(run(BlendMode::Cut, 0.6, 0.9), [0.0; 4]);
+        let mut d = px(0.6, 1.0);
+        blend(&mut d, &px(0.9, 0.5), BlendMode::Cut, 1.0);
+        assert!(near(d.px[0][3], 0.5) && near(d.px[0][0], 0.3));
+        // nomes salvos voltam ao mesmo modo
+        for m in BlendMode::ALL {
+            assert_eq!(BlendMode::from_id(m.id()), m);
+        }
+    }
 }
 
 #[cfg(test)]
