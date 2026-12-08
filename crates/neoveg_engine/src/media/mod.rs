@@ -75,6 +75,63 @@ pub const MAX_NESTED_PROJECT_DEPTH: usize = 8;
 /// Duração máxima (segundos) pré-mixada em RAM ao carregar áudio de uma timeline aninhada (§0.4).
 const MAX_NESTED_AUDIO_SECS: i64 = 2 * 3600;
 
+/// Flags globais de aceleração por hardware (GPU/SO) sincronizadas com
+/// `Preferences.file_io.hardware_accel_decode` e `hardware_accel_encode`.
+static HW_ACCEL_DECODE: AtomicBool = AtomicBool::new(true);
+static HW_ACCEL_ENCODE: AtomicBool = AtomicBool::new(true);
+
+/// Diagnóstico do estado atual da aceleração por hardware de mídia (GPU/SO).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HardwareMediaStatus {
+    pub decode_enabled: bool,
+    pub encode_enabled: bool,
+    pub backend: &'static str,
+    pub gpu_device_manager: bool,
+}
+
+/// Atualiza em tempo real se decodificação e codificação devem usar hardware (GPU/SO).
+pub fn set_hardware_accel(decode: bool, encode: bool) {
+    HW_ACCEL_DECODE.store(decode, Ordering::Relaxed);
+    HW_ACCEL_ENCODE.store(encode, Ordering::Relaxed);
+}
+
+/// Retorna se a decodificação por hardware (D3D11/DXVA, VA-API, VideoToolbox) está ativa.
+pub fn hardware_accel_decode_enabled() -> bool {
+    HW_ACCEL_DECODE.load(Ordering::Relaxed)
+}
+
+/// Retorna se a codificação por hardware (Media Foundation D3D11/MFT) está ativa.
+pub fn hardware_accel_encode_enabled() -> bool {
+    HW_ACCEL_ENCODE.load(Ordering::Relaxed)
+}
+
+/// Relata o backend nativo de mídia e se o gerenciador D3D11/DXGI está disponível.
+pub fn hardware_media_status() -> HardwareMediaStatus {
+    let decode_enabled = hardware_accel_decode_enabled();
+    let encode_enabled = hardware_accel_encode_enabled();
+    #[cfg(windows)]
+    let (backend, gpu_device_manager) = (
+        if mf::d3d11_device_manager_available() {
+            "Media Foundation + D3D11 (GPU)"
+        } else {
+            "Media Foundation"
+        },
+        mf::d3d11_device_manager_available(),
+    );
+    #[cfg(target_os = "linux")]
+    let (backend, gpu_device_manager) = ("VA-API / Rust", false);
+    #[cfg(target_os = "macos")]
+    let (backend, gpu_device_manager) = ("VideoToolbox / AudioToolbox", false);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let (backend, gpu_device_manager) = ("CPU (Rust)", false);
+    HardwareMediaStatus {
+        decode_enabled,
+        encode_enabled,
+        backend,
+        gpu_device_manager,
+    }
+}
+
 /// Estado decodificado em memória para uma linha do tempo aninhada (`.neoveg`).
 pub struct NestedProjectEntry {
     pub project: Box<crate::model::Project>,
@@ -2016,5 +2073,25 @@ mod system_contract_tests {
             px[0] > 0.9 && px[1] < 0.05 && px[2] < 0.05,
             "prévia de sequência aninhada não deve ficar preta; pixel={px:?}"
         );
+    }
+
+    #[test]
+    fn flags_de_aceleracao_por_hardware_sincronizam_e_reportam_backend() {
+        let prev_dec = hardware_accel_decode_enabled();
+        let prev_enc = hardware_accel_encode_enabled();
+
+        set_hardware_accel(false, true);
+        assert!(!hardware_accel_decode_enabled());
+        assert!(hardware_accel_encode_enabled());
+        let st = hardware_media_status();
+        assert!(!st.decode_enabled);
+        assert!(st.encode_enabled);
+        assert!(!st.backend.is_empty());
+
+        set_hardware_accel(true, false);
+        assert!(hardware_accel_decode_enabled());
+        assert!(!hardware_accel_encode_enabled());
+
+        set_hardware_accel(prev_dec, prev_enc);
     }
 }

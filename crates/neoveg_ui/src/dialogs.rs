@@ -7184,6 +7184,10 @@ impl App {
         }
         self.media
             .configure_limits(draft.frame_cache_cap, draft.ram_preview_mb);
+        neoveg_engine::media::set_hardware_accel(
+            draft.file_io.hardware_accel_decode,
+            draft.file_io.hardware_accel_encode,
+        );
 
         let opts = &mut self.session.opts;
         if draft.default_snapping != prev.default_snapping {
@@ -9590,6 +9594,15 @@ fn prefs_file_io(ui: &mut egui::Ui, cx: &PrefsFormContext<'_>, draft: &mut Prefe
                     ),
                 );
             });
+            let hw_status = neoveg_engine::media::hardware_media_status();
+            prefs_ro_row(
+                ui,
+                cx.theme,
+                inner_lw,
+                "GPU / Media:",
+                hw_status.backend,
+                true,
+            );
             prefs_row(
                 ui,
                 inner_lw,

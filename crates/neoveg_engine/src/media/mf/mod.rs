@@ -15,19 +15,27 @@ use anyhow::{anyhow, bail, Result};
 use image::RgbaImage;
 use std::path::Path;
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex};
-use windows::core::{GUID, HSTRING, PCWSTR, PROPVARIANT};
-use windows::Win32::Foundation::{BOOL, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use std::sync::{Arc, Mutex, OnceLock};
+use windows::core::{Interface, GUID, HSTRING, PCWSTR, PROPVARIANT};
+use windows::Win32::Foundation::{BOOL, HMODULE, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+};
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaBuffer, IMFSample, IMFSourceReader, MFAudioFormat_Float, MFAudioFormat_PCM,
-    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio,
-    MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_RGB32, MFSTARTUP_NOSOCKET,
-    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MF_PD_DURATION, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
-    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
-    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
+    IMFDXGIDeviceManager, IMFMediaBuffer, IMFSample, IMFSourceReader, MFAudioFormat_Float,
+    MFAudioFormat_PCM, MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType,
+    MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup,
+    MFVideoFormat_RGB32, MFSTARTUP_NOSOCKET, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_SOURCE_READER_ALL_STREAMS,
+    MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
+    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -128,16 +136,143 @@ impl Drop for LockedBuffer<'_> {
     }
 }
 
-fn open_source_reader(path: &Path) -> Result<IMFSourceReader> {
+/// Dispositivo D3D11 compartilhado e seu `IMFDXGIDeviceManager` para aceleração
+/// por hardware DXVA2/D3D11 na decodificação e codificação Media Foundation.
+struct SharedDxgiManager {
+    _device: ID3D11Device,
+    manager: IMFDXGIDeviceManager,
+}
+
+// SAFETY: O `ID3D11Device` é criado com `ID3D11Multithread::SetMultithreadProtected(true)`
+// e a especificação oficial do Media Foundation documenta `IMFDXGIDeviceManager` como
+// free-threaded e projetado para compartilhamento concorrente entre múltiplos
+// `IMFSourceReader` e `IMFSinkWriter` em threads COM MTA distintas.
+unsafe impl Send for SharedDxgiManager {}
+// SAFETY: mesma justificativa acima (`ID3D11Multithread` + `IMFDXGIDeviceManager` thread-safe).
+unsafe impl Sync for SharedDxgiManager {}
+
+fn init_shared_dxgi_manager() -> Option<SharedDxgiManager> {
+    let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+    let flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    let mut device: Option<ID3D11Device> = None;
+    // SAFETY: ponteiros locais válidos; cria dispositivo D3D11 de hardware com suporte a vídeo.
+    let created = unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            flags,
+            Some(&feature_levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )
+    };
+    let device = match (created, device) {
+        (Ok(()), Some(d)) => d,
+        (Err(_), _) => {
+            // Tenta novamente sem `D3D_FEATURE_LEVEL_11_1` para drivers 11.0 puros.
+            let fl11 = [D3D_FEATURE_LEVEL_11_0];
+            let mut dev2: Option<ID3D11Device> = None;
+            // SAFETY: ponteiros locais válidos.
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    HMODULE::default(),
+                    flags,
+                    Some(&fl11),
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev2),
+                    None,
+                    None,
+                )
+            }
+            .ok()?;
+            dev2?
+        }
+        (Ok(()), None) => return None,
+    };
+
+    if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+        // SAFETY: habilita proteção multithread no dispositivo D3D11 antes de expô-lo ao MF.
+        unsafe {
+            let _ = mt.SetMultithreadProtected(BOOL::from(true));
+        }
+    }
+
+    let mut reset_token: u32 = 0;
+    let mut manager: Option<IMFDXGIDeviceManager> = None;
+    // SAFETY: `reset_token` e `manager` são ponteiros válidos na stack.
+    unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut manager) }.ok()?;
+    let manager = manager?;
+    // SAFETY: associa o `ID3D11Device` recém-criado ao `IMFDXGIDeviceManager` com seu `reset_token`.
+    unsafe { manager.ResetDevice(&device, reset_token) }.ok()?;
+
+    crate::util::log_info("Media Foundation: dispositivo D3D11/DXGI inicializado para GPU.");
+    Some(SharedDxgiManager {
+        _device: device,
+        manager,
+    })
+}
+
+/// Retorna um clone do `IMFDXGIDeviceManager` compartilhado (ou `None` sem GPU D3D11).
+pub(crate) fn shared_dxgi_device_manager() -> Option<IMFDXGIDeviceManager> {
+    static SHARED: OnceLock<Option<SharedDxgiManager>> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            crate::util::catch_isolated(init_shared_dxgi_manager)
+                .ok()
+                .flatten()
+        })
+        .as_ref()
+        .map(|s| s.manager.clone())
+}
+
+/// Indica se o gerenciador D3D11/DXGI está ativo nesta máquina.
+pub(crate) fn d3d11_device_manager_available() -> bool {
+    shared_dxgi_device_manager().is_some()
+}
+
+fn open_source_reader_with(
+    path: &Path,
+    hw_transforms: bool,
+    use_d3d_manager: bool,
+) -> Result<IMFSourceReader> {
     let hpath = HSTRING::from(path.as_os_str());
     let mut attrs = None;
     // SAFETY: ponteiro válido para `Option<IMFAttributes>`.
-    unsafe { MFCreateAttributes(&mut attrs, 1) }
+    unsafe { MFCreateAttributes(&mut attrs, 4) }
         .map_err(|e| anyhow!("MFCreateAttributes falhou: {e}"))?;
     if let Some(a) = &attrs {
         // SAFETY: `a` é interface COM válida retornada por `MFCreateAttributes`.
-        unsafe { a.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1) }
-            .map_err(|e| anyhow!("habilitar processamento de vídeo falhou: {e}"))?;
+        let _ = unsafe {
+            a.SetUINT32(
+                &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+                u32::from(hw_transforms),
+            )
+        };
+        let mut attached_d3d = false;
+        if hw_transforms && use_d3d_manager {
+            if let Some(mgr) = shared_dxgi_device_manager() {
+                // SAFETY: `mgr` é um `IMFDXGIDeviceManager` válido e thread-safe.
+                if unsafe { a.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &mgr) }.is_ok() {
+                    // SAFETY: com `D3D_MANAGER`, o MF usa processamento avançado de vídeo
+                    // na GPU (conversão NV12→RGB32 via DXVA2/D3D11).
+                    if unsafe { a.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1) }
+                        .is_ok()
+                    {
+                        attached_d3d = true;
+                    }
+                }
+            }
+        }
+        if !attached_d3d {
+            // SAFETY: `a` é interface COM válida retornada por `MFCreateAttributes`.
+            unsafe { a.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1) }
+                .map_err(|e| anyhow!("habilitar processamento de vídeo falhou: {e}"))?;
+        }
     }
     // SAFETY: `hpath` permanece vivo durante a chamada síncrona de abertura.
     let reader = unsafe { MFCreateSourceReaderFromURL(PCWSTR(hpath.as_ptr()), attrs.as_ref()) }
@@ -148,6 +283,33 @@ fn open_source_reader(path: &Path) -> Result<IMFSourceReader> {
             )
         })?;
     Ok(reader)
+}
+
+fn open_source_reader(path: &Path) -> Result<IMFSourceReader> {
+    open_source_reader_with(path, crate::media::hardware_accel_decode_enabled(), false)
+}
+
+/// Abre o leitor de vídeo tentando primeiro decodificação GPU D3D11/DXGI (quando
+/// habilitada nas Preferências), com recuo automático para MFT de hardware sem
+/// D3D e finalmente decodificador de software, sempre validando `configure_video_stream`.
+fn open_video_source_reader(path: &Path) -> Result<(IMFSourceReader, MfVideoInfo)> {
+    let hw_enabled = crate::media::hardware_accel_decode_enabled();
+    if hw_enabled {
+        if let Ok(r) = open_source_reader_with(path, true, true) {
+            if let Some(info) = configure_video_stream(&r) {
+                return Ok((r, info));
+            }
+        }
+        if let Ok(r) = open_source_reader_with(path, true, false) {
+            if let Some(info) = configure_video_stream(&r) {
+                return Ok((r, info));
+            }
+        }
+    }
+    let reader = open_source_reader_with(path, false, false)?;
+    let info =
+        configure_video_stream(&reader).ok_or_else(|| anyhow!("fluxo de vídeo incompatível"))?;
+    Ok((reader, info))
 }
 
 /// Deixa só o fluxo `stream` selecionado. Com outro fluxo selecionado e sem
@@ -306,7 +468,6 @@ impl MfVideoReader {
         let path_owned = path.to_path_buf();
         let w = info.width;
         let h = info.height;
-        let mut stride = info.stride;
         let frame_hns = (HNS_PER_SEC as f64 / info.fps.as_f64().max(1.0)).round() as i64;
 
         let handle = std::thread::Builder::new()
@@ -319,17 +480,14 @@ impl MfVideoReader {
                         return;
                     }
                 };
-                let reader = match open_source_reader(&path_owned) {
-                    Ok(r) => r,
+                let (reader, negotiated) = match open_video_source_reader(&path_owned) {
+                    Ok(pair) => pair,
                     Err(e) => {
                         let _ = init_tx.send(Err(e));
                         return;
                     }
                 };
-                if configure_video_stream(&reader).is_none() {
-                    let _ = init_tx.send(Err(anyhow!("fluxo de vídeo incompatível")));
-                    return;
-                }
+                let mut stride = negotiated.stride;
                 let _ = init_tx.send(Ok(()));
 
                 let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
