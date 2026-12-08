@@ -3629,6 +3629,11 @@ impl App {
     }
 
     pub fn exec_cmd(&mut self, ctx: Option<&egui::Context>, id: &str) {
+        // Delete com pontos de envelope selecionados apaga os pontos, não os eventos
+        if id == "edit.delete" && self.has_env_point_selection() {
+            self.delete_selected_env_points();
+            return;
+        }
         let mut host = GuiHost {
             playing: self.is_playing(),
             shuttle: self.shuttle,

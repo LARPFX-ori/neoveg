@@ -3935,3 +3935,118 @@ fn relink_path(app: &App, id: crate::model::Id) -> String {
         _ => String::new(),
     }
 }
+
+/// Vários pontos de envelope (como no VEGAS Pro): clique seleciona um,
+/// Ctrl+clique soma outro, arrastar um move os dois juntos e o Delete apaga
+/// os dois num passo de desfazer, sem apagar eventos.
+#[test]
+fn kittest_varios_pontos_de_envelope_andam_e_somem_juntos() {
+    use neoveg_engine::model::{EnvKind, EnvPoint, Envelope};
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+    let ti = {
+        let app = harness.state_mut();
+        let ti = app
+            .project
+            .tracks
+            .iter()
+            .position(|t| t.kind == crate::model::TrackKind::Audio)
+            .expect("trilha de áudio");
+        let mut env = Envelope::new(EnvKind::Pan);
+        let base = env.points[0].clone();
+        for s in [2, 4] {
+            env.points.push(EnvPoint {
+                t: Ticks::from_secs_i64(s),
+                ..base.clone()
+            });
+        }
+        app.project.tracks[ti].height = 120.0;
+        app.project.tracks[ti].envelopes.push(env);
+        app.opts.show_envelopes = true;
+        app.tl.px_per_sec = 60.0;
+        app.session.edit_tool = neoveg_engine::session::EditTool::Envelope;
+        ti
+    };
+    harness.run_steps(2);
+    let pos = |h: &Harness<'_, App>, i| {
+        h.state()
+            .env_point_screen_pos(ti, EnvKind::Pan, i)
+            .expect("ponto visível")
+    };
+    let click = |h: &mut Harness<'_, App>, p: egui::Pos2, m: egui::Modifiers| {
+        h.input_mut().modifiers = m;
+        h.input_mut().events.push(egui::Event::PointerMoved(p));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            // o harness esvazia a entrada a cada passo: os modificadores vão em cada um
+            h.input_mut().modifiers = m;
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: m,
+            });
+            h.run_steps(1);
+        }
+        h.input_mut().modifiers = egui::Modifiers::NONE;
+    };
+    let (p1, p2) = (pos(&harness, 1), pos(&harness, 2));
+    click(&mut harness, p1, egui::Modifiers::NONE);
+    // Ctrl no Windows chega com `ctrl` e `command`, como no teclado de verdade
+    click(
+        &mut harness,
+        p2,
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+    );
+    assert!(harness.state().has_env_point_selection());
+
+    // arrasta o primeiro 60 px (1 s) para a direita: os dois andam 1 s
+    let to = p1 + egui::vec2(60.0, 0.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(p1));
+    harness.run_steps(1);
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: p1,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(1);
+    for k in 1..=6 {
+        let p = p1 + egui::vec2(10.0 * k as f32, 0.0);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(p));
+        harness.run_steps(1);
+    }
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(2);
+    let ts: Vec<f64> = harness.state().project.tracks[ti].envelopes[0]
+        .points
+        .iter()
+        .map(|p| p.t.as_secs_f64())
+        .collect();
+    assert_eq!(ts.len(), 3);
+    assert!(
+        (ts[1] - 3.0).abs() < 0.1 && (ts[2] - 5.0).abs() < 0.1,
+        "{ts:?}"
+    );
+
+    let undo = harness.state().session.undo.len();
+    harness.state_mut().exec_cmd(None, "edit.delete");
+    harness.run_steps(1);
+    let app = harness.state();
+    assert_eq!(app.project.tracks[ti].envelopes[0].points.len(), 1);
+    assert_eq!(app.session.undo.len(), undo + 1, "um passo de desfazer");
+    assert!(!app.has_env_point_selection());
+}
