@@ -3427,5 +3427,8 @@
   "Balanço de branco": "ホワイトバランス",
   "Curvas de Cor": "カラーカーブ",
   "Curvas HSL": "HSL カーブ",
-  "Arraste na roda para ajustar cor; duplo clique zera": "ホイールをドラッグして色を調整（ダブルクリックでリセット）"
+  "Arraste na roda para ajustar cor; duplo clique zera": "ホイールをドラッグして色を調整（ダブルクリックでリセット）",
+  "Expandir curvas de parâmetros": "パラメーター曲線を展開",
+  "Recolher curvas de parâmetros": "パラメーター曲線を折りたたむ",
+  "Alternar quadro-chave no cursor": "カーソル位置のキーフレームを切り替え"
 }
