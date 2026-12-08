@@ -737,6 +737,10 @@ fn fuzz_imagens_extras() {
         ("xbm", encode_xbm(&sample, "fz").unwrap()),
         ("xpm", encode_xpm(&sample, "fz").unwrap()),
         ("iff", ilbm),
+        (
+            "svg",
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f" stop-opacity=".5"/></linearGradient><clipPath id="c"><circle cx="16" cy="16" r="12"/></clipPath></defs><rect width="64" height="32" fill="url(#g)" clip-path="url(#c)"/><path d="M0 0 L64 32 Z" stroke="#0f0" stroke-width="3"/></svg>"##.to_vec(),
+        ),
     ];
     for (idx, (ext, seed)) in extra_seeds.iter().enumerate() {
         for (i, m) in mutations(seed, 160, 0x1A00 + idx as u64).iter().enumerate() {
