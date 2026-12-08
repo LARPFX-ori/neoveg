@@ -230,6 +230,15 @@ enum Drag {
         at: Ticks,
         moved: bool,
     },
+    FxParamKeyframe {
+        track: Id,
+        fx_id: Id,
+        param_idx: usize,
+        at: Ticks,
+        moved: bool,
+        plot_top: f32,
+        plot_h: f32,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -286,6 +295,8 @@ pub struct TimelineState {
     pub drop_context_menu: Option<DropContextMenuState>,
     /// Trilhas com a área de quadros-chave recolhida (estado de exibição).
     pub kf_collapsed: HashSet<Id>,
+    /// Efeitos de trilha com as curvas de parâmetros expandidas na timeline.
+    pub kf_fx_expanded: HashSet<Id>,
     /// Faixa de status de renderização (verde/amarelo/vermelho) calculada
     /// para a geração do projeto e os trechos pré-renderizados da chave.
     render_bar: Option<RenderBarCache>,
@@ -338,6 +349,7 @@ impl Default for TimelineState {
             drop_hint: None,
             drop_context_menu: None,
             kf_collapsed: HashSet::new(),
+            kf_fx_expanded: HashSet::new(),
             render_bar: None,
             layers_expanded: HashSet::new(),
             layer_row: HashMap::new(),
@@ -904,19 +916,12 @@ impl App {
                 kf_areas.push(None);
                 continue;
             }
-            let kf = self.kf_visible_rows(t);
-            let kf_h = kf.len() as f32 * KF_ROW_H;
             let th = drawn_track_height(t);
+            let kf_area = self.kf_area_for(t, y + th);
+            let kf_h = kf_area.as_ref().map_or(0.0, |a| a.total_h);
             track_rects.push((y, th));
             track_spans.push((y, th + kf_h));
-            kf_areas.push(if kf.is_empty() {
-                None
-            } else {
-                Some(KfArea {
-                    top: y + th,
-                    rows: kf,
-                })
-            });
+            kf_areas.push(kf_area);
             y += th + kf_h;
         }
         let bus_rects = if self.opts.show_bus_tracks {
@@ -1440,7 +1445,7 @@ impl App {
             .project
             .tracks
             .iter()
-            .map(|t| t.height + self.kf_visible_rows(t).len() as f32 * KF_ROW_H)
+            .map(|t| t.height + self.kf_total_height(t))
             .sum::<f32>()
             + bus_h;
         self.tl.scroll_y = self
@@ -5327,8 +5332,12 @@ impl App {
                             }
                         }
                         EditTool::Normal => {
-                            if matches!(self.hit_keyframe(p, left, rows), Some((_, _, Some(_), _)))
-                            {
+                            if self.hit_fx_param_keyframe(p, left, rows).is_some() {
+                                self.set_cursor_shape(crate::cursors::NeovegCursor::EnvelopeHand);
+                            } else if matches!(
+                                self.hit_keyframe(p, left, rows),
+                                Some((_, _, Some(_), _))
+                            ) {
                                 self.set_cursor_shape(crate::cursors::NeovegCursor::MoveX);
                             } else if matches!(
                                 self.hit_envelope(p, left, rows),
@@ -5460,6 +5469,9 @@ impl App {
             }
             Drag::Shuffle { .. } | Drag::Keyframe { .. } => {
                 self.set_cursor_shape(crate::cursors::NeovegCursor::MoveX);
+            }
+            Drag::FxParamKeyframe { .. } => {
+                self.set_cursor_shape(crate::cursors::NeovegCursor::EnvelopeHand);
             }
             _ => {}
         }
@@ -5849,6 +5861,25 @@ impl App {
             return;
         }
         let slip_mode = tool == EditTool::Normal && self.session.edit_mode == EditMode::Slip;
+        if let Some(hit) = self.hit_fx_param_keyframe(origin, left, rows) {
+            if let Some(tr) = self
+                .project
+                .tracks
+                .get(hit.track_idx)
+                .filter(|tr| !tr.locked)
+            {
+                self.tl.drag = Drag::FxParamKeyframe {
+                    track: tr.id,
+                    fx_id: hit.fx_id,
+                    param_idx: hit.param_idx,
+                    at: hit.at,
+                    moved: false,
+                    plot_top: hit.plot_top,
+                    plot_h: hit.plot_h,
+                };
+            }
+            return;
+        }
         if let Some((ti, row, Some(key), _)) = self.hit_keyframe(origin, left, rows) {
             if let Some(tr) = self.project.tracks.get(ti).filter(|tr| !tr.locked) {
                 self.tl.drag = Drag::Keyframe {
@@ -6206,6 +6237,30 @@ impl App {
             return;
         }
         match self.tl.drag.clone() {
+            Drag::FxParamKeyframe {
+                track,
+                fx_id,
+                param_idx,
+                at,
+                moved,
+                plot_top,
+                plot_h,
+            } => {
+                let target = self.snap(t, &HashSet::new(), mods.shift);
+                if let Some(new_at) = self.drag_fx_param_keyframe(
+                    track, fx_id, param_idx, at, moved, target, p.y, plot_top, plot_h,
+                ) {
+                    self.tl.drag = Drag::FxParamKeyframe {
+                        track,
+                        fx_id,
+                        param_idx,
+                        at: new_at,
+                        moved: true,
+                        plot_top,
+                        plot_h,
+                    };
+                }
+            }
             Drag::Keyframe {
                 track,
                 row,

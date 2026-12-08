@@ -3438,5 +3438,8 @@
   "Curvas HSL": "Curvas HSL",
   "Arraste na roda para ajustar cor; duplo clique zera": "Arrastre en la rueda para ajustar el color; doble clic restablece",
   "Desvio padrão": "Desv. est.",
-  "RGB + Luma": "RGB + Luma"
+  "RGB + Luma": "RGB + Luma",
+  "Expandir curvas de parâmetros": "Expandir curvas de parámetros",
+  "Recolher curvas de parâmetros": "Contraer curvas de parámetros",
+  "Alternar quadro-chave no cursor": "Alternar fotograma clave en el cursor"
 }

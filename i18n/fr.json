@@ -3438,5 +3438,8 @@
   "Curvas HSL": "Courbes TSL",
   "Arraste na roda para ajustar cor; duplo clique zera": "Faites glisser sur la roue pour ajuster la couleur ; double-clic réinitialise",
   "Desvio padrão": "Écart-type",
-  "RGB + Luma": "RVB + Luma"
+  "RGB + Luma": "RVB + Luma",
+  "Expandir curvas de parâmetros": "Développer les courbes de paramètres",
+  "Recolher curvas de parâmetros": "Réduire les courbes de paramètres",
+  "Alternar quadro-chave no cursor": "Basculer l'image clé au curseur"
 }
