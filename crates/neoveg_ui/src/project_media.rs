@@ -1239,6 +1239,16 @@ impl App {
 
     fn draw_media_collection(&mut self, ui: &mut egui::Ui) {
         let items = self.filtered_project_media();
+        if self.focused_pane == Some(crate::dock::DockPane::Tab(crate::DockTab::ProjectMedia)) {
+            if let Some(p) = self.type_ahead.take() {
+                if let Some(id) = crate::type_ahead::first_match(
+                    items.iter().map(|m| (m.id, m.name.as_str())),
+                    &p,
+                ) {
+                    self.session.active_media_id = Some(id);
+                }
+            }
+        }
         if items.is_empty() {
             ui.label(
                 egui::RichText::new(

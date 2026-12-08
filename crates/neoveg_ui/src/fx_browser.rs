@@ -587,6 +587,16 @@ impl App {
                     .matches(*k, &self.prefs.fx_favorites, &q, lang)
             })
             .collect();
+        if self.focused_pane == Some(crate::dock::DockPane::Tab(crate::DockTab::VideoFx)) {
+            if let Some(p) = self.type_ahead.take() {
+                if let Some(k) =
+                    crate::type_ahead::first_match(list.iter().map(|k| (*k, k.name_in(lang))), &p)
+                {
+                    self.fx_browser.selected = Some(k);
+                    self.fx_browser.selected_preset = Some(0);
+                }
+            }
+        }
         if !self.fx_browser.selected.is_some_and(|k| list.contains(&k)) {
             self.fx_browser.selected = list.first().copied();
         }

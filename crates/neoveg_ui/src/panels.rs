@@ -2821,6 +2821,16 @@ impl App {
                                 Some((is_dir, p, name, size, is_proj))
                             })
                             .collect();
+                        if self.focused_pane == Some(crate::dock::DockPane::Tab(DockTab::Explorer)) {
+                            if let Some(pfx) = self.type_ahead.take() {
+                                if let Some(p) = crate::type_ahead::first_match(
+                                    visible.iter().map(|v| (v.1.clone(), v.2.as_str())),
+                                    &pfx,
+                                ) {
+                                    self.explorer_ui.selected = Some(p);
+                                }
+                            }
+                        }
 
                         if view_mode == ExplorerViewMode::Thumbnails {
                             let avail_w = ui.available_width().max(110.0);
@@ -3334,6 +3344,16 @@ impl App {
                 .weak(),
             );
             return;
+        }
+        if self.focused_pane == Some(crate::dock::DockPane::Tab(DockTab::Transitions)) {
+            if let Some(p) = self.type_ahead.take() {
+                if let Some(k) = crate::type_ahead::first_match(
+                    list.iter().map(|(_, k)| (*k, k.name_in(lang))),
+                    &p,
+                ) {
+                    self.transitions_ui.selected = Some(k);
+                }
+            }
         }
         if !self
             .transitions_ui

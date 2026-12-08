@@ -403,6 +403,15 @@ impl App {
                     })
             })
             .collect();
+        if self.focused_pane == Some(crate::dock::DockPane::Tab(crate::DockTab::Generators)) {
+            if let Some(p) = self.type_ahead.take() {
+                if let Some(k) =
+                    crate::type_ahead::first_match(list.iter().map(|k| (*k, k.name_in(lang))), &p)
+                {
+                    self.gen_browser.selected = Some(k);
+                }
+            }
+        }
         if !self.gen_browser.selected.is_some_and(|k| list.contains(&k)) {
             self.gen_browser.selected = list.first().copied();
         }
