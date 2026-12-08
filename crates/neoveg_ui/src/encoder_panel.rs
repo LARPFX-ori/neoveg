@@ -730,17 +730,11 @@ impl App {
                     // como no AME: predefinições e pastas à esquerda, fila e
                     // codificação à direita
                     ui.columns(2, |cols| {
-                        self.encoder_presets_section(
-                            &mut cols[0],
-                            &theme,
-                            (avail.y * 0.55).max(140.0),
-                        );
+                        let presets_h = (avail.y - 160.0).clamp(140.0, (avail.y * 0.62).max(140.0));
+                        let queue_h = (avail.y - 210.0).clamp(140.0, (avail.y * 0.55).max(140.0));
+                        self.encoder_presets_section(&mut cols[0], &theme, presets_h);
                         self.encoder_watch_section(&mut cols[0], &theme);
-                        self.encoder_queue_section(
-                            &mut cols[1],
-                            &theme,
-                            (avail.y * 0.50).max(140.0),
-                        );
+                        self.encoder_queue_section(&mut cols[1], &theme, queue_h);
                         self.encoder_live_section(&mut cols[1], &theme);
                     });
                 }
@@ -858,7 +852,7 @@ impl App {
                 });
             });
 
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .id_salt("encoder_queue_scroll")
                 .max_height(max_h)
                 .auto_shrink([false, true])
