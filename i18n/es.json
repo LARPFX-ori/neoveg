@@ -3523,5 +3523,7 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Acelerar compositor, FX, transiciones, Pan/Crop, 3D y color en GPU (wgpu)",
   "Mapa de deslocamento": "Mapa de desplazamiento",
   "Mapa de altura": "Mapa de altura",
-  "Mapa de relevo": "Mapa de relieve"
+  "Mapa de relevo": "Mapa de relieve",
+  "Normalizar": "Normalizar",
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Lleva el pico del tramo a -0,1 dBFS y lo recalcula al dividir o recortar."
 }

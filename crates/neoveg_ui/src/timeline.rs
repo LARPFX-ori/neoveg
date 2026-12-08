@@ -7828,6 +7828,25 @@ impl App {
         ui.checkbox(&mut flags.1, tr(lang, "Travado"));
         ui.checkbox(&mut flags.2, tr(lang, "Loop"));
         ui.checkbox(&mut flags.3, tr(lang, "Inverter (reverse)"));
+        if !is_video {
+            let mut norm = e.normalize.is_some();
+            if ui
+                .checkbox(&mut norm, tr(lang, "Normalizar"))
+                .on_hover_text(tr(
+                    lang,
+                    "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.",
+                ))
+                .changed()
+            {
+                let map = self.media.audio_map();
+                neoveg_engine::engine::audio_tools::set_normalize_selected(
+                    &mut self.session,
+                    &map,
+                    norm,
+                    crate::app::NORMALIZE_TARGET_DBFS,
+                );
+            }
+        }
         if is_video {
             ui.checkbox(&mut flags.4, tr(lang, "Manter proporção"));
             ui.checkbox(

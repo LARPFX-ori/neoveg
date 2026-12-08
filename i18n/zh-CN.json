@@ -3523,5 +3523,7 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "使用 GPU 加速合成器、特效、转场、平移/裁剪、3D 与调色 (wgpu)",
   "Mapa de deslocamento": "置换贴图",
   "Mapa de altura": "高度图",
-  "Mapa de relevo": "凹凸贴图"
+  "Mapa de relevo": "凹凸贴图",
+  "Normalizar": "标准化",
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "将所用片段的峰值调至 -0.1 dBFS，并在分割或修剪后重新计算。"
 }

@@ -4933,6 +4933,10 @@ pub struct Event {
     /// Ganho do evento de áudio (dB).
     #[serde(default)]
     pub gain_db: f32,
+    /// Chave *Normalizar* (só áudio): ganho que leva o pico do trecho usado ao
+    /// alvo, recalculado sozinho quando o trecho muda (VEGAS Pro 22.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize: Option<NormalizeGain>,
     /// Opacidade do evento de vídeo (0.0..=1.0; padrão 1.0 = 100%).
     #[serde(default = "one", skip_serializing_if = "is_one_f32")]
     pub opacity: f32,
@@ -5033,7 +5037,23 @@ fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
+/// Ganho da chave *Normalizar* e o trecho da mídia em que foi medido.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NormalizeGain {
+    pub gain_db: f32,
+    pub offset: Ticks,
+    pub length: Ticks,
+}
+
 impl Event {
+    /// Fator linear da chave *Normalizar* (1 quando desligada).
+    pub fn normalize_factor(&self) -> f32 {
+        match self.normalize {
+            Some(n) if n.gain_db.is_finite() => db_to_lin(n.gain_db.clamp(-24.0, 24.0)),
+            _ => 1.0,
+        }
+    }
+
     pub fn new(media: &MediaItem, start: Ticks, length: Ticks) -> Self {
         Event {
             id: new_id(),
@@ -5050,6 +5070,7 @@ impl Event {
             looped: media.duration.is_some(),
             reverse: false,
             gain_db: 0.0,
+            normalize: None,
             opacity: 1.0,
             maintain_aspect: true,
             reduce_flicker: false,
@@ -5097,6 +5118,7 @@ impl Event {
             looped: false,
             reverse: false,
             gain_db: 0.0,
+            normalize: None,
             opacity: 1.0,
             maintain_aspect: true,
             reduce_flicker: false,

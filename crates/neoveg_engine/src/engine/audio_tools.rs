@@ -12,7 +12,7 @@
 use crate::media::AudioData;
 use crate::model::{
     db_to_lin, lin_to_db, Curve, EnvKind, EnvPoint, Envelope, Event, Id, Marker, MarkerKind,
-    Project, Ticks, TrackKind,
+    NormalizeGain, Project, Ticks, TrackKind,
 };
 use crate::session::EditorSession;
 use std::collections::HashMap;
@@ -62,6 +62,110 @@ pub fn compute_normalize_gain_db(ev: &Event, audio: &AudioData, target_dbfs: f32
         return None;
     }
     Some((target - peak_db).clamp(-24.0, 24.0))
+}
+
+/// Ganho da chave *Normalizar* para o trecho que `ev` usa da mídia, pela
+/// tabela de picos (rápido mesmo com o áudio em disco; precisão de 256
+/// amostras nas bordas, que só pode baixar o ganho, nunca estourar).
+pub fn normalize_gain_for(
+    ev: &Event,
+    audio: &AudioData,
+    target_dbfs: f32,
+) -> Option<NormalizeGain> {
+    let content = ev.rate.scale_ticks(ev.length).max(Ticks::ZERO);
+    let (lo, hi) = audio.peak_range(ev.offset, ev.offset + content);
+    let peak = (-lo).max(hi);
+    if !peak.is_finite() || peak < 1e-6 {
+        return None;
+    }
+    let gain_db = (target_dbfs.clamp(-36.0, 0.0) - lin_to_db(peak)).clamp(-24.0, 24.0);
+    gain_db.is_finite().then_some(NormalizeGain {
+        gain_db,
+        offset: ev.offset,
+        length: ev.length,
+    })
+}
+
+/// Liga ou desliga a chave *Normalizar* nos eventos de áudio selecionados
+/// (um passo de Desfazer). Devolve quantos mudaram.
+pub fn set_normalize_selected(
+    session: &mut EditorSession,
+    audio_map: &HashMap<Id, Arc<AudioData>>,
+    on: bool,
+    target_dbfs: f32,
+) -> usize {
+    let mut changes: Vec<(Id, Option<NormalizeGain>)> = Vec::new();
+    for track in session
+        .project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+    {
+        for ev in track
+            .events
+            .iter()
+            .filter(|e| session.sel_events.contains(&e.id))
+        {
+            let new = if on {
+                audio_map
+                    .get(&ev.media_id)
+                    .and_then(|a| normalize_gain_for(ev, a, target_dbfs))
+            } else {
+                None
+            };
+            if new != ev.normalize {
+                changes.push((ev.id, new));
+            }
+        }
+    }
+    if changes.is_empty() {
+        return 0;
+    }
+    session.checkpoint();
+    for (id, n) in &changes {
+        if let Some(ev) = session.project.event_mut(*id) {
+            ev.normalize = *n;
+        }
+    }
+    session.changed();
+    changes.len()
+}
+
+/// Recalcula a chave *Normalizar* dos eventos cujo trecho mudou (cortar,
+/// aparar, deslizar), como o *Auto Normalize* do VEGAS Pro 22.2. Devolve
+/// `true` se algum ganho mudou.
+pub fn refresh_auto_normalize(
+    project: &mut Project,
+    audio_map: &HashMap<Id, Arc<AudioData>>,
+    target_dbfs: f32,
+) -> bool {
+    let mut changed = false;
+    for track in project
+        .tracks
+        .iter_mut()
+        .filter(|t| t.kind == TrackKind::Audio)
+    {
+        for ev in &mut track.events {
+            let Some(n) = ev.normalize else {
+                continue;
+            };
+            if n.offset == ev.offset && n.length == ev.length {
+                continue;
+            }
+            let Some(audio) = audio_map.get(&ev.media_id) else {
+                continue;
+            };
+            // sem pico no trecho novo (silêncio): mantém o ganho, marca o trecho
+            let new = normalize_gain_for(ev, audio, target_dbfs).unwrap_or(NormalizeGain {
+                offset: ev.offset,
+                length: ev.length,
+                ..n
+            });
+            ev.normalize = Some(new);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Normaliza todos os eventos de áudio selecionados em `session` (passo único de Desfazer).
@@ -688,6 +792,63 @@ mod tests {
             info: String::new(),
             proxy_path: None,
         }
+    }
+
+    /// Chave Normalizar: leva o pico do trecho ao alvo e, depois de aparar
+    /// para um trecho mais baixo, recalcula sozinha.
+    #[test]
+    fn chave_normalizar_recalcula_ao_aparar() {
+        // taxa múltipla do bloco de picos (256), para o corte cair na borda do bloco
+        let sr = 51_200u32;
+        // 1 s a 0,5 e 1 s a 0,1
+        let mut v = vec![0.5_f32; sr as usize * 2];
+        v.extend(vec![0.1_f32; sr as usize * 2]);
+        let audio = Arc::new(AudioData::from_stereo(sr, v));
+        let mid = new_id();
+        let m = make_audio_media(mid, "voz", 2);
+        let mut p = Project::new_default();
+        p.tracks.clear();
+        let mut tr = Track::new(TrackKind::Audio, "A1");
+        let ev = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(2));
+        let id = ev.id;
+        tr.events.push(ev);
+        p.media.push(m);
+        p.tracks.push(tr);
+        let mut sess = EditorSession::new(p);
+        sess.sel_events.insert(id);
+        let mut map = HashMap::new();
+        map.insert(mid, audio);
+        assert_eq!(set_normalize_selected(&mut sess, &map, true, 0.0), 1);
+        let g = |s: &EditorSession| {
+            s.project
+                .event(id)
+                .and_then(|e| e.normalize)
+                .map(|n| n.gain_db)
+        };
+        let g0 = g(&sess).expect("ligada");
+        assert!((g0 - lin_to_db(2.0)).abs() < 0.1, "0,5 → 0 dBFS: {g0}");
+        // apara para o segundo trecho (0,1): ganho sobe ~14 dB
+        if let Some(e) = sess.project.event_mut(id) {
+            e.offset = Ticks::from_secs_i64(1);
+            e.length = Ticks::from_secs_i64(1);
+        }
+        assert!(refresh_auto_normalize(&mut sess.project, &map, 0.0));
+        let g1 = g(&sess).expect("ligada");
+        assert!((g1 - lin_to_db(10.0)).abs() < 0.1, "0,1 → 0 dBFS: {g1}");
+        // nada mudou: não recalcula
+        assert!(!refresh_auto_normalize(&mut sess.project, &map, 0.0));
+        let f = sess
+            .project
+            .event(id)
+            .map(Event::normalize_factor)
+            .unwrap_or(0.0);
+        assert!((f - 10.0).abs() < 0.2);
+        // desligar volta a 1
+        assert_eq!(set_normalize_selected(&mut sess, &map, false, 0.0), 1);
+        assert_eq!(
+            sess.project.event(id).map(Event::normalize_factor),
+            Some(1.0)
+        );
     }
 
     #[test]

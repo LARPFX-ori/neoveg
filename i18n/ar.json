@@ -3523,5 +3523,7 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "تسريع التركيب والمؤثرات والانتقالات والتحريك/القص و3D والألوان على GPU (wgpu)",
   "Mapa de deslocamento": "Displacement Map",
   "Mapa de altura": "Height Map",
-  "Mapa de relevo": "Bump Map"
+  "Mapa de relevo": "Bump Map",
+  "Normalizar": "Normalize",
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Brings the peak of the used section to -0.1 dBFS and recalculates after splitting or trimming."
 }
