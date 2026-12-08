@@ -16,9 +16,7 @@ use neoveg_engine::encoder::presets::{
     PresetCategory,
 };
 use neoveg_engine::encoder::watch::{scan_watch_folders, WatchFolder};
-use neoveg_engine::encoder::worker::{
-    encode_item_sync, preview_transformed_frame, spawn_queue, EncoderRuntime,
-};
+use neoveg_engine::encoder::worker::{preview_transformed_frame, spawn_queue, EncoderRuntime};
 use neoveg_engine::encoder::{
     encoder_log_paths, load_state, presets_store_path, presets_user_dir, queue_store_path,
     save_state, AlphaInterpret, EncoderState, JobStatus, OutputJob, QueueSource, SourceRangeMode,
@@ -230,6 +228,32 @@ impl EncoderPanelState {
         }
         spawn_queue(
             pending,
+            self.state.prefs.clone(),
+            self.runtime.clone(),
+            Some(cache.clone()),
+        );
+    }
+
+    /// Inicia assincronamente apenas o item `item_id` (sem bloquear a thread da UI).
+    pub fn start_single_item(
+        &mut self,
+        item_id: u64,
+        cache: &Arc<neoveg_engine::media::MediaCache>,
+    ) {
+        if self.runtime.is_running() {
+            if self.runtime.is_paused() {
+                self.runtime.toggle_pause();
+            }
+            return;
+        }
+        let Some(item) = self.state.items.iter().find(|it| it.id == item_id).cloned() else {
+            return;
+        };
+        if !item.outputs.iter().any(|o| o.status == JobStatus::Ready) {
+            return;
+        }
+        spawn_queue(
+            vec![item],
             self.state.prefs.clone(),
             self.runtime.clone(),
             Some(cache.clone()),
@@ -2242,22 +2266,9 @@ impl App {
                     }
                     self.encoder.persist_dirty = true;
                 }
-                if run_now_clicked {
-                    let item_clone = it.clone();
-                    let results =
-                        encode_item_sync(&item_clone, &self.encoder.state.prefs, Some(&self.media));
-                    for upd in results {
-                        if let Some(o) = it.outputs.iter_mut().find(|o| o.id == upd.output_id) {
-                            o.status = upd.status;
-                            o.progress = upd.progress;
-                            o.elapsed_secs = upd.elapsed_secs;
-                            o.last_message = upd.message;
-                            if let Some(p) = upd.final_output_path {
-                                o.output_path = p;
-                            }
-                        }
-                    }
-                }
+            }
+            if run_now_clicked {
+                self.encoder.start_single_item(iid, &self.media);
             }
             keep_open = false;
         }

@@ -121,33 +121,52 @@ pub(crate) fn ensure_audio_com_keeper() {
 #[cfg(not(windows))]
 pub(crate) fn ensure_audio_com_keeper() {}
 
-/// Nomes das saídas e das entradas de áudio do sistema. Fica guardado por
-/// alguns segundos: consultar os dispositivos é lento demais para cada quadro
-/// da interface.
+/// Nomes das saídas e das entradas de áudio do sistema.
+///
+/// Nunca bloqueia a thread chamadora (UI): devolve imediatamente o último
+/// snapshot em cache e, quando o TTL de 15 s expira (ou na primeira chamada),
+/// dispara a enumeração `cpal`/WASAPI em thread isolada (§0.6).
 pub fn audio_device_names() -> (Vec<String>, Vec<String>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
     type Cached = Option<(Instant, Vec<String>, Vec<String>)>;
     static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
     let cache = CACHE.get_or_init(|| Mutex::new(None));
-    let mut c = crate::util::lock(cache);
-    if let Some((t, outs, ins)) = c.as_ref() {
-        if t.elapsed() < Duration::from_secs(5) {
-            return (outs.clone(), ins.clone());
+    let (snapshot, needs_refresh) = {
+        let c = crate::util::lock(cache);
+        match c.as_ref() {
+            Some((t, outs, ins)) => (
+                (outs.clone(), ins.clone()),
+                t.elapsed() >= Duration::from_secs(15),
+            ),
+            None => ((Vec::new(), Vec::new()), true),
+        }
+    };
+    if needs_refresh && !REFRESHING.swap(true, Ordering::AcqRel) {
+        let spawned = crate::util::spawn("neoveg-audio-enum", move || {
+            let _ = crate::util::guard("audio_device_enum", || {
+                ensure_audio_com_keeper();
+                let host = cpal::default_host();
+                let outs = device_list(host.output_devices())
+                    .iter()
+                    .filter_map(|d| d.name().ok())
+                    .collect::<Vec<_>>();
+                let ins = device_list(host.input_devices())
+                    .iter()
+                    .filter_map(|d| d.name().ok())
+                    .collect::<Vec<_>>();
+                let mut c = crate::util::lock(cache);
+                *c = Some((Instant::now(), outs, ins));
+            });
+            REFRESHING.store(false, Ordering::Release);
+        });
+        if spawned.is_err() {
+            REFRESHING.store(false, Ordering::Release);
         }
     }
-    ensure_audio_com_keeper();
-    let host = cpal::default_host();
-    let outs = device_list(host.output_devices())
-        .iter()
-        .filter_map(|d| d.name().ok())
-        .collect::<Vec<_>>();
-    let ins = device_list(host.input_devices())
-        .iter()
-        .filter_map(|d| d.name().ok())
-        .collect::<Vec<_>>();
-    *c = Some((Instant::now(), outs.clone(), ins.clone()));
-    (outs, ins)
+    snapshot
 }
 
 /// O dispositivo de nome `preferred`, ou o padrão do sistema (nome vazio ou

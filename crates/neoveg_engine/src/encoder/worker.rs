@@ -4,7 +4,8 @@
 //! com `catch_unwind` (`AGENTS.md` §0.6).
 
 use super::effects::{
-    apply_pre_encode_effects, crop_and_scale_frame, effective_output_dims, PreparedEffects,
+    apply_pre_encode_effects, crop_and_scale_frame, effective_output_dims, CropRect,
+    PreparedEffects, SourceScalingMode,
 };
 use super::{
     encoder_log_paths, resolve_unique_output_path, EncoderPreferences, JobStatus, OutputJob,
@@ -141,6 +142,18 @@ fn resolve_source(
             p.sanitize();
             let cache = Arc::new(MediaCache::default());
             for m in &p.media {
+                // Para arquivos de vídeo em disco, abre leitor independente para o
+                // Encoder não disputar o Mutex<SystemVideoReader> nem provocar
+                // seeks ida-e-volta com a prévia da interface.
+                let needs_isolated_video =
+                    m.has_video && matches!(m.source, crate::model::MediaSource::File { .. });
+                if needs_isolated_video {
+                    let mut m_copy = m.clone();
+                    if let Ok(imp) = media::load_entry(&mut m_copy) {
+                        cache.insert(m.id, imp.entry);
+                        continue;
+                    }
+                }
                 if let Some(ext_c) = external_cache {
                     if let Some(entry) = ext_c.clone_entry(m.id) {
                         cache.insert_arc(m.id, entry);
@@ -569,6 +582,37 @@ struct EncodeFailure {
     elapsed: f64,
 }
 
+/// Número de threads de trabalho reservado ao Neoveg Encoder em segundo plano:
+/// deixa sempre ao menos 1 núcleo livre para a interface/prévia não congelarem.
+pub(crate) fn encoder_worker_threads(logical_cpus: usize) -> usize {
+    if logical_cpus <= 2 {
+        1
+    } else {
+        logical_cpus.saturating_sub(1).min(8)
+    }
+}
+
+/// Decide se o compositor pode renderizar diretamente em `(out_w, out_h)` sem
+/// passar antes por `(src_w, src_h)` (evita compor 2,25x+ pixels extras em
+/// downscale 1080p -> 720p quando não há recorte ativo).
+pub(crate) fn can_compose_at_output_size(
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+    crop: CropRect,
+    scaling: SourceScalingMode,
+) -> bool {
+    if crop.enabled || out_w == 0 || out_h == 0 || src_w == 0 || src_h == 0 {
+        return false;
+    }
+    if out_w > src_w || out_h > src_h {
+        return false;
+    }
+    let same_aspect = u64::from(src_w) * u64::from(out_h) == u64::from(out_w) * u64::from(src_h);
+    same_aspect || matches!(scaling, SourceScalingMode::StretchToFill)
+}
+
 fn encode_single_output(
     item_id: u64,
     job: &OutputJob,
@@ -685,9 +729,15 @@ fn encode_single_output(
         video_quality: job.video_quality,
         ..RenderSettings::default()
     };
+    let compose_direct =
+        can_compose_at_output_size(src.src_w, src.src_h, out_w, out_h, crop, scaling);
     let opts = RenderOptions {
         fps_override: Some(fps),
-        source_size: Some((src.src_w, src.src_h)),
+        source_size: if compose_direct {
+            None
+        } else {
+            Some((src.src_w, src.src_h))
+        },
         frame_hook: Some(frame_hook),
         preview_hook,
         time_map: None,
@@ -695,9 +745,23 @@ fn encode_single_output(
         include_video: job.include_video,
     };
 
-    // Garante que pausa cooperativa usa o mesmo Arc<AtomicBool> sem custo extra:
+    // Isola o paralelismo do Encoder em um pool dedicado deixando ao menos 1 núcleo
+    // livre para a thread da UI e a prévia responderem sem travar.
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    let enc_threads = encoder_worker_threads(cpus);
     let outcome = guard("encode_output", || {
-        run_with_options(&eff_proj, &src.media, &settings, &prog, &opts)
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(enc_threads)
+            .thread_name(|i| format!("neoveg-enc-w{i}"))
+            .build()
+        {
+            Ok(pool) => {
+                pool.install(|| run_with_options(&eff_proj, &src.media, &settings, &prog, &opts))
+            }
+            Err(_) => run_with_options(&eff_proj, &src.media, &settings, &prog, &opts),
+        }
     });
     let elapsed = t0.elapsed().as_secs_f64();
 
@@ -1020,5 +1084,45 @@ LUT_3D_SIZE 2
             .starts_with("timeline_snap_1"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encoder_reserva_nucleo_para_ui_e_compoe_direto_em_downscale_proporcional() {
+        assert_eq!(encoder_worker_threads(1), 1);
+        assert_eq!(encoder_worker_threads(2), 1);
+        assert_eq!(encoder_worker_threads(4), 3);
+        assert_eq!(encoder_worker_threads(16), 8);
+
+        let no_crop = CropRect::default();
+        assert!(can_compose_at_output_size(
+            1920,
+            1080,
+            1280,
+            720,
+            no_crop,
+            SourceScalingMode::ScaleToFit
+        ));
+        // Com crop ativo, precisa compor na resolução de origem antes do recorte
+        let with_crop = CropRect {
+            enabled: true,
+            ..CropRect::default()
+        };
+        assert!(!can_compose_at_output_size(
+            1920,
+            1080,
+            1280,
+            720,
+            with_crop,
+            SourceScalingMode::ScaleToFit
+        ));
+        // Em proporção diferente sem StretchToFill, precisa da origem para letterbox/fill
+        assert!(!can_compose_at_output_size(
+            1920,
+            1080,
+            1080,
+            1920,
+            no_crop,
+            SourceScalingMode::ScaleToFit
+        ));
     }
 }
