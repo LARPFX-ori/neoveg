@@ -3490,10 +3490,18 @@ pub enum BlendMode {
     DifferenceSquared,
     /// Recortar (*Cut*): a origem abre um buraco no fundo e não aparece.
     Cut,
+    /// Mapa de deslocamento (*Custom › Displacement Map*): o brilho da origem
+    /// desloca os pixels do fundo (claro para cima e à esquerda, cinza médio parado).
+    DisplacementMap,
+    /// Mapa de altura (*Custom › Height Map*): o relevo da origem refrata o fundo.
+    HeightMap,
+    /// Mapa de relevo (*Custom › Bump Map*): o relevo da origem ilumina o fundo
+    /// com luz vinda do alto à esquerda (branco é alto).
+    BumpMap,
 }
 
 impl BlendMode {
-    pub const ALL: [BlendMode; 14] = [
+    pub const ALL: [BlendMode; 17] = [
         BlendMode::SourceAlpha,
         BlendMode::Add,
         BlendMode::Subtract,
@@ -3508,7 +3516,18 @@ impl BlendMode {
         BlendMode::Burn,
         BlendMode::DifferenceSquared,
         BlendMode::Cut,
+        BlendMode::DisplacementMap,
+        BlendMode::HeightMap,
+        BlendMode::BumpMap,
     ];
+
+    /// Modos *Custom* do VEGAS: a origem é um mapa aplicado ao fundo.
+    pub fn is_map(self) -> bool {
+        matches!(
+            self,
+            BlendMode::DisplacementMap | BlendMode::HeightMap | BlendMode::BumpMap
+        )
+    }
     pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
         let pt = match self {
             BlendMode::SourceAlpha => "Alfa da origem",
@@ -3525,6 +3544,9 @@ impl BlendMode {
             BlendMode::Burn => "Superexpor cor (burn)",
             BlendMode::DifferenceSquared => "Diferença ao quadrado",
             BlendMode::Cut => "Recortar",
+            BlendMode::DisplacementMap => "Mapa de deslocamento",
+            BlendMode::HeightMap => "Mapa de altura",
+            BlendMode::BumpMap => "Mapa de relevo",
         };
         neoveg_common::tr(lang, pt)
     }
@@ -3549,6 +3571,9 @@ impl BlendMode {
             BlendMode::Burn => "Burn",
             BlendMode::DifferenceSquared => "DifferenceSquared",
             BlendMode::Cut => "Cut",
+            BlendMode::DisplacementMap => "DisplacementMap",
+            BlendMode::HeightMap => "HeightMap",
+            BlendMode::BumpMap => "BumpMap",
         }
     }
 
@@ -3567,6 +3592,9 @@ impl BlendMode {
             "Burn" => BlendMode::Burn,
             "DifferenceSquared" => BlendMode::DifferenceSquared,
             "Cut" => BlendMode::Cut,
+            "DisplacementMap" => BlendMode::DisplacementMap,
+            "HeightMap" => BlendMode::HeightMap,
+            "BumpMap" => BlendMode::BumpMap,
             _ => BlendMode::SourceAlpha,
         }
     }

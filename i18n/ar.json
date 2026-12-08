@@ -3520,5 +3520,8 @@
   "Automática": "تلقائي",
   "Esquerda para direita (LTR)": "من اليسار إلى اليمين (LTR)",
   "Direita para esquerda (RTL)": "من اليمين إلى اليسار (RTL)",
-  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "تسريع التركيب والمؤثرات والانتقالات والتحريك/القص و3D والألوان على GPU (wgpu)"
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "تسريع التركيب والمؤثرات والانتقالات والتحريك/القص و3D والألوان على GPU (wgpu)",
+  "Mapa de deslocamento": "Displacement Map",
+  "Mapa de altura": "Height Map",
+  "Mapa de relevo": "Bump Map"
 }
