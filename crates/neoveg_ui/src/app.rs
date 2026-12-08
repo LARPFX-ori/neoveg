@@ -504,6 +504,8 @@ pub struct App {
     pub project_media: crate::project_media::ProjectMediaState,
     /// Painel em uso (último clicado): recebe o contorno de destaque.
     pub(crate) focused_pane: Option<crate::dock::DockPane>,
+    /// Letras digitadas num painel de lista em foco (busca por digitação).
+    pub(crate) type_ahead: crate::type_ahead::TypeAhead,
     /// Loja de scripts e extensões (aba Loja de scripts).
     pub(crate) store: crate::store_panel::StoreState,
     /// Cache recente do espaço livre em disco (para *Record Time* na barra de status e Renderizar).
@@ -1194,6 +1196,7 @@ impl App {
             recording_peaks: HashMap::new(),
             project_media: crate::project_media::ProjectMediaState::default(),
             focused_pane: None,
+            type_ahead: Default::default(),
             store: crate::store_panel::StoreState::default(),
             status_disk_cache: None,
         };
@@ -4164,6 +4167,22 @@ impl App {
         }
         if self.dlg.capturing_shortcut.is_some() {
             return;
+        }
+        // painel de lista em foco: letras sem Ctrl/Alt buscam na lista e não
+        // disparam atalhos da timeline (um S ali não divide eventos)
+        if crate::type_ahead::is_list_pane(self.focused_pane) && !mods.command && !mods.alt {
+            let typed: String = events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if typed.chars().any(char::is_alphanumeric) {
+                self.type_ahead.push(&typed);
+                ctx.request_repaint();
+                return;
+            }
         }
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
         let ctrl = mods.command;

@@ -3936,16 +3936,25 @@ fn relink_path(app: &App, id: crate::model::Id) -> String {
     }
 }
 
+<<<<<<< Updated upstream
 /// Vários pontos de envelope (como no VEGAS Pro): clique seleciona um,
 /// Ctrl+clique soma outro, arrastar um move os dois juntos e o Delete apaga
 /// os dois num passo de desfazer, sem apagar eventos.
 #[test]
 fn kittest_varios_pontos_de_envelope_andam_e_somem_juntos() {
     use neoveg_engine::model::{EnvKind, EnvPoint, Envelope};
+=======
+/// Busca por digitação: com um painel de lista em foco, letras vão para a
+/// lista e não disparam atalhos da timeline (um S não divide o evento). Com a
+/// timeline em foco, o S continua dividindo.
+#[test]
+fn kittest_letras_num_painel_de_lista_nao_viram_atalho() {
+>>>>>>> Stashed changes
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1500.0, 920.0))
         .build_eframe(build_ready_app);
     harness.run_steps(2);
+<<<<<<< Updated upstream
     let ti = {
         let app = harness.state_mut();
         let ti = app
@@ -4049,4 +4058,43 @@ fn kittest_varios_pontos_de_envelope_andam_e_somem_juntos() {
     assert_eq!(app.project.tracks[ti].envelopes[0].points.len(), 1);
     assert_eq!(app.session.undo.len(), undo + 1, "um passo de desfazer");
     assert!(!app.has_env_point_selection());
+=======
+    let count = |h: &Harness<'_, App>| {
+        h.state()
+            .project
+            .tracks
+            .iter()
+            .map(|t| t.events.len())
+            .sum::<usize>()
+    };
+    {
+        let app = harness.state_mut();
+        app.cursor = Ticks::ZERO;
+        app.insert_generated(crate::model::GenSpec::SolidColor {
+            color: [0.2, 0.6, 0.9, 1.0],
+        });
+        app.dlg.gen_editor = None;
+        app.cursor = Ticks::from_secs_i64(1);
+        app.focused_pane = Some(crate::dock::DockPane::Tab(DockTab::VideoFx));
+    }
+    harness.run_steps(1);
+    let before = count(&harness);
+    let type_s = |h: &mut Harness<'_, App>| {
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::S,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.input_mut().events.push(egui::Event::Text("s".into()));
+        h.run_steps(1);
+    };
+    type_s(&mut harness);
+    assert_eq!(count(&harness), before, "o S foi para a lista de efeitos");
+
+    harness.state_mut().focused_pane = None;
+    type_s(&mut harness);
+    assert_eq!(count(&harness), before + 1, "na timeline o S divide");
+>>>>>>> Stashed changes
 }

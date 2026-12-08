@@ -61,6 +61,7 @@ mod timeline;
 mod track_motion_window;
 mod transcript_panel;
 mod trimmer_panel;
+mod type_ahead;
 mod velocity_graph;
 mod welcome;
 
