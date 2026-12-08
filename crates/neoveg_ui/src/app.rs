@@ -1036,6 +1036,10 @@ impl App {
         initial_project.settings.sample_rate = prefs.default_sample_rate;
         let mut session = EditorSession::new_in(initial_project, lang);
         apply_pref_defaults(&mut session.opts, &prefs);
+        media::set_hardware_accel(
+            prefs.file_io.hardware_accel_decode,
+            prefs.file_io.hardware_accel_encode,
+        );
         let media = Arc::new(MediaCache::default());
         media.configure_limits(prefs.frame_cache_cap, prefs.ram_preview_mb);
         let audio = AudioOut::with_device(

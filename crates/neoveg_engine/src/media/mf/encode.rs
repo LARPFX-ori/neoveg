@@ -32,7 +32,8 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
     MF_MT_DEFAULT_STRIDE, MF_MT_FIXED_SIZE_SAMPLES, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE,
+    MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_D3D_MANAGER,
+    MF_TRANSCODE_CONTAINERTYPE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +280,158 @@ fn pick_audio_output_type(
         .ok_or_else(|| anyhow!("nenhum perfil estéreo suportado encontrado para este codec de áudio no Media Foundation"))
 }
 
+struct BuiltSinkWriter {
+    writer: IMFSinkWriter,
+    video_stream: Option<u32>,
+    audio_stream: Option<u32>,
+    in_audio_sr: u32,
+    out_audio_sr: u32,
+}
+
+fn build_sink_writer(
+    temp_path: &Path,
+    cfg: &MfEncodeConfig,
+    w: u32,
+    h: u32,
+    hw_transforms: bool,
+    use_d3d_manager: bool,
+) -> Result<BuiltSinkWriter> {
+    let _ = std::fs::remove_file(temp_path);
+    let mut attrs = None;
+    // SAFETY: ponteiro válido para receber `IMFAttributes`.
+    unsafe { MFCreateAttributes(&mut attrs, 5) }
+        .map_err(|e| anyhow!("MFCreateAttributes (encoder) falhou: {e}"))?;
+    if let Some(a) = &attrs {
+        // SAFETY: interface COM válida; controla MFTs de hardware conforme Preferências.
+        let _ = unsafe {
+            a.SetUINT32(
+                &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+                u32::from(hw_transforms),
+            )
+        };
+        if hw_transforms && use_d3d_manager {
+            if let Some(mgr) = super::shared_dxgi_device_manager() {
+                // SAFETY: associa o `IMFDXGIDeviceManager` D3D11 ao SinkWriter para
+                // permitir codificadores NVENC/AMF/QSV acelerados por hardware.
+                let _ = unsafe { a.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &mgr) };
+            }
+        }
+        // SAFETY: reduz atraso/B-frames fora de ordem em codificadores HEVC/H.264 do SO.
+        let _ = unsafe { a.SetUINT32(&MF_LOW_LATENCY, 1) };
+        // SAFETY: define explicitamente o contêiner de saída no atributo de abertura.
+        unsafe { a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &cfg.format.container_guid()) }
+            .map_err(|e| anyhow!("MF_TRANSCODE_CONTAINERTYPE falhou: {e}"))?;
+    }
+
+    let hpath = HSTRING::from(temp_path.as_os_str());
+    // SAFETY: `hpath` vive durante toda a chamada síncrona de criação do `IMFSinkWriter`.
+    let writer = unsafe { MFCreateSinkWriterFromURL(PCWSTR(hpath.as_ptr()), None, attrs.as_ref()) }
+        .map_err(|e| anyhow!("MFCreateSinkWriterFromURL falhou: {e}"))?;
+
+    let mut video_stream = None;
+    if let Some(vsub) = cfg.format.video_subtype() {
+        // SAFETY: criação e preenchimento de `IMFMediaType` de saída de vídeo.
+        let out_v = unsafe { MFCreateMediaType() }?;
+        let packed_size = ((w as u64) << 32) | (h as u64);
+        let packed_fps = ((cfg.fps.num.max(1) as u64) << 32) | (cfg.fps.den.max(1) as u64);
+        let packed_par = (1u64 << 32) | 1u64;
+        // SAFETY: `out_v` é válido e os atributos correspondem ao tipo de vídeo Media Foundation.
+        unsafe {
+            out_v.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            out_v.SetGUID(&MF_MT_SUBTYPE, &vsub)?;
+            out_v.SetUINT32(&MF_MT_AVG_BITRATE, cfg.video_bitrate_bps.max(200_000))?;
+            out_v.SetUINT32(&MF_MT_INTERLACE_MODE, 2)?; // Progressive
+            out_v.SetUINT64(&MF_MT_FRAME_SIZE, packed_size)?;
+            out_v.SetUINT64(&MF_MT_FRAME_RATE, packed_fps)?;
+            out_v.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_par)?;
+            if vsub == MFVideoFormat_H264 {
+                let _ = out_v.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32);
+            }
+        }
+        // SAFETY: adiciona stream de saída ao `IMFSinkWriter`.
+        let idx = unsafe { writer.AddStream(&out_v) }
+            .map_err(|e| anyhow!("codec de vídeo indisponível no Media Foundation: {e}"))?;
+
+        // SAFETY: cria media type de entrada NV12 (nativo para H.264/HEVC/WMV no Windows).
+        let in_v = unsafe { MFCreateMediaType() }?;
+        // SAFETY: `in_v` é válido.
+        unsafe {
+            in_v.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            in_v.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            in_v.SetUINT32(&MF_MT_INTERLACE_MODE, 2)?;
+            in_v.SetUINT64(&MF_MT_FRAME_SIZE, packed_size)?;
+            in_v.SetUINT64(&MF_MT_FRAME_RATE, packed_fps)?;
+            in_v.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_par)?;
+            in_v.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
+        }
+        let mut enc_attrs = None;
+        if unsafe { MFCreateAttributes(&mut enc_attrs, 2) }.is_ok() {
+            if let Some(ea) = &enc_attrs {
+                // SAFETY: configura codificador sem B-frames/baixa latência para DTS monotônico.
+                let _ = unsafe { ea.SetUINT32(&CODECAPI_AVEncCommonLowLatency, 1) };
+                // SAFETY: solicita 0 B-frames padrão quando suportado pelo MFT (p. ex. HEVC).
+                let _ = unsafe { ea.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0) };
+                set_rate_control(ea, cfg);
+            }
+        }
+        // SAFETY: configura formato de entrada NV12 na stream `idx`.
+        unsafe { writer.SetInputMediaType(idx, &in_v, enc_attrs.as_ref()) }
+            .map_err(|e| anyhow!("formato de entrada NV12 recusado pelo Media Foundation: {e}"))?;
+        video_stream = Some(idx);
+    }
+
+    let mut audio_stream = None;
+    let mut in_audio_sr = 48_000u32;
+    let mut out_audio_sr = 48_000u32;
+    if let Some(sr) = cfg.audio_sr {
+        in_audio_sr = sr.max(1);
+        let asub = cfg.format.audio_subtype();
+        let (out_a, chosen_sr) =
+            pick_audio_output_type(&asub, in_audio_sr, cfg.audio_bitrate_bps.max(64_000))?;
+        out_audio_sr = chosen_sr;
+        // SAFETY: adiciona stream de áudio ao `IMFSinkWriter`.
+        let idx = unsafe { writer.AddStream(&out_a) }
+            .map_err(|e| anyhow!("codec de áudio indisponível no Media Foundation: {e}"))?;
+
+        // SAFETY: configura entrada PCM 16 bits estéreo na taxa negociada `out_audio_sr`.
+        let in_a = unsafe { MFCreateMediaType() }?;
+        let block_align = 4u32; // 2 canais * 2 bytes
+        let avg_bytes = out_audio_sr.saturating_mul(block_align);
+        // SAFETY: `in_a` é interface COM válida.
+        unsafe {
+            in_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            in_a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+            in_a.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            in_a.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, out_audio_sr)?;
+            in_a.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+            in_a.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, block_align)?;
+            in_a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, avg_bytes)?;
+            in_a.SetUINT32(&MF_MT_FIXED_SIZE_SAMPLES, 1)?;
+            in_a.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+        }
+        // SAFETY: configura entrada PCM para o codificador de áudio.
+        unsafe { writer.SetInputMediaType(idx, &in_a, None) }
+            .map_err(|e| anyhow!("entrada PCM recusada pelo codificador de áudio: {e}"))?;
+        audio_stream = Some(idx);
+    }
+
+    if video_stream.is_none() && audio_stream.is_none() {
+        bail!("nenhum fluxo configurado para o codificador Media Foundation");
+    }
+
+    // SAFETY: todas as streams de entrada foram configuradas.
+    unsafe { writer.BeginWriting() }
+        .map_err(|e| anyhow!("BeginWriting falhou no Media Foundation: {e}"))?;
+
+    Ok(BuiltSinkWriter {
+        writer,
+        video_stream,
+        audio_stream,
+        in_audio_sr,
+        out_audio_sr,
+    })
+}
+
 impl MfSinkEncoder {
     pub fn create(cfg: MfEncodeConfig) -> Result<Self> {
         let guard = MfGuard::enter()?;
@@ -292,138 +445,63 @@ impl MfSinkEncoder {
             armed: true,
         };
 
-        let mut attrs = None;
-        // SAFETY: ponteiro válido para receber `IMFAttributes`.
-        unsafe { MFCreateAttributes(&mut attrs, 3) }
-            .map_err(|e| anyhow!("MFCreateAttributes (encoder) falhou: {e}"))?;
-        if let Some(a) = &attrs {
-            // SAFETY: interface COM válida; habilita aceleração por hardware quando disponível.
-            let _ = unsafe { a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) };
-            // SAFETY: reduz atraso/B-frames fora de ordem em codificadores HEVC/H.264 do SO.
-            let _ = unsafe { a.SetUINT32(&MF_LOW_LATENCY, 1) };
-            // SAFETY: define explicitamente o contêiner de saída no atributo de abertura.
-            unsafe { a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &cfg.format.container_guid()) }
-                .map_err(|e| anyhow!("MF_TRANSCODE_CONTAINERTYPE falhou: {e}"))?;
-        }
-
-        let hpath = HSTRING::from(temp_path.as_os_str());
-        // SAFETY: `hpath` vive durante toda a chamada síncrona de criação do `IMFSinkWriter`.
-        let writer =
-            unsafe { MFCreateSinkWriterFromURL(PCWSTR(hpath.as_ptr()), None, attrs.as_ref()) }
-                .map_err(|e| anyhow!("MFCreateSinkWriterFromURL falhou: {e}"))?;
-
-        let mut video_stream = None;
         let w = (cfg.width / 2).max(1) * 2;
         let h = (cfg.height / 2).max(1) * 2;
-        if let Some(vsub) = cfg.format.video_subtype() {
-            // SAFETY: criação e preenchimento de `IMFMediaType` de saída de vídeo.
-            let out_v = unsafe { MFCreateMediaType() }?;
-            let packed_size = ((w as u64) << 32) | (h as u64);
-            let packed_fps = ((cfg.fps.num.max(1) as u64) << 32) | (cfg.fps.den.max(1) as u64);
-            let packed_par = (1u64 << 32) | 1u64;
-            // SAFETY: `out_v` é válido e os atributos correspondem ao tipo de vídeo Media Foundation.
-            unsafe {
-                out_v.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                out_v.SetGUID(&MF_MT_SUBTYPE, &vsub)?;
-                out_v.SetUINT32(&MF_MT_AVG_BITRATE, cfg.video_bitrate_bps.max(200_000))?;
-                out_v.SetUINT32(&MF_MT_INTERLACE_MODE, 2)?; // Progressive
-                out_v.SetUINT64(&MF_MT_FRAME_SIZE, packed_size)?;
-                out_v.SetUINT64(&MF_MT_FRAME_RATE, packed_fps)?;
-                out_v.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_par)?;
-                if vsub == MFVideoFormat_H264 {
-                    let _ = out_v.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32);
+        let want_hw = crate::media::hardware_accel_encode_enabled();
+        let has_video = cfg.format.video_subtype().is_some();
+        let has_d3d = want_hw && has_video && super::d3d11_device_manager_available();
+
+        let built = if has_d3d {
+            match build_sink_writer(&temp_path, &cfg, w, h, true, true) {
+                Ok(b) => {
+                    crate::util::log_info(
+                        "Codificador Media Foundation iniciado em modo hardware (D3D11/GPU).",
+                    );
+                    b
+                }
+                Err(hw_d3d_err) => {
+                    crate::util::log_warn(&format!(
+                        "Codificador GPU D3D11 indisponível ({hw_d3d_err}); tentando MFT de hardware padrão..."
+                    ));
+                    match build_sink_writer(&temp_path, &cfg, w, h, true, false) {
+                        Ok(b) => b,
+                        Err(hw_err) => {
+                            crate::util::log_warn(&format!(
+                                "MFT de hardware indisponível ({hw_err}); recuando para codificador de software."
+                            ));
+                            build_sink_writer(&temp_path, &cfg, w, h, false, false)?
+                        }
+                    }
                 }
             }
-            // SAFETY: adiciona stream de saída ao `IMFSinkWriter`.
-            let idx = unsafe { writer.AddStream(&out_v) }
-                .map_err(|e| anyhow!("codec de vídeo indisponível no Media Foundation: {e}"))?;
-
-            // SAFETY: cria media type de entrada NV12 (nativo para H.264/HEVC/WMV no Windows).
-            let in_v = unsafe { MFCreateMediaType() }?;
-            // SAFETY: `in_v` é válido.
-            unsafe {
-                in_v.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                in_v.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-                in_v.SetUINT32(&MF_MT_INTERLACE_MODE, 2)?;
-                in_v.SetUINT64(&MF_MT_FRAME_SIZE, packed_size)?;
-                in_v.SetUINT64(&MF_MT_FRAME_RATE, packed_fps)?;
-                in_v.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, packed_par)?;
-                in_v.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
-            }
-            let mut enc_attrs = None;
-            if unsafe { MFCreateAttributes(&mut enc_attrs, 2) }.is_ok() {
-                if let Some(ea) = &enc_attrs {
-                    // SAFETY: configura codificador sem B-frames/baixa latência para DTS monotônico.
-                    let _ = unsafe { ea.SetUINT32(&CODECAPI_AVEncCommonLowLatency, 1) };
-                    // SAFETY: solicita 0 B-frames padrão quando suportado pelo MFT (p. ex. HEVC).
-                    let _ = unsafe { ea.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0) };
-                    set_rate_control(ea, &cfg);
+        } else if want_hw && has_video {
+            match build_sink_writer(&temp_path, &cfg, w, h, true, false) {
+                Ok(b) => b,
+                Err(hw_err) => {
+                    crate::util::log_warn(&format!(
+                        "MFT de hardware indisponível ({hw_err}); recuando para codificador de software."
+                    ));
+                    build_sink_writer(&temp_path, &cfg, w, h, false, false)?
                 }
             }
-            // SAFETY: configura formato de entrada NV12 na stream `idx`.
-            unsafe { writer.SetInputMediaType(idx, &in_v, enc_attrs.as_ref()) }.map_err(|e| {
-                anyhow!("formato de entrada NV12 recusado pelo Media Foundation: {e}")
-            })?;
-            video_stream = Some(idx);
-        }
-
-        let mut audio_stream = None;
-        let mut in_audio_sr = 48_000u32;
-        let mut out_audio_sr = 48_000u32;
-        if let Some(sr) = cfg.audio_sr {
-            in_audio_sr = sr.max(1);
-            let asub = cfg.format.audio_subtype();
-            let (out_a, chosen_sr) =
-                pick_audio_output_type(&asub, in_audio_sr, cfg.audio_bitrate_bps.max(64_000))?;
-            out_audio_sr = chosen_sr;
-            // SAFETY: adiciona stream de áudio ao `IMFSinkWriter`.
-            let idx = unsafe { writer.AddStream(&out_a) }
-                .map_err(|e| anyhow!("codec de áudio indisponível no Media Foundation: {e}"))?;
-
-            // SAFETY: configura entrada PCM 16 bits estéreo na taxa negociada `out_audio_sr`.
-            let in_a = unsafe { MFCreateMediaType() }?;
-            let block_align = 4u32; // 2 canais * 2 bytes
-            let avg_bytes = out_audio_sr.saturating_mul(block_align);
-            // SAFETY: `in_a` é interface COM válida.
-            unsafe {
-                in_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                in_a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-                in_a.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                in_a.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, out_audio_sr)?;
-                in_a.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                in_a.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, block_align)?;
-                in_a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, avg_bytes)?;
-                in_a.SetUINT32(&MF_MT_FIXED_SIZE_SAMPLES, 1)?;
-                in_a.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-            }
-            // SAFETY: configura entrada PCM para o codificador de áudio.
-            unsafe { writer.SetInputMediaType(idx, &in_a, None) }
-                .map_err(|e| anyhow!("entrada PCM recusada pelo codificador de áudio: {e}"))?;
-            audio_stream = Some(idx);
-        }
-
-        if video_stream.is_none() && audio_stream.is_none() {
-            bail!("nenhum fluxo configurado para o codificador Media Foundation");
-        }
-
-        // SAFETY: todas as streams de entrada foram configuradas.
-        unsafe { writer.BeginWriting() }
-            .map_err(|e| anyhow!("BeginWriting falhou no Media Foundation: {e}"))?;
+        } else {
+            build_sink_writer(&temp_path, &cfg, w, h, want_hw, false)?
+        };
 
         cleanup.armed = false;
         Ok(Self {
-            writer: Some(writer),
+            writer: Some(built.writer),
             _guard: guard,
             format: cfg.format,
             width: w,
             height: h,
             final_path: cfg.path,
             temp_path,
-            video_stream,
-            audio_stream,
+            video_stream: built.video_stream,
+            audio_stream: built.audio_stream,
             fps: cfg.fps,
-            in_audio_sr,
-            out_audio_sr,
+            in_audio_sr: built.in_audio_sr,
+            out_audio_sr: built.out_audio_sr,
             audio_samples_written: 0,
             finalized: false,
         })

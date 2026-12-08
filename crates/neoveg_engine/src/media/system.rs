@@ -56,9 +56,13 @@ pub fn open_media(path: &Path) -> Result<SystemLoaded> {
     }
 }
 
-/// Linux: tenta hardware VA-API (`libva` + `libva-drm` dinâmicos) e recua para Rust puro.
+/// Linux: tenta hardware VA-API (`libva` + `libva-drm` dinâmicos) quando
+/// `hardware_accel_decode` está ativo e recua para Rust puro.
 #[cfg(target_os = "linux")]
 pub fn open_media(path: &Path) -> Result<SystemLoaded> {
+    if !super::hardware_accel_decode_enabled() {
+        return super::fallback::open_media(path);
+    }
     match super::vaapi::open_media(path) {
         Ok(loaded) => Ok(loaded),
         Err(va_err) => super::fallback::open_media(path).map_err(|fb_err| {
@@ -67,9 +71,13 @@ pub fn open_media(path: &Path) -> Result<SystemLoaded> {
     }
 }
 
-/// macOS: tenta hardware VideoToolbox / AudioToolbox e recua para Rust puro.
+/// macOS: tenta hardware VideoToolbox / AudioToolbox quando
+/// `hardware_accel_decode` está ativo e recua para Rust puro.
 #[cfg(target_os = "macos")]
 pub fn open_media(path: &Path) -> Result<SystemLoaded> {
+    if !super::hardware_accel_decode_enabled() {
+        return super::fallback::open_media(path);
+    }
     match super::videotoolbox::open_media(path) {
         Ok(loaded) => Ok(loaded),
         Err(vt_err) => super::fallback::open_media(path).map_err(|fb_err| {

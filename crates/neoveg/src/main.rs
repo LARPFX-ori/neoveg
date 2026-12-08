@@ -534,6 +534,10 @@ fn main() -> anyhow::Result<()> {
     }
     recovery::install_panic_hook();
     let boot_prefs = prefs::Preferences::load_or_default();
+    media::set_hardware_accel(
+        boot_prefs.file_io.hardware_accel_decode,
+        boot_prefs.file_io.hardware_accel_encode,
+    );
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(boot_prefs.effective_worker_threads())
         .build_global();
