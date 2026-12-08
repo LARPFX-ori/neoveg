@@ -130,6 +130,9 @@ pub fn dissolve_curves(a: &Frame, b: &Frame, wa: f32, wb: f32) -> Frame {
     } else {
         (wa, wb)
     };
+    if let Some(gpu_out) = super::gpu::try_dissolve_curves(a, b, ka, kb) {
+        return gpu_out;
+    }
     let mut out = Frame::new(w, h);
     out.px.par_iter_mut().enumerate().for_each(|(i, o)| {
         let pa = a.px[i];
@@ -158,6 +161,10 @@ pub fn apply(kind: TransitionKind, softness: f32, a: &Frame, b: &Frame, p: f32) 
     }
     if kind == TransitionKind::WarpFlow {
         return warp_flow(a, b, p);
+    }
+    let soft = if softness.is_finite() { softness } else { 0.0 };
+    if let Some(gpu_out) = super::gpu::try_transition(kind, soft, a, b, p) {
+        return gpu_out;
     }
     let mut out = Frame::new(w, h);
     match kind {

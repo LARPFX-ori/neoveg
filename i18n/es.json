@@ -3519,5 +3519,6 @@
   "Direção do texto": "Dirección del texto",
   "Automática": "Automática",
   "Esquerda para direita (LTR)": "Izquierda a derecha (LTR)",
-  "Direita para esquerda (RTL)": "Derecha a izquierda (RTL)"
+  "Direita para esquerda (RTL)": "Derecha a izquierda (RTL)",
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Acelerar compositor, FX, transiciones, Pan/Crop, 3D y color en GPU (wgpu)"
 }

@@ -237,6 +237,11 @@ pub fn apply_motion_3d_mat(f: &Frame, mat: &Mat4, cam_x_px: f32, conv_z_px: f32)
     let Some(inv) = invert3(homography_from_mat4(mat, wf, hf, cam_x_px, conv_z_px)) else {
         return out;
     };
+    if let Some(gpu_out) =
+        super::gpu::try_homography(f, w, h, inv, [1.0, 1.0], [wf * 0.5, hf * 0.5], 0)
+    {
+        return gpu_out;
+    }
     out.px
         .par_chunks_mut(w.max(1))
         .enumerate()

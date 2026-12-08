@@ -306,6 +306,28 @@ pub fn warp_frame_to_quad(src: &Frame, dst_quad: PlanarQuad, w: usize, h: usize)
     let hf = h as f32;
     let sw = src.w as f32;
     let sh = src.h as f32;
+    let iw = 1.0 / f64::from(wf);
+    let ih = 1.0 / f64::from(hf);
+    let h_px = [
+        [
+            (inv_h[0] * iw) as f32,
+            (inv_h[1] * ih) as f32,
+            inv_h[2] as f32,
+        ],
+        [
+            (inv_h[3] * iw) as f32,
+            (inv_h[4] * ih) as f32,
+            inv_h[5] as f32,
+        ],
+        [
+            (inv_h[6] * iw) as f32,
+            (inv_h[7] * ih) as f32,
+            inv_h[8] as f32,
+        ],
+    ];
+    if let Some(gpu_out) = super::gpu::try_homography(src, w, h, h_px, [sw, sh], [0.0, 0.0], 2) {
+        return gpu_out;
+    }
 
     out.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         let ny = (f64::from(y as f32) + 0.5) / f64::from(hf);

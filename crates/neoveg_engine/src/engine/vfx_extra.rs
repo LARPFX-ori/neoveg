@@ -182,6 +182,11 @@ pub(crate) fn apply_with_fps(
                 l / neutral[1].max(1e-3),
                 l / neutral[2].max(1e-3),
             ];
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [gain[0], gain[1], gain[2], a];
+            if super::gpu::try_color_op(f, 9, gp, None) {
+                return true;
+            }
             map_color(f, |x| {
                 let c = [x[0] * gain[0], x[1] * gain[1], x[2] * gain[2]];
                 mix3(x, c, a)
@@ -190,6 +195,16 @@ pub(crate) fn apply_with_fps(
         FxKind::ColorBalance => {
             let (cr, mg, yb) = (g(v, 0, 0.0), g(v, 1, 0.0), g(v, 2, 0.0));
             let keep = g(v, 3, 1.0) > 0.5;
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [
+                cr * 0.25,
+                mg * 0.25,
+                yb * 0.25,
+                if keep { 1.0 } else { 0.0 },
+            ];
+            if super::gpu::try_color_op(f, 10, gp, None) {
+                return true;
+            }
             map_color(f, |x| {
                 let mut c = [x[0] + cr * 0.25, x[1] + mg * 0.25, x[2] + yb * 0.25];
                 if keep {
@@ -201,6 +216,11 @@ pub(crate) fn apply_with_fps(
         }
         FxKind::SaturationAdjust => {
             let (all, lo, hi) = (g(v, 0, 1.0), g(v, 1, 1.0), g(v, 2, 1.0));
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [all, lo, hi, 0.0];
+            if super::gpu::try_color_op(f, 11, gp, None) {
+                return true;
+            }
             map_color(f, |x| {
                 let l = luma(x).clamp(0.0, 1.0);
                 let s = all * (lo + (hi - lo) * smoothstep(0.0, 1.0, l));
@@ -213,6 +233,13 @@ pub(crate) fn apply_with_fps(
                 [g(v, 3, 0.0), g(v, 4, 1.0), g(v, 5, 0.0)],
                 [g(v, 6, 0.0), g(v, 7, 0.0), g(v, 8, 1.0)],
             ];
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [m[0][0], m[0][1], m[0][2], 0.0];
+            gp[2] = [m[1][0], m[1][1], m[1][2], 0.0];
+            gp[3] = [m[2][0], m[2][1], m[2][2], 0.0];
+            if super::gpu::try_color_op(f, 12, gp, None) {
+                return true;
+            }
             map_color(f, |x| {
                 [
                     m[0][0] * x[0] + m[0][1] * x[1] + m[0][2] * x[2],
@@ -225,6 +252,13 @@ pub(crate) fn apply_with_fps(
             let dark = [g(v, 0, 0.0), g(v, 1, 0.0), g(v, 2, 0.3)];
             let light = [g(v, 3, 1.0), g(v, 4, 0.9), g(v, 5, 0.6)];
             let a = g(v, 6, 1.0);
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [dark[0], dark[1], dark[2], 0.0];
+            gp[2] = [light[0], light[1], light[2], 0.0];
+            gp[3] = [a, 0.0, 0.0, 0.0];
+            if super::gpu::try_color_op(f, 13, gp, None) {
+                return true;
+            }
             map_color(f, |x| {
                 let l = luma(x).clamp(0.0, 1.0);
                 mix3(x, mix3(dark, light, l), a)
@@ -232,6 +266,11 @@ pub(crate) fn apply_with_fps(
         }
         FxKind::Threshold => {
             let (thr, soft) = (g(v, 0, 0.5), g(v, 1, 0.02));
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [thr, soft, 0.0, 0.0];
+            if super::gpu::try_color_op(f, 14, gp, None) {
+                return true;
+            }
             map_color(f, |x| {
                 let k = smoothstep(thr - soft, thr + soft, luma(x));
                 [k; 3]
@@ -243,6 +282,9 @@ pub(crate) fn apply_with_fps(
             let r = (rad / 100.0 * hf).max(0.5);
             let mut blur = f.clone();
             gaussian(&mut blur, r, r);
+            if super::gpu::try_fx_combine(f, &blur, 10, [amt, thr, 0.0, 0.0]) {
+                return true;
+            }
             f.px.par_iter_mut()
                 .zip(blur.px.par_iter())
                 .for_each(|(p, b)| {
