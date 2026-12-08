@@ -3523,5 +3523,8 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Acelerar compositor, FX, transiciones, Pan/Crop, 3D y color en GPU (wgpu)",
   "Mapa de deslocamento": "Mapa de desplazamiento",
   "Mapa de altura": "Mapa de altura",
-  "Mapa de relevo": "Mapa de relieve"
+  "Mapa de relevo": "Mapa de relieve",
+  "Fixar curvas": "Fijar curvas",
+  "Mantém as curvas RGB e HSL à vista em todas as seções.": "Mantiene las curvas RGB y HSL visibles en todas las secciones.",
+  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "Arrastre los puntos para ajustar (clic en zona vacía para añadir; botón derecho elimina). Ctrl+rueda: zoom; botón central: mover; doble clic: tamaño normal."
 }

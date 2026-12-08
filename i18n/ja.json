@@ -3523,5 +3523,8 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)",
   "Mapa de deslocamento": "ディスプレイスメント マップ",
   "Mapa de altura": "ハイト マップ",
-  "Mapa de relevo": "バンプ マップ"
+  "Mapa de relevo": "バンプ マップ",
+  "Fixar curvas": "カーブを固定",
+  "Mantém as curvas RGB e HSL à vista em todas as seções.": "すべてのセクションで RGB と HSL のカーブを表示したままにします。",
+  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "点をドラッグして調整 (空き領域をクリックで追加、右クリックで削除)。Ctrl+ホイール: ズーム、中ボタン: 移動、ダブルクリック: 標準サイズ。"
 }

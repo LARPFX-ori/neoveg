@@ -3523,5 +3523,8 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "使用 GPU 加速合成器、特效、转场、平移/裁剪、3D 与调色 (wgpu)",
   "Mapa de deslocamento": "置换贴图",
   "Mapa de altura": "高度图",
-  "Mapa de relevo": "凹凸贴图"
+  "Mapa de relevo": "凹凸贴图",
+  "Fixar curvas": "固定曲线",
+  "Mantém as curvas RGB e HSL à vista em todas as seções.": "在所有部分中保持 RGB 和 HSL 曲线可见。",
+  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "拖动点进行调整（单击空白处添加；右键删除）。Ctrl+滚轮：缩放；中键：平移；双击：正常大小。"
 }
