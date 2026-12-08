@@ -3520,5 +3520,10 @@
   "Automática": "Automatique",
   "Esquerda para direita (LTR)": "De gauche à droite (LTR)",
   "Direita para esquerda (RTL)": "De droite à gauche (RTL)",
-  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accélérer le compositeur, les effets, transitions, Pan/Crop, 3D et couleur sur GPU (wgpu)"
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accélérer le compositeur, les effets, transitions, Pan/Crop, 3D et couleur sur GPU (wgpu)",
+  "Iniciar prévia": "Démarrer l'aperçu",
+  "Parar prévia": "Arrêter l'aperçu",
+  "Prévia automática: tocar o arquivo ao selecioná-lo": "Aperçu automatique : lire le fichier à sa sélection",
+  "Este arquivo não tem áudio para a prévia.": "Ce fichier n'a pas d'audio à prévisualiser.",
+  "Prévia falhou: {err}": "Échec de l'aperçu : {err}"
 }

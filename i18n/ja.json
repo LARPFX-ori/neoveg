@@ -3520,5 +3520,10 @@
   "Automática": "自動",
   "Esquerda para direita (LTR)": "左から右 (LTR)",
   "Direita para esquerda (RTL)": "右から左 (RTL)",
-  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)"
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)",
+  "Iniciar prévia": "プレビュー開始",
+  "Parar prévia": "プレビュー停止",
+  "Prévia automática: tocar o arquivo ao selecioná-lo": "自動プレビュー: 選択したファイルを再生",
+  "Este arquivo não tem áudio para a prévia.": "このファイルにはプレビューする音声がありません。",
+  "Prévia falhou: {err}": "プレビューに失敗しました: {err}"
 }

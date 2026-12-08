@@ -150,6 +150,8 @@ pub enum PlaceTarget {
 
 pub enum LoadMsg {
     Imported(media::Imported, Option<PlaceTarget>),
+    /// Áudio decodificado para a prévia do Explorer (fora do projeto).
+    ExplorerPreview(PathBuf, Result<Option<Arc<media::AudioData>>, String>),
     Reloaded(Id, Result<media::Imported, String>),
     /// Projeto aninhado editado em aba, remontado para o projeto principal.
     NestedRebuilt(Box<crate::doc_tabs::NestedRebuilt>),
@@ -2845,6 +2847,77 @@ impl App {
 
     /// Abre arquivos do disco no Trimmer: entram na Mídia do Projeto, sem
     /// criar eventos, e o último abre no Trimmer quando terminar de carregar.
+    /// Prévia do Explorer: decodifica o áudio do arquivo em segundo plano,
+    /// sem pô-lo no projeto, e toca pelo canal de prévia (o do Trimmer).
+    /// shortcut: só o áudio; o vídeo na Prévia de Vídeo fica para quando pedirem.
+    pub(crate) fn explorer_preview_start(&mut self, path: PathBuf) {
+        self.explorer_preview_stop();
+        self.explorer_ui.previewing = Some(path.clone());
+        let tx = self.loader_tx.clone();
+        let spawned = crate::util::spawn("prévia do explorer", move || {
+            let r = media::import_file(&path)
+                .map(|i| i.entry.audio)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(LoadMsg::ExplorerPreview(path, r));
+        });
+        if let Err(e) = spawned {
+            self.explorer_ui.previewing = None;
+            self.set_status(e);
+        }
+    }
+
+    pub(crate) fn explorer_preview_stop(&mut self) {
+        self.explorer_ui.previewing = None;
+        let Some(id) = self.explorer_ui.preview_id.take() else {
+            return;
+        };
+        let mut s = util::lock(&self.audio.shared);
+        if s.trimmer_audio.as_ref().is_some_and(|t| t.media_id == id) {
+            s.trimmer_audio = None;
+        }
+        s.audio.remove(&id);
+    }
+
+    pub(crate) fn explorer_preview_ready(
+        &mut self,
+        path: PathBuf,
+        r: Result<Option<Arc<media::AudioData>>, String>,
+    ) {
+        // outra seleção ou Parar chegaram antes: descarta
+        if self.explorer_ui.previewing.as_ref() != Some(&path) {
+            return;
+        }
+        let lang = self.lang();
+        let audio = match r {
+            Ok(Some(a)) => a,
+            Ok(None) => {
+                self.explorer_ui.previewing = None;
+                self.set_status(tr(lang, "Este arquivo não tem áudio para a prévia."));
+                return;
+            }
+            Err(e) => {
+                self.explorer_ui.previewing = None;
+                self.set_status(tr_args(lang, "Prévia falhou: {err}", &[("err", &e)]));
+                return;
+            }
+        };
+        if self.is_playing() {
+            self.stop(true);
+        }
+        self.trimmer.playing = false;
+        let id = new_id();
+        self.explorer_ui.preview_id = Some(id);
+        let mut s = util::lock(&self.audio.shared);
+        s.audio.insert(id, audio);
+        s.trimmer_audio = Some(neoveg_engine::playback::TrimmerAudioPlayback {
+            media_id: id,
+            pos: 0,
+            loop_range: None,
+            playing: true,
+            speed: 1.0,
+        });
+    }
+
     pub(crate) fn open_paths_in_trimmer(&mut self, paths: Vec<PathBuf>) {
         for p in paths {
             if media::is_supported(&p) {
@@ -2941,6 +3014,7 @@ impl App {
                     self.maybe_offer_large_import(id);
                 }
                 LoadMsg::NestedRebuilt(r) => self.apply_nested_rebuilt(*r),
+                LoadMsg::ExplorerPreview(path, r) => self.explorer_preview_ready(path, r),
                 LoadMsg::Reloaded(id, r) => match r {
                     Ok(imp) => self.apply_reloaded(id, imp),
                     Err(e) => {

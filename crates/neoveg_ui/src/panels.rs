@@ -287,6 +287,12 @@ pub struct ExplorerState {
     pub sort_col: ExplorerSortCol,
     pub sort_asc: bool,
     pub selected: Option<PathBuf>,
+    /// *Prévia automática*: tocar o arquivo ao selecioná-lo (VEGAS Pro, p. 45).
+    pub auto_preview: bool,
+    /// Arquivo cuja prévia foi pedida (a decodificação roda em segundo plano).
+    pub previewing: Option<PathBuf>,
+    /// Id do áudio da prévia no mixer (não é mídia do projeto).
+    pub preview_id: Option<Id>,
 }
 
 impl Default for ExplorerState {
@@ -303,6 +309,9 @@ impl Default for ExplorerState {
             sort_col: ExplorerSortCol::Name,
             sort_asc: true,
             selected: None,
+            auto_preview: false,
+            previewing: None,
+            preview_id: None,
         }
     }
 }
@@ -2581,6 +2590,8 @@ impl App {
         let mut pending_trimmer: Vec<PathBuf> = Vec::new();
         let dbl_trimmer = self.prefs.double_click_loads_trimmer;
         let mut pending_open_proj: Option<PathBuf> = None;
+        let selected_before = self.explorer_ui.selected.clone();
+        let mut preview_req: Option<bool> = None;
 
         // Barra superior: Voltar, Avançar, Acima, Favorito ★, Árvore, Lista/Detalhes e Filtro (p. 45)
         ui.horizontal_wrapped(|ui| {
@@ -2671,6 +2682,43 @@ impl App {
                 {
                     self.explorer_ui.view_mode = mode;
                     self.explorer_ui.details_view = mode == ExplorerViewMode::Details;
+                }
+            }
+            ui.separator();
+            // Prévia do arquivo selecionado, sem importar (VEGAS Pro, p. 45)
+            let sel_file = self
+                .explorer_ui
+                .selected
+                .as_ref()
+                .is_some_and(|p| p.is_file() && crate::media::is_supported(p));
+            if ui
+                .add_enabled(sel_file, egui::Button::new("▶").small())
+                .on_hover_text(tr(lang, "Iniciar prévia"))
+                .clicked()
+            {
+                preview_req = Some(true);
+            }
+            if ui
+                .add_enabled(
+                    self.explorer_ui.previewing.is_some(),
+                    egui::Button::new("■").small(),
+                )
+                .on_hover_text(tr(lang, "Parar prévia"))
+                .clicked()
+            {
+                preview_req = Some(false);
+            }
+            if ui
+                .selectable_label(self.explorer_ui.auto_preview, tr(lang, "Auto"))
+                .on_hover_text(tr(
+                    lang,
+                    "Prévia automática: tocar o arquivo ao selecioná-lo",
+                ))
+                .clicked()
+            {
+                self.explorer_ui.auto_preview = !self.explorer_ui.auto_preview;
+                if !self.explorer_ui.auto_preview {
+                    preview_req = Some(false);
                 }
             }
             ui.separator();
@@ -3350,6 +3398,27 @@ impl App {
             });
         });
 
+        if self.explorer_ui.auto_preview
+            && self.explorer_ui.selected != selected_before
+            && preview_req.is_none()
+        {
+            preview_req = Some(true);
+        }
+        match preview_req {
+            Some(true) => {
+                let file = self
+                    .explorer_ui
+                    .selected
+                    .clone()
+                    .filter(|p| p.is_file() && crate::media::is_supported(p));
+                match file {
+                    Some(p) => self.explorer_preview_start(p),
+                    None => self.explorer_preview_stop(),
+                }
+            }
+            Some(false) => self.explorer_preview_stop(),
+            None => {}
+        }
         if let Some(p) = pending_nav {
             let mut cur = self.explorer_dir.clone();
             self.explorer_ui.navigate(&mut cur, p);

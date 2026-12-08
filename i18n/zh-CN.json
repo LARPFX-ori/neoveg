@@ -3520,5 +3520,10 @@
   "Automática": "自动",
   "Esquerda para direita (LTR)": "从左到右 (LTR)",
   "Direita para esquerda (RTL)": "从右到左 (RTL)",
-  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "使用 GPU 加速合成器、特效、转场、平移/裁剪、3D 与调色 (wgpu)"
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "使用 GPU 加速合成器、特效、转场、平移/裁剪、3D 与调色 (wgpu)",
+  "Iniciar prévia": "开始预览",
+  "Parar prévia": "停止预览",
+  "Prévia automática: tocar o arquivo ao selecioná-lo": "自动预览：选中文件时播放",
+  "Este arquivo não tem áudio para a prévia.": "此文件没有可预览的音频。",
+  "Prévia falhou: {err}": "预览失败：{err}"
 }
