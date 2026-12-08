@@ -3447,5 +3447,13 @@
   "Atualizar lista de arquivos": "ファイル一覧を更新",
   "Graves": "低域",
   "Agudos": "高域",
-  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "ポイントをドラッグして周波数とゲインを調整、ダブルクリックでゲインをリセット"
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "ポイントをドラッグして周波数とゲインを調整、ダブルクリックでゲインをリセット",
+  "Modo de reamostragem": "リサンプリングモード",
+  "Reamostragem inteligente": "スマートリサンプリング",
+  "Mesclar quadros (forçar)": "フレームブレンド強制",
+  "Desativar reamostragem": "リサンプリング無効",
+  "Fluxo óptico (câmera lenta)": "オプティカルフロー (スローモーション)",
+  "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "4点プレーナートラッキング (拡大縮小/回転/遠近)",
+  "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "遠近コーナーピン (4点) を適用",
+  "Limpar fixação planar (Corner Pin)": "プレーナーコーナーピンを解除"
 }
