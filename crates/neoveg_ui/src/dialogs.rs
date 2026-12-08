@@ -5217,7 +5217,8 @@ impl App {
         crate::dialog_window::DialogWindow::new(tr(lang, "Mídia gerada"))
             .id(egui::Id::new("gen_editor_win"))
             .open(&mut open)
-            .default_width(420.0)
+            .default_width(480.0)
+            .min_width(440.0)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.screen_rect().center())
             .show(ctx, |ui| match &mut spec {
@@ -5294,23 +5295,30 @@ impl App {
                         });
                         ui.end_row();
                         ui.label(tr(lang, "Direção do texto"));
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(
-                                &mut t.direction,
-                                TextDirection::Auto,
-                                tr(lang, "Automática"),
-                            );
-                            ui.selectable_value(
-                                &mut t.direction,
-                                TextDirection::Ltr,
-                                tr(lang, "Esquerda para direita (LTR)"),
-                            );
-                            ui.selectable_value(
-                                &mut t.direction,
-                                TextDirection::Rtl,
-                                tr(lang, "Direita para esquerda (RTL)"),
-                            );
-                        });
+                        let dir_label = match t.direction {
+                            TextDirection::Auto => tr(lang, "Automática"),
+                            TextDirection::Ltr => tr(lang, "Esquerda para direita (LTR)"),
+                            TextDirection::Rtl => tr(lang, "Direita para esquerda (RTL)"),
+                        };
+                        egui::ComboBox::from_id_salt("gen_text_dir")
+                            .selected_text(dir_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut t.direction,
+                                    TextDirection::Auto,
+                                    tr(lang, "Automática"),
+                                );
+                                ui.selectable_value(
+                                    &mut t.direction,
+                                    TextDirection::Ltr,
+                                    tr(lang, "Esquerda para direita (LTR)"),
+                                );
+                                ui.selectable_value(
+                                    &mut t.direction,
+                                    TextDirection::Rtl,
+                                    tr(lang, "Direita para esquerda (RTL)"),
+                                );
+                            });
                         ui.end_row();
                         ui.label(tr(lang, "Posição X / Y"));
                         ui.horizontal(|ui| {
@@ -6679,7 +6687,8 @@ impl App {
         crate::dialog_window::DialogWindow::new(tr(lang, "Atalhos de teclado"))
             .id(egui::Id::new("shortcuts_win"))
             .open(&mut open)
-            .default_width(640.0)
+            .default_width(720.0)
+            .min_width(640.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(tr(lang, "Filtrar:"));
@@ -6707,78 +6716,76 @@ impl App {
                 }
                 ui.separator();
                 let filter = self.dlg.shortcut_filter.trim().to_lowercase();
-                egui::ScrollArea::vertical()
-                    .max_height(400.0)
-                    .show(ui, |ui| {
-                        egui::Grid::new("sc_dyn")
-                            .striped(true)
-                            .num_columns(4)
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new(tr(lang, "Menu / Comando")).strong());
-                                ui.label(egui::RichText::new(tr(lang, "Atalho ativo")).strong());
-                                ui.label("");
-                                ui.label("");
-                                ui.end_row();
-                                for cmd in COMMANDS {
-                                    let sc_text = resolved_shortcut(cmd, &self.prefs.shortcuts)
-                                        .map(|s| s.format_in(lang))
-                                        .unwrap_or_else(|| "-".into());
-                                    let menu_l = cmd.menu_path_in(lang);
-                                    let lbl_l = cmd.label_in(lang);
-                                    if !filter.is_empty() {
-                                        let m_loc = menu_l.to_lowercase();
-                                        let l_loc = lbl_l.to_lowercase();
-                                        let m = cmd.menu_path.to_lowercase();
-                                        let l = cmd.label.to_lowercase();
-                                        let id_l = cmd.id.to_lowercase();
-                                        let s = sc_text.to_lowercase();
-                                        if !m_loc.contains(&filter)
-                                            && !l_loc.contains(&filter)
-                                            && !m.contains(&filter)
-                                            && !l.contains(&filter)
-                                            && !id_l.contains(&filter)
-                                            && !s.contains(&filter)
-                                        {
-                                            continue;
-                                        }
-                                    }
-                                    ui.label(&menu_l)
-                                        .on_hover_text(format!("{} ({})", lbl_l, cmd.id));
-                                    ui.label(egui::RichText::new(sc_text).monospace());
-                                    let waiting = self.dlg.capturing_shortcut == Some(cmd.id);
-                                    if ui
-                                        .small_button(if waiting {
-                                            tr(lang, "Aguardando...")
-                                        } else {
-                                            tr(lang, "Gravar")
-                                        })
-                                        .clicked()
+                egui::ScrollArea::both().max_height(400.0).show(ui, |ui| {
+                    egui::Grid::new("sc_dyn")
+                        .striped(true)
+                        .num_columns(4)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(tr(lang, "Menu / Comando")).strong());
+                            ui.label(egui::RichText::new(tr(lang, "Atalho ativo")).strong());
+                            ui.label("");
+                            ui.label("");
+                            ui.end_row();
+                            for cmd in COMMANDS {
+                                let sc_text = resolved_shortcut(cmd, &self.prefs.shortcuts)
+                                    .map(|s| s.format_in(lang))
+                                    .unwrap_or_else(|| "-".into());
+                                let menu_l = cmd.menu_path_in(lang);
+                                let lbl_l = cmd.label_in(lang);
+                                if !filter.is_empty() {
+                                    let m_loc = menu_l.to_lowercase();
+                                    let l_loc = lbl_l.to_lowercase();
+                                    let m = cmd.menu_path.to_lowercase();
+                                    let l = cmd.label.to_lowercase();
+                                    let id_l = cmd.id.to_lowercase();
+                                    let s = sc_text.to_lowercase();
+                                    if !m_loc.contains(&filter)
+                                        && !l_loc.contains(&filter)
+                                        && !m.contains(&filter)
+                                        && !l.contains(&filter)
+                                        && !id_l.contains(&filter)
+                                        && !s.contains(&filter)
                                     {
-                                        self.dlg.capturing_shortcut = Some(cmd.id);
+                                        continue;
                                     }
-                                    if ui.small_button(tr(lang, "Limpar")).clicked() {
-                                        self.dlg.capturing_shortcut = None;
-                                        self.prefs.shortcuts.insert(cmd.id.to_string(), None);
-                                        let _ = self.prefs.save();
-                                    }
-                                    ui.end_row();
                                 }
-                            });
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(tr(lang, "Gestos de mouse na timeline:")).strong(),
-                        );
-                        egui::Grid::new("sc_mouse")
-                            .striped(true)
-                            .num_columns(2)
-                            .show(ui, |ui| {
-                                for (k, d) in MOUSE_HINTS {
-                                    ui.label(egui::RichText::new(tr(lang, k)).monospace());
-                                    ui.label(tr(lang, d));
-                                    ui.end_row();
+                                ui.label(&menu_l)
+                                    .on_hover_text(format!("{} ({})", lbl_l, cmd.id));
+                                ui.label(egui::RichText::new(sc_text).monospace());
+                                let waiting = self.dlg.capturing_shortcut == Some(cmd.id);
+                                if ui
+                                    .small_button(if waiting {
+                                        tr(lang, "Aguardando...")
+                                    } else {
+                                        tr(lang, "Gravar")
+                                    })
+                                    .clicked()
+                                {
+                                    self.dlg.capturing_shortcut = Some(cmd.id);
                                 }
-                            });
-                    });
+                                if ui.small_button(tr(lang, "Limpar")).clicked() {
+                                    self.dlg.capturing_shortcut = None;
+                                    self.prefs.shortcuts.insert(cmd.id.to_string(), None);
+                                    let _ = self.prefs.save();
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(tr(lang, "Gestos de mouse na timeline:")).strong(),
+                    );
+                    egui::Grid::new("sc_mouse")
+                        .striped(true)
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            for (k, d) in MOUSE_HINTS {
+                                ui.label(egui::RichText::new(tr(lang, k)).monospace());
+                                ui.label(tr(lang, d));
+                                ui.end_row();
+                            }
+                        });
+                });
             });
         if !open {
             self.dlg.capturing_shortcut = None;
@@ -7009,7 +7016,7 @@ impl App {
                                                 pref_path: &pref_path_text,
                                                 layout_dir: &layout_dir_text,
                                                 label_w: if form_w >= 390.0 {
-                                                    (form_w * 0.40).clamp(145.0, 225.0)
+                                                    (form_w * 0.34).clamp(130.0, 185.0)
                                                 } else {
                                                     0.0
                                                 },
@@ -7037,7 +7044,7 @@ impl App {
             );
 
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 if ui
                     .button(tr(lang, "Restaurar padrões"))
                     .on_hover_text(tr(
@@ -7049,6 +7056,7 @@ impl App {
                     reset_defaults = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
                     if ui.button(tr(lang, "Cancelar")).clicked() {
                         cancel_close = true;
                     }
@@ -7274,8 +7282,6 @@ impl App {
         };
         let def_w = 560.0_f32.min(max_w);
         let def_h = 460.0_f32.min(max_h);
-        let extra_wrap = if def_w < 440.0 { 26.0 } else { 0.0 };
-        let scroll_max_h = (def_h - 96.0 - extra_wrap).max(90.0);
 
         crate::dialog_window::DialogWindow::new(tr(lang, "Editar > Propriedades > Layout"))
             .id(egui::Id::new("edit_layout_win"))
@@ -7286,9 +7292,11 @@ impl App {
             .default_size([def_w, def_h])
             .max_size([max_w, max_h])
             .show(ctx, |ui| {
+                let scroll_max_h = (ui.available_height() - 38.0).max(120.0);
                 egui::ScrollArea::vertical()
                     .id_salt("edit_layout_scroll")
                     .max_height(scroll_max_h)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let avail_w = ui.available_width().max(220.0);
                         let wide = avail_w >= 460.0;
@@ -7957,21 +7965,18 @@ fn prefs_ro_row(
 }
 
 fn prefs_indented(ui: &mut egui::Ui, label_w: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
-    if label_w > 1.0 {
-        let indent = label_w + ui.spacing().item_spacing.x;
-        let max_inner = (ui.available_width() - indent).max(120.0);
-        ui.horizontal(|ui| {
+    let indent = if label_w > 1.0 { 12.0 } else { 0.0 };
+    let max_inner = (ui.available_width() - indent).max(120.0);
+    ui.horizontal(|ui| {
+        if indent > 0.0 {
             ui.add_space(indent);
-            ui.vertical(|ui| {
-                ui.set_max_width(max_inner);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                add_contents(ui);
-            });
+        }
+        ui.vertical(|ui| {
+            ui.set_max_width(max_inner);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            add_contents(ui);
         });
-    } else {
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-        add_contents(ui);
-    }
+    });
 }
 
 fn prefs_group_box(
@@ -8218,6 +8223,7 @@ fn prefs_general(
             let mut cur_lang = draft.lang();
             prefs_row(ui, inner_lw, tr(lang, "Idioma ativo:"), |ui| {
                 egui::ComboBox::from_id_salt("prefs_language_combo")
+                    .height(280.0)
                     .selected_text(cur_lang.display_option(lang))
                     .show_ui(ui, |ui| {
                         for l in Language::ALL {
