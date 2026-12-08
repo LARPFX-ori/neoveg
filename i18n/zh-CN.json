@@ -3522,5 +3522,8 @@
   "Direita para esquerda (RTL)": "从右到左 (RTL)",
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "使用 GPU 加速合成器、特效、转场、平移/裁剪、3D 与调色 (wgpu)",
   "Efeitos de mídia...": "媒体效果...",
-  "Efeitos de mídia — {name}": "媒体效果 — {name}"
+  "Efeitos de mídia — {name}": "媒体效果 — {name}",
+  "Mapa de deslocamento": "置换贴图",
+  "Mapa de altura": "高度图",
+  "Mapa de relevo": "凹凸贴图"
 }

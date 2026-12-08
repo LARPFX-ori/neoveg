@@ -1416,6 +1416,51 @@ pub struct SavedFxChainItemPref {
     pub fx_kind: String,
     pub enabled: bool,
     pub values: Vec<f32>,
+    /// Animação de cada parâmetro (paralelo a `values`): o pacote leva os
+    /// quadros-chave, como os *filter packages* com animação do VEGAS Pro.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub anim: Vec<SavedParamAnim>,
+}
+
+/// Máximo de quadros-chave por parâmetro num pacote (arquivo hostil, §0.4).
+pub const MAX_FX_CHAIN_KEYS: usize = 4096;
+
+/// Quadros-chave de um parâmetro num pacote de efeitos (tempo local ao efeito).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedParamAnim {
+    pub keys: Vec<(crate::time::Ticks, f32)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<Curve>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub eases: Vec<Option<crate::ease::KeyEase>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bypassed: bool,
+}
+
+impl SavedParamAnim {
+    /// Tira quadros-chave inválidos e deixa os tempos em ordem e sem repetir.
+    fn sanitize(&mut self) {
+        let mut rows: Vec<_> = self
+            .keys
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k.1.is_finite() && k.0 >= crate::time::Ticks::ZERO)
+            .take(MAX_FX_CHAIN_KEYS)
+            .map(|(i, k)| {
+                (
+                    *k,
+                    self.curves.get(i).copied(),
+                    self.eases.get(i).copied().flatten(),
+                )
+            })
+            .collect();
+        rows.sort_by_key(|r| r.0 .0);
+        rows.dedup_by_key(|r| r.0 .0);
+        self.keys = rows.iter().map(|r| r.0).collect();
+        self.curves = rows.iter().map(|r| r.1.unwrap_or_default()).collect();
+        self.eases = rows.iter().map(|r| r.2).collect();
+    }
 }
 
 /// Cadeia/pacote reutilizável de efeitos de vídeo ou áudio.
@@ -1445,6 +1490,8 @@ impl SavedFxChainPref {
                     *v = 0.0;
                 }
             }
+            it.anim.truncate(it.values.len());
+            it.anim.iter_mut().for_each(SavedParamAnim::sanitize);
             true
         });
         !self.items.is_empty()
@@ -1968,6 +2015,54 @@ impl Preferences {
         let tmp = p.with_extension("tmp");
         std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod fx_chain_anim_tests {
+    use super::*;
+    use crate::time::Ticks;
+
+    /// Pacote vindo de arquivo: quadro-chave NaN, negativo ou repetido sai, a
+    /// ordem é refeita e curvas e Bézier acompanham cada quadro-chave.
+    #[test]
+    fn animacao_do_pacote_e_saneada() {
+        let t = Ticks::from_raw;
+        let mut c = SavedFxChainPref {
+            name: "Pulso".into(),
+            audio: false,
+            items: vec![SavedFxChainItemPref {
+                fx_kind: "Sepia".into(),
+                enabled: true,
+                values: vec![0.5],
+                anim: vec![
+                    SavedParamAnim {
+                        keys: vec![
+                            (t(900), 1.0),
+                            (t(-5), 0.0),
+                            (t(100), f32::NAN),
+                            (t(0), 0.2),
+                            (t(900), 0.3),
+                        ],
+                        curves: vec![Curve::Fast, Curve::Slow],
+                        ..Default::default()
+                    },
+                    SavedParamAnim::default(),
+                ],
+            }],
+        };
+        assert!(c.sanitize());
+        let it = &c.items[0];
+        // anim não passa do número de valores
+        assert_eq!(it.anim.len(), 1);
+        assert_eq!(it.anim[0].keys, vec![(t(0), 0.2), (t(900), 1.0)]);
+        assert_eq!(it.anim[0].curves, vec![Curve::default(), Curve::Fast]);
+        assert_eq!(it.anim[0].eases, vec![None, None]);
+        // pacote antigo, sem animação, continua lendo
+        let old: SavedFxChainItemPref =
+            serde_json::from_str(r#"{"fx_kind":"Sepia","enabled":true,"values":[0.5]}"#)
+                .expect("lê");
+        assert!(old.anim.is_empty());
     }
 }
 

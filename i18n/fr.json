@@ -3522,5 +3522,8 @@
   "Direita para esquerda (RTL)": "De droite à gauche (RTL)",
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accélérer le compositeur, les effets, transitions, Pan/Crop, 3D et couleur sur GPU (wgpu)",
   "Efeitos de mídia...": "Effets de média...",
-  "Efeitos de mídia — {name}": "Effets de média — {name}"
+  "Efeitos de mídia — {name}": "Effets de média — {name}",
+  "Mapa de deslocamento": "Carte de déplacement",
+  "Mapa de altura": "Carte de hauteur",
+  "Mapa de relevo": "Carte de relief"
 }

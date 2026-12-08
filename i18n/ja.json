@@ -3522,5 +3522,8 @@
   "Direita para esquerda (RTL)": "右から左 (RTL)",
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)",
   "Efeitos de mídia...": "メディア FX...",
-  "Efeitos de mídia — {name}": "メディア FX — {name}"
+  "Efeitos de mídia — {name}": "メディア FX — {name}",
+  "Mapa de deslocamento": "ディスプレイスメント マップ",
+  "Mapa de altura": "ハイト マップ",
+  "Mapa de relevo": "バンプ マップ"
 }

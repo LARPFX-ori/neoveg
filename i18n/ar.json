@@ -3522,5 +3522,8 @@
   "Direita para esquerda (RTL)": "من اليمين إلى اليسار (RTL)",
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "تسريع التركيب والمؤثرات والانتقالات والتحريك/القص و3D والألوان على GPU (wgpu)",
   "Efeitos de mídia...": "Media FX...",
-  "Efeitos de mídia — {name}": "Media FX — {name}"
+  "Efeitos de mídia — {name}": "Media FX — {name}",
+  "Mapa de deslocamento": "Displacement Map",
+  "Mapa de altura": "Height Map",
+  "Mapa de relevo": "Bump Map"
 }

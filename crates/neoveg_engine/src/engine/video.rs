@@ -356,8 +356,10 @@ fn blend_channel(mode: BlendMode, cb: f32, cs: f32) -> f32 {
             }
         }
         BlendMode::DifferenceSquared => (cb - cs) * (cb - cs),
-        // tratado em `blend`: não mistura cor, só tira alfa do fundo
-        BlendMode::Cut => cb,
+        // tratados em `blend`: não misturam cor pixel a pixel
+        BlendMode::Cut | BlendMode::DisplacementMap | BlendMode::HeightMap | BlendMode::BumpMap => {
+            cb
+        }
     }
 }
 
@@ -365,6 +367,10 @@ fn blend_channel(mode: BlendMode, cb: f32, cs: f32) -> f32 {
 pub fn blend(dst: &mut Frame, top: &Frame, mode: BlendMode, opacity: f32) {
     let op = opacity.clamp(0.0, 1.0);
     if op <= 0.0 {
+        return;
+    }
+    if mode.is_map() {
+        apply_map(dst, top, mode, op);
         return;
     }
     if super::gpu::try_blend(dst, top, mode, op) {
@@ -405,6 +411,73 @@ pub fn blend(dst: &mut Frame, top: &Frame, mode: BlendMode, opacity: f32) {
             o[3] = sa + da * (1.0 - sa);
             *d = o;
         });
+}
+
+/// Brilho (0..1) do mapa no pixel; onde o mapa é transparente vale cinza
+/// médio (nada se move nem acende).
+fn map_luma(top: &Frame, x: usize, y: usize) -> f32 {
+    let x = x.min(top.w.saturating_sub(1));
+    let y = y.min(top.h.saturating_sub(1));
+    let Some(p) = top.px.get(y * top.w + x) else {
+        return 0.5;
+    };
+    // pré-multiplicado: a luma já vem vezes alfa; o resto é cinza médio
+    let l = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    let v = l + 0.5 * (1.0 - p[3]);
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+/// Modos *Custom* do VEGAS (Displacement, Height e Bump Map): `top` é o mapa
+/// e `dst` (os filhos, ou o fundo) é deformado ou iluminado por ele.
+/// shortcut: intensidade fixa (5% da largura, luz no alto à esquerda) e
+/// amostra do vizinho mais próximo; dar parâmetros quando alguém pedir.
+fn apply_map(dst: &mut Frame, top: &Frame, mode: BlendMode, op: f32) {
+    let (w, h) = (dst.w, dst.h);
+    if w == 0 || h == 0 || top.w != w || top.h != h || dst.px.len() != w * h {
+        return;
+    }
+    let src = dst.px.clone();
+    let amount = 0.05 * w as f32 * op;
+    let sample = |x: f32, y: f32| -> [f32; 4] {
+        let cl = |v: f32, n: usize| {
+            if v.is_finite() {
+                v.round().clamp(0.0, (n - 1) as f32) as usize
+            } else {
+                0
+            }
+        };
+        src.get(cl(y, h) * w + cl(x, w))
+            .copied()
+            .unwrap_or([0.0; 4])
+    };
+    dst.px.par_iter_mut().enumerate().for_each(|(i, d)| {
+        let (x, y) = (i % w, i / w);
+        // inclinação do relevo (diferença central)
+        let gx = map_luma(top, x + 1, y) - map_luma(top, x.saturating_sub(1), y);
+        let gy = map_luma(top, x, y + 1) - map_luma(top, x, y.saturating_sub(1));
+        match mode {
+            BlendMode::DisplacementMap => {
+                // claro: a imagem sobe e vai à esquerda (pega o pixel da direita-baixo)
+                let off = (map_luma(top, x, y) - 0.5) * 2.0 * amount;
+                *d = sample(x as f32 + off, y as f32 + off);
+            }
+            BlendMode::HeightMap => {
+                *d = sample(x as f32 + gx * amount * 4.0, y as f32 + gy * amount * 4.0);
+            }
+            _ => {
+                // luz do alto à esquerda: rampa virada para ela acende
+                let shade = (1.0 - (gx + gy) * 4.0 * op).clamp(0.0, 2.0);
+                let a = d[3];
+                for c in d.iter_mut().take(3) {
+                    *c = (*c * shade).min(a);
+                }
+            }
+        }
+    });
 }
 
 /// Alfa de um evento considerando opacidade do evento, envelope de opacidade e fades,
@@ -1622,6 +1695,63 @@ mod blend_modes_tests {
         for m in BlendMode::ALL {
             assert_eq!(BlendMode::from_id(m.id()), m);
         }
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    fn ramp(w: usize, h: usize) -> Frame {
+        let mut f = Frame::new(w, h);
+        for (i, p) in f.px.iter_mut().enumerate() {
+            let v = (i % w) as f32 / (w - 1) as f32;
+            *p = [v, v, v, 1.0];
+        }
+        f
+    }
+
+    fn flat(w: usize, h: usize, v: f32, a: f32) -> Frame {
+        let mut f = Frame::new(w, h);
+        for p in f.px.iter_mut() {
+            *p = [v * a, v * a, v * a, a];
+        }
+        f
+    }
+
+    /// Custom Map do VEGAS: cinza médio ou mapa transparente não mexe; claro
+    /// puxa a imagem; o relevo escurece a rampa virada contra a luz.
+    #[test]
+    fn mapas_de_deslocamento_altura_e_relevo() {
+        let (w, h) = (40, 4);
+        for mode in [
+            BlendMode::DisplacementMap,
+            BlendMode::HeightMap,
+            BlendMode::BumpMap,
+        ] {
+            for map in [flat(w, h, 0.5, 1.0), flat(w, h, 0.9, 0.0)] {
+                let mut d = ramp(w, h);
+                blend(&mut d, &map, mode, 1.0);
+                assert_eq!(d.px, ramp(w, h).px, "{mode:?} com mapa neutro");
+            }
+        }
+        // branco: cada pixel pega o de 2 px (5% de 40) à direita e abaixo
+        let mut d = ramp(w, h);
+        blend(
+            &mut d,
+            &flat(w, h, 1.0, 1.0),
+            BlendMode::DisplacementMap,
+            1.0,
+        );
+        assert_eq!(d.px[10], ramp(w, h).px[2 * w + 12]);
+        // relevo que sobe para a direita fica contra a luz da esquerda
+        let mut d = flat(w, h, 0.5, 1.0);
+        blend(&mut d, &ramp(w, h), BlendMode::BumpMap, 1.0);
+        assert!(d.px[w + 10][0] < 0.5 && d.px[w + 10][3] == 1.0);
+        // mapa de outro tamanho não mexe nem entra em pânico
+        let mut d = ramp(w, h);
+        blend(&mut d, &flat(3, 3, 1.0, 1.0), BlendMode::HeightMap, 1.0);
+        assert_eq!(d.px, ramp(w, h).px);
     }
 }
 
