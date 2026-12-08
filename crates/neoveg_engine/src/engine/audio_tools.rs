@@ -695,7 +695,7 @@ fn onset_envelope(ev: &Event, audio: &AudioData) -> Option<(Vec<f32>, Ticks)> {
     let mut rms = Vec::with_capacity((end - start) / win + 1);
     let (mut acc, mut n) = (0.0_f64, 0usize);
     for b in audio.blocks(start, end, 8192) {
-        for fr in b.chunks_exact(2) {
+        for fr in b.as_chunks::<2>().0 {
             let m = f64::from(0.5 * (fr[0] + fr[1]));
             if m.is_finite() {
                 acc += m * m;
@@ -856,7 +856,7 @@ pub fn sync_selected_by_audio(
         }
         for e in ids {
             if let Some(ev) = session.project.event_mut(e) {
-                ev.start = ev.start + delta;
+                ev.start += delta;
             }
         }
         res.moved += 1;
@@ -938,21 +938,26 @@ mod tests {
                 skipped: 1
             }
         );
-        let start = |id| sess.project.event(id).map(|e| e.start).unwrap_or_default();
+        let start =
+            |s: &EditorSession, id| s.project.event(id).map(|e| e.start).unwrap_or_default();
         let want = Ticks::from_millis_i64(23_200);
         assert!(
-            start(ids[1]).abs_diff(want) <= Ticks::from_millis_i64(10),
+            start(&sess, ids[1]).abs_diff(want) <= Ticks::from_millis_i64(10),
             "{:?}",
-            start(ids[1])
+            start(&sess, ids[1])
         );
-        assert_eq!(start(v_id), start(ids[1]), "o vídeo agrupado acompanha");
         assert_eq!(
-            start(ids[2]),
+            start(&sess, v_id),
+            start(&sess, ids[1]),
+            "o vídeo agrupado acompanha"
+        );
+        assert_eq!(
+            start(&sess, ids[2]),
             Ticks::from_secs_i64(20),
             "sem correspondência"
         );
         assert!(sess.undo());
-        assert_eq!(start(ids[1]), Ticks::from_secs_i64(20));
+        assert_eq!(start(&sess, ids[1]), Ticks::from_secs_i64(20));
         // menos de dois eventos: nada acontece
         sess.sel_events.clear();
         assert_eq!(
