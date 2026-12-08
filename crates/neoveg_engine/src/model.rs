@@ -4747,6 +4747,39 @@ pub struct TransitionSpec {
     pub softness: f32,
 }
 
+/// Modo de reamostragem temporal de um evento de vídeo (VEGAS Pro: Smart / Force / Disable / Optical Flow).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VideoResampleMode {
+    #[default]
+    Smart,
+    ForceBlend,
+    Disable,
+    OpticalFlow,
+}
+
+impl VideoResampleMode {
+    pub const ALL: [Self; 4] = [
+        Self::Smart,
+        Self::ForceBlend,
+        Self::Disable,
+        Self::OpticalFlow,
+    ];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Smart
+    }
+
+    pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
+        let pt = match self {
+            Self::Smart => "Reamostragem inteligente",
+            Self::ForceBlend => "Mesclar quadros (forçar)",
+            Self::Disable => "Desativar reamostragem",
+            Self::OpticalFlow => "Fluxo óptico (câmera lenta)",
+        };
+        neoveg_common::tr(lang, pt)
+    }
+}
+
 /// Remapeamento de canais estéreo de um evento de áudio (manual do VEGAS Pro:
 /// menu de contexto *Canais* / `AudioEvent.Channels` na Scripting API).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -4898,6 +4931,12 @@ pub struct Event {
     /// Remapeamento de canais estéreo de eventos de áudio (`ChannelRemapping`).
     #[serde(default, skip_serializing_if = "AudioChannelMode::is_default")]
     pub audio_channels: AudioChannelMode,
+    /// Modo de reamostragem temporal em câmera lenta / alteração de taxa de quadros.
+    #[serde(default, skip_serializing_if = "VideoResampleMode::is_default")]
+    pub resample_mode: VideoResampleMode,
+    /// Quadros-chave de fixação planar 4 pontos (*Corner Pin* por homografia).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planar_pin: Vec<crate::engine::planar_track::PlanarTrackKey>,
 }
 
 /// Um take de um evento: a mídia, onde ela começa e o nome do take.
@@ -4955,6 +4994,8 @@ impl Event {
             envelopes: vec![],
             is_adjustment: false,
             audio_channels: AudioChannelMode::Both,
+            resample_mode: VideoResampleMode::Smart,
+            planar_pin: Vec::new(),
         }
     }
 
@@ -5000,6 +5041,8 @@ impl Event {
             envelopes: vec![],
             is_adjustment: true,
             audio_channels: AudioChannelMode::Both,
+            resample_mode: VideoResampleMode::Smart,
+            planar_pin: Vec::new(),
         }
     }
 

@@ -6705,6 +6705,169 @@ impl EditorSession {
         Ok(n_keys)
     }
 
+    /// Rastreamento planar de 4 pontos (homografia / escala / rotação).
+    /// Quando `perspective_pin == true` em um evento de destino, grava
+    /// quadros-chave `PlanarTrackKey` em `Event::planar_pin` (*Corner Pin* 4 pontos).
+    /// Caso contrário, decompõe o quadrilátero em translação, escala e rotação
+    /// para Pan/Crop ou Movimento da Trilha.
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_event_planar_4pt(
+        &mut self,
+        media: &MediaCache,
+        src_ev_id: Id,
+        target_event_id: Option<Id>,
+        target_track_id: Option<Id>,
+        initial_quad: crate::engine::planar_track::PlanarQuad,
+        perspective_pin: bool,
+        invert_motion: bool,
+        step_frames: usize,
+    ) -> Result<usize> {
+        use crate::engine::planar_track::{
+            quad_to_motion_delta, track_planar_quad, PlanarTrackKey,
+        };
+        let Some((src_ti, src_ei)) = self.project.find_event(src_ev_id) else {
+            return Err(NeovegError::InvalidInput(
+                "evento de origem inválido para rastreamento".into(),
+            ));
+        };
+        let src_ev = self.project.tracks[src_ti].events[src_ei].clone();
+        let Some(src_media) = self.project.media(src_ev.media_id).cloned() else {
+            return Err(NeovegError::InvalidInput(
+                "mídia de origem indisponível".into(),
+            ));
+        };
+        if !src_media.has_video {
+            return Err(NeovegError::InvalidInput(
+                "rastreamento de movimento requer evento com vídeo".into(),
+            ));
+        }
+
+        let fd = self
+            .project
+            .settings
+            .frame_dur()
+            .max(Ticks::from_millis_i64(1));
+        let total_frames = ((src_ev.length.0 / fd.0).max(1)) as usize;
+        let auto_step = total_frames.div_ceil(180).max(1);
+        let step = step_frames.max(auto_step).min(total_frames.max(1));
+
+        let base_quad = initial_quad.sanitized();
+        let mut cur_quad = base_quad;
+        let mut keys: Vec<PlanarTrackKey> = vec![PlanarTrackKey {
+            t: Ticks::ZERO,
+            quad: base_quad,
+        }];
+        let mut prev_img = src_ev
+            .media_time(src_ev.start, src_media.duration)
+            .and_then(|mt| media.video_frame_for_quality(&src_media, mt, 128, 72, true));
+
+        let mut frame_i = step;
+        while frame_i <= total_frames && keys.len() < 240 {
+            let local_t = Ticks::from_raw((frame_i as i64).saturating_mul(fd.0))
+                .min(Ticks::from_raw(src_ev.length.0.saturating_sub(1)).max(Ticks::ZERO));
+            let abs_t = src_ev.start + local_t;
+            if let Some(mt) = src_ev.media_time(abs_t, src_media.duration) {
+                if let Some(cur_img) = media.video_frame_for_quality(&src_media, mt, 128, 72, true)
+                {
+                    if let Some(ref prev) = prev_img {
+                        cur_quad = track_planar_quad(prev, &cur_img, cur_quad);
+                    }
+                    keys.push(PlanarTrackKey {
+                        t: local_t,
+                        quad: cur_quad,
+                    });
+                    prev_img = Some(cur_img);
+                }
+            }
+            frame_i += step;
+        }
+        if keys.len() < 2 {
+            keys.push(PlanarTrackKey {
+                t: src_ev.length,
+                quad: cur_quad,
+            });
+        }
+
+        let sign = if invert_motion { -1.0_f32 } else { 1.0_f32 };
+        let tol = fd.div_i64(2);
+        self.checkpoint();
+        if let Some(tr_id) = target_track_id {
+            let Some(ti) = self.project.track_index(tr_id) else {
+                return Err(NeovegError::InvalidInput(
+                    "trilha de destino inexistente".into(),
+                ));
+            };
+            let base = self.project.tracks[ti].motion.eval(src_ev.start);
+            self.project.tracks[ti].motion.keys.clear();
+            for k in &keys {
+                let (dx, dy, sx, sy, ang) = quad_to_motion_delta(base_quad, k.quad);
+                self.project.tracks[ti].motion.set(
+                    src_ev.start + k.t,
+                    MotionKey {
+                        x: (base.x + dx * sign).clamp(-1.5, 1.5),
+                        y: (base.y + dy * sign).clamp(-1.5, 1.5),
+                        scale_x: (base.scale_x * sx).clamp(0.1, 4.0),
+                        scale_y: (base.scale_y * sy).clamp(0.1, 4.0),
+                        rot: base.rot + ang * sign,
+                        ..base.clone()
+                    },
+                    tol,
+                );
+            }
+        } else {
+            let dst_id = target_event_id.unwrap_or(src_ev_id);
+            let Some(dst_ev) = self.project.event_mut(dst_id) else {
+                return Err(NeovegError::InvalidInput(
+                    "evento de destino inexistente".into(),
+                ));
+            };
+            if perspective_pin {
+                dst_ev.planar_pin = keys.clone();
+            } else {
+                let base = dst_ev.pan_crop.eval(Ticks::ZERO);
+                dst_ev.pan_crop.keys.clear();
+                for k in &keys {
+                    let (dx, dy, sx, sy, ang) = quad_to_motion_delta(base_quad, k.quad);
+                    let avg_s = (0.5 * (sx + sy)).max(0.1);
+                    dst_ev.pan_crop.set(
+                        k.t,
+                        PanCropKey {
+                            cx: (base.cx + dx * sign).clamp(-1.0, 2.0),
+                            cy: (base.cy + dy * sign).clamp(-1.0, 2.0),
+                            size: (base.size / avg_s).clamp(0.05, 4.0),
+                            rot: base.rot + ang * sign,
+                            ..base.clone()
+                        },
+                        tol,
+                    );
+                }
+            }
+        }
+        let n_keys = keys.len();
+        self.changed();
+        self.set_status(format!(
+            "Rastreamento planar 4 pontos aplicado ({n_keys} quadros-chave)."
+        ));
+        Ok(n_keys)
+    }
+
+    /// Remove a fixação planar 4 pontos (*Corner Pin*) de um evento de vídeo.
+    pub fn clear_event_planar_pin(&mut self, event_id: Id) -> bool {
+        let has_pin = self
+            .project
+            .event(event_id)
+            .is_some_and(|e| !e.planar_pin.is_empty());
+        if !has_pin {
+            return false;
+        }
+        self.checkpoint();
+        if let Some(ev) = self.project.event_mut(event_id) {
+            ev.planar_pin.clear();
+        }
+        self.changed();
+        true
+    }
+
     /// Aplica os efeitos de áudio de eventos selecionados fora de tempo real (WAV),
     /// adicionando o resultado como *take* ativo e desativando os plug-ins em tempo real (p. 940).
     pub fn apply_audio_fx_non_realtime(

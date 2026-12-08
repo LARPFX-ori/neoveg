@@ -6,6 +6,7 @@ pub mod audio_tools;
 pub mod fx_preview;
 pub mod loudness;
 pub mod motion3d;
+pub mod planar_track;
 pub mod scene_detect;
 pub mod surround;
 pub mod transition;
