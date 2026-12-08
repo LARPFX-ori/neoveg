@@ -3455,5 +3455,13 @@
   "Fluxo óptico (câmera lenta)": "Optischer Fluss (Zeitlupe)",
   "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "4-Punkt-Planar-Tracking (Skalierung / Rotation / Perspektive)",
   "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "Perspektiv-Corner-Pin (4 Punkte) anwenden",
-  "Limpar fixação planar (Corner Pin)": "Planaren Corner-Pin entfernen"
+  "Limpar fixação planar (Corner Pin)": "Planaren Corner-Pin entfernen",
+  "Italiano": "Italienisch",
+  "Chinês simplificado": "Chinesisch (vereinfacht)",
+  "Árabe": "Arabisch",
+  "Hebraico": "Hebräisch",
+  "Direção do texto": "Textrichtung",
+  "Automática": "Automatisch",
+  "Esquerda para direita (LTR)": "Von links nach rechts (LTR)",
+  "Direita para esquerda (RTL)": "Von rechts nach links (RTL)"
 }

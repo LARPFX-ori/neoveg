@@ -1650,9 +1650,14 @@ fn format_recent_mtime(path: &Path, lang: Language) -> String {
     let dt: DateTime<Local> = DateTime::<Local>::from(modified);
     match lang {
         Language::En => dt.format("%Y-%m-%d %I:%M %p").to_string(),
-        Language::Ja => dt.format("%Y/%m/%d %H:%M").to_string(),
+        Language::Ja | Language::ZhCn => dt.format("%Y/%m/%d %H:%M").to_string(),
         Language::De => dt.format("%d.%m.%Y %H:%M").to_string(),
-        Language::PtBr | Language::Es | Language::Fr => dt.format("%d/%m/%Y %H:%M").to_string(),
+        Language::PtBr
+        | Language::Es
+        | Language::Fr
+        | Language::It
+        | Language::Ar
+        | Language::He => dt.format("%d/%m/%Y %H:%M").to_string(),
     }
 }
 

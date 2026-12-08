@@ -3319,6 +3319,18 @@ pub enum TextAlign {
     Right,
 }
 
+/// Direção de base do parágrafo para títulos e legendas (UAX #9 + shaping árabe).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum TextDirection {
+    /// Detecta automaticamente com base no primeiro caractere forte (Unicode BiDi).
+    #[default]
+    Auto,
+    /// Esquerda para a direita (LTR).
+    Ltr,
+    /// Direita para a esquerda (RTL — Árabe, Hebraico).
+    Rtl,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TextSpec {
@@ -3350,6 +3362,9 @@ pub struct TextSpec {
     /// Largura máxima para quebra automática de linha (% da largura do quadro).
     #[serde(default = "default_wrap_width")]
     pub wrap_width: f32,
+    /// Direção de leitura do texto (automática, LTR ou RTL).
+    #[serde(default)]
+    pub direction: TextDirection,
 }
 
 fn default_wrap_width() -> f32 {
@@ -3376,6 +3391,7 @@ impl Default for TextSpec {
             tracking: 0.0,
             wrap: false,
             wrap_width: default_wrap_width(),
+            direction: TextDirection::Auto,
         }
     }
 }

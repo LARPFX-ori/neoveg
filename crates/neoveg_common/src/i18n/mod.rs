@@ -1,15 +1,19 @@
 //! Internacionalização e localização (i18n / l10n) do Neoveg.
 //!
-//! Suporta seis idiomas completos carregados a partir dos arquivos JSON em
+//! Suporta dez idiomas completos carregados a partir dos arquivos JSON em
 //! `i18n/*.json` (embutidos no binário e com suporte opcional a sobrescrita em
-//! disco em tempo de execução), com proteção total contra entradas hostis
-//! (AGENTS.md §0):
+//! disco em tempo de execução), com suporte a idiomas da direita para a esquerda
+//! (RTL) e proteção total contra entradas hostis (AGENTS.md §0):
 //! - Português (Brasil) (`pt-BR`, padrão)
 //! - Inglês (`en`)
 //! - Espanhol (`es`)
 //! - Francês (`fr`)
 //! - Alemão (`de`)
 //! - Japonês (`ja`)
+//! - Italiano (`it`)
+//! - Chinês simplificado (`zh-CN`)
+//! - Árabe (`ar`, RTL)
+//! - Hebraico (`he`, RTL)
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -37,26 +41,53 @@ pub enum Language {
     De,
     #[serde(rename = "ja", alias = "ja-JP", alias = "ja_JP", alias = "jp")]
     Ja,
+    #[serde(rename = "it", alias = "it-IT", alias = "it_IT")]
+    It,
+    #[serde(
+        rename = "zh-CN",
+        alias = "zh",
+        alias = "zh_CN",
+        alias = "zh-Hans",
+        alias = "zh-SG"
+    )]
+    ZhCn,
+    #[serde(rename = "ar", alias = "ar-SA", alias = "ar-EG", alias = "ar_SA")]
+    Ar,
+    #[serde(rename = "he", alias = "he-IL", alias = "he_IL", alias = "iw")]
+    He,
 }
 
-const EMBEDDED_JSON: [(Language, &str); 6] = [
+const EMBEDDED_JSON: [(Language, &str); 10] = [
     (Language::PtBr, include_str!("../../../../i18n/pt-BR.json")),
     (Language::En, include_str!("../../../../i18n/en.json")),
     (Language::Es, include_str!("../../../../i18n/es.json")),
     (Language::Fr, include_str!("../../../../i18n/fr.json")),
     (Language::De, include_str!("../../../../i18n/de.json")),
     (Language::Ja, include_str!("../../../../i18n/ja.json")),
+    (Language::It, include_str!("../../../../i18n/it.json")),
+    (Language::ZhCn, include_str!("../../../../i18n/zh-CN.json")),
+    (Language::Ar, include_str!("../../../../i18n/ar.json")),
+    (Language::He, include_str!("../../../../i18n/he.json")),
 ];
 
 impl Language {
-    pub const ALL: [Language; 6] = [
+    pub const ALL: [Language; 10] = [
         Language::PtBr,
         Language::En,
         Language::Es,
         Language::Fr,
         Language::De,
         Language::Ja,
+        Language::It,
+        Language::ZhCn,
+        Language::Ar,
+        Language::He,
     ];
+
+    /// Retorna `true` para idiomas com escrita da direita para a esquerda (RTL).
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Language::Ar | Language::He)
+    }
 
     /// Código BCP-47 canônico persistido em `preferencias.json` e `--lang`.
     pub const fn code(self) -> &'static str {
@@ -67,6 +98,10 @@ impl Language {
             Language::Fr => "fr",
             Language::De => "de",
             Language::Ja => "ja",
+            Language::It => "it",
+            Language::ZhCn => "zh-CN",
+            Language::Ar => "ar",
+            Language::He => "he",
         }
     }
 
@@ -79,6 +114,10 @@ impl Language {
             Language::Fr => "FR",
             Language::De => "DE",
             Language::Ja => "JA",
+            Language::It => "IT",
+            Language::ZhCn => "ZH",
+            Language::Ar => "AR",
+            Language::He => "HE",
         }
     }
 
@@ -91,6 +130,10 @@ impl Language {
             Language::Fr => "Français",
             Language::De => "Deutsch",
             Language::Ja => "日本語",
+            Language::It => "Italiano",
+            Language::ZhCn => "简体中文",
+            Language::Ar => "العربية",
+            Language::He => "עברית",
         }
     }
 
@@ -102,6 +145,10 @@ impl Language {
             Language::Fr => 3,
             Language::De => 4,
             Language::Ja => 5,
+            Language::It => 6,
+            Language::ZhCn => 7,
+            Language::Ar => 8,
+            Language::He => 9,
         }
     }
 
@@ -112,6 +159,10 @@ impl Language {
             3 => Language::Fr,
             4 => Language::De,
             5 => Language::Ja,
+            6 => Language::It,
+            7 => Language::ZhCn,
+            8 => Language::Ar,
+            9 => Language::He,
             _ => Language::PtBr,
         }
     }
@@ -125,6 +176,10 @@ impl Language {
             Language::Fr => "Francês",
             Language::De => "Alemão",
             Language::Ja => "Japonês",
+            Language::It => "Italiano",
+            Language::ZhCn => "Chinês simplificado",
+            Language::Ar => "Árabe",
+            Language::He => "Hebraico",
         };
         tr(ui_lang, pt)
     }
@@ -148,6 +203,15 @@ impl Language {
         }
         if trimmed == "日本語" {
             return Some(Language::Ja);
+        }
+        if matches!(trimmed, "简体中文" | "中文") {
+            return Some(Language::ZhCn);
+        }
+        if trimmed == "العربية" {
+            return Some(Language::Ar);
+        }
+        if trimmed == "עברית" {
+            return Some(Language::He);
         }
         // Remove sufixo POSIX (.UTF-8) se presente.
         let base = trimmed.split('.').next().unwrap_or(trimmed).trim();
@@ -245,6 +309,38 @@ impl Language {
         ) {
             return Some(Language::Ja);
         }
+        if matches!(
+            norm.as_str(),
+            "it" | "it-it" | "it-ch" | "italian" | "italiano" | "italien" | "italienisch"
+        ) {
+            return Some(Language::It);
+        }
+        if matches!(
+            norm.as_str(),
+            "zh" | "zh-cn"
+                | "zh-hans"
+                | "zh-sg"
+                | "chinese"
+                | "chines"
+                | "chinês"
+                | "chino"
+                | "chinois"
+                | "chinesisch"
+        ) {
+            return Some(Language::ZhCn);
+        }
+        if matches!(
+            norm.as_str(),
+            "ar" | "ar-sa" | "ar-eg" | "ar-ae" | "arabic" | "arabe" | "árabe" | "arabisch"
+        ) {
+            return Some(Language::Ar);
+        }
+        if matches!(
+            norm.as_str(),
+            "he" | "he-il" | "iw" | "hebrew" | "hebraico" | "hebreo" | "hébreu" | "hebräisch"
+        ) {
+            return Some(Language::He);
+        }
         None
     }
 
@@ -265,8 +361,24 @@ pub fn set_active_language(lang: Language) {
     ACTIVE_LANG.store(lang.as_u8(), Ordering::Relaxed);
 }
 
+/// Retorna `true` se `text` contiver ao menos um caractere fortemente RTL
+/// (faixas Unicode de hebraico e árabe, incluindo formas de apresentação).
+pub fn text_has_rtl(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x0590..=0x05FF
+                | 0x0600..=0x06FF
+                | 0x0750..=0x077F
+                | 0x08A0..=0x08FF
+                | 0xFB50..=0xFDFF
+                | 0xFE70..=0xFEFF
+        )
+    })
+}
+
 struct Catalog {
-    tables: [HashMap<String, String>; 6],
+    tables: [HashMap<String, String>; 10],
 }
 
 static CATALOG: OnceLock<Catalog> = OnceLock::new();
@@ -339,7 +451,7 @@ fn overlay_external_json(_lang: Language, _dst: &mut HashMap<String, String>) {}
 
 fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(|| {
-        let mut tables: [HashMap<String, String>; 6] = Default::default();
+        let mut tables: [HashMap<String, String>; 10] = Default::default();
         for &(lang, raw) in &EMBEDDED_JSON {
             let mut map = parse_json_catalog(raw).unwrap_or_default();
             overlay_external_json(lang, &mut map);
@@ -386,8 +498,9 @@ pub fn tr(lang: Language, pt: &str) -> &str {
     catalog().tables[idx].get(pt).map_or(pt, String::as_str)
 }
 
-/// Escolhe diretamente entre 6 strings fixas `[pt-BR, en, es, fr, de, ja]`.
-pub const fn pick(lang: Language, row: [&'static str; 6]) -> &'static str {
+/// Escolhe diretamente entre 10 strings fixas
+/// `[pt-BR, en, es, fr, de, ja, it, zh-CN, ar, he]`.
+pub const fn pick(lang: Language, row: [&'static str; 10]) -> &'static str {
     row[lang.as_u8() as usize]
 }
 
@@ -465,7 +578,7 @@ mod tests {
 
     #[test]
     fn language_codes_aliases_and_hostile_inputs() {
-        assert_eq!(Language::ALL.len(), 6);
+        assert_eq!(Language::ALL.len(), 10);
         for lang in Language::ALL {
             assert_eq!(Language::from_code(lang.code()), Some(lang));
             assert_eq!(
@@ -479,6 +592,18 @@ mod tests {
         assert_eq!(Language::from_code("de-AT"), Some(Language::De));
         assert_eq!(Language::from_code("fr_CA"), Some(Language::Fr));
         assert_eq!(Language::from_code("es-419"), Some(Language::Es));
+        assert_eq!(Language::from_code("it_IT.UTF-8"), Some(Language::It));
+        assert_eq!(Language::from_code("zh-Hans"), Some(Language::ZhCn));
+        assert_eq!(Language::from_code("ar_SA.UTF-8"), Some(Language::Ar));
+        assert_eq!(Language::from_code("he-IL"), Some(Language::He));
+        assert_eq!(Language::from_code("iw"), Some(Language::He));
+        assert!(Language::Ar.is_rtl());
+        assert!(Language::He.is_rtl());
+        assert!(!Language::PtBr.is_rtl());
+        assert!(!Language::ZhCn.is_rtl());
+        assert!(text_has_rtl("مرحبا بالعالم"));
+        assert!(text_has_rtl("שלום עולם"));
+        assert!(!text_has_rtl("Olá Neoveg 2026"));
         assert_eq!(Language::from_code(""), None);
         assert_eq!(Language::from_code("ja\0"), None);
         assert_eq!(Language::from_code(&"a".repeat(64)), None);

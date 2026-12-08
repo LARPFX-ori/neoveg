@@ -5141,6 +5141,25 @@ impl App {
                             );
                         });
                         ui.end_row();
+                        ui.label(tr(lang, "Direção do texto"));
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut t.direction,
+                                TextDirection::Auto,
+                                tr(lang, "Automática"),
+                            );
+                            ui.selectable_value(
+                                &mut t.direction,
+                                TextDirection::Ltr,
+                                tr(lang, "Esquerda para direita (LTR)"),
+                            );
+                            ui.selectable_value(
+                                &mut t.direction,
+                                TextDirection::Rtl,
+                                tr(lang, "Direita para esquerda (RTL)"),
+                            );
+                        });
+                        ui.end_row();
                         ui.label(tr(lang, "Posição X / Y"));
                         ui.horizontal(|ui| {
                             ui.add(egui::Slider::new(&mut t.x, 0.0..=1.0));

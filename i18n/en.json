@@ -3455,5 +3455,13 @@
   "Fluxo óptico (câmera lenta)": "Optical flow (slow motion)",
   "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "4-point planar tracking (scale / rotation / perspective)",
   "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "Apply perspective corner pin (4-point)",
-  "Limpar fixação planar (Corner Pin)": "Clear planar corner pin"
+  "Limpar fixação planar (Corner Pin)": "Clear planar corner pin",
+  "Italiano": "Italian",
+  "Chinês simplificado": "Simplified Chinese",
+  "Árabe": "Arabic",
+  "Hebraico": "Hebrew",
+  "Direção do texto": "Text direction",
+  "Automática": "Automatic",
+  "Esquerda para direita (LTR)": "Left-to-right (LTR)",
+  "Direita para esquerda (RTL)": "Right-to-left (RTL)"
 }

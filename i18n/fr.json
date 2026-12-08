@@ -3455,5 +3455,13 @@
   "Fluxo óptico (câmera lenta)": "Flux optique (ralenti)",
   "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "Suivi planaire 4 points (échelle / rotation / perspective)",
   "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "Appliquer l'épinglage en perspective (Corner Pin 4 points)",
-  "Limpar fixação planar (Corner Pin)": "Effacer l'épinglage planaire (Corner Pin)"
+  "Limpar fixação planar (Corner Pin)": "Effacer l'épinglage planaire (Corner Pin)",
+  "Italiano": "Italien",
+  "Chinês simplificado": "Chinois simplifié",
+  "Árabe": "Arabe",
+  "Hebraico": "Hébreu",
+  "Direção do texto": "Direction du texte",
+  "Automática": "Automatique",
+  "Esquerda para direita (LTR)": "De gauche à droite (LTR)",
+  "Direita para esquerda (RTL)": "De droite à gauche (RTL)"
 }
