@@ -3523,5 +3523,11 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accélérer le compositeur, les effets, transitions, Pan/Crop, 3D et couleur sur GPU (wgpu)",
   "Mapa de deslocamento": "Carte de déplacement",
   "Mapa de altura": "Carte de hauteur",
-  "Mapa de relevo": "Carte de relief"
+  "Mapa de relevo": "Carte de relief",
+  "Compassos e batidas": "Mesures et temps",
+  "Pés e quadros 16 mm (40 quadros/pé)": "Pieds et images 16 mm (40 i/p)",
+  "Pés e quadros 35 mm (16 quadros/pé)": "Pieds et images 35 mm (16 i/p)",
+  "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 i/s)",
+  "SMPTE EBU (25 qps)": "SMPTE EBU (25 i/s)",
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)"
 }

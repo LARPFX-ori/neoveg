@@ -3523,5 +3523,11 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "تسريع التركيب والمؤثرات والانتقالات والتحريك/القص و3D والألوان على GPU (wgpu)",
   "Mapa de deslocamento": "Displacement Map",
   "Mapa de altura": "Height Map",
-  "Mapa de relevo": "Bump Map"
+  "Mapa de relevo": "Bump Map",
+  "Compassos e batidas": "Measures & Beats",
+  "Pés e quadros 16 mm (40 quadros/pé)": "Feet & Frames 16mm (40 fpf)",
+  "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
+  "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
+  "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
 }
