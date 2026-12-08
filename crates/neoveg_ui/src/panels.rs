@@ -2385,12 +2385,13 @@ impl App {
             );
         }
 
+        let channels_locked = self.master_channels_locked;
         let slider = vegas_master_v_fader(
             ui,
             lay.fader,
             ui.id().with("master_bus_fader"),
             &mut self.project.master.volume_db,
-            self.master_channels_locked,
+            channels_locked,
             &theme,
         );
         if slider.drag_started() {

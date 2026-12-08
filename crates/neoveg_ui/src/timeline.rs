@@ -4410,7 +4410,6 @@ impl App {
                             want_checkpoint = true;
                         }
                         if r.double_clicked() {
-                            pct = 100.0;
                             t.opacity = 1.0;
                             changed_track = true;
                         } else if r.changed() {
