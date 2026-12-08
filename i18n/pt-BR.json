@@ -3525,5 +3525,8 @@
   "Parar prévia": "Parar prévia",
   "Prévia automática: tocar o arquivo ao selecioná-lo": "Prévia automática: tocar o arquivo ao selecioná-lo",
   "Este arquivo não tem áudio para a prévia.": "Este arquivo não tem áudio para a prévia.",
-  "Prévia falhou: {err}": "Prévia falhou: {err}"
+  "Prévia falhou: {err}": "Prévia falhou: {err}",
+  "Mapa de deslocamento": "Mapa de deslocamento",
+  "Mapa de altura": "Mapa de altura",
+  "Mapa de relevo": "Mapa de relevo"
 }

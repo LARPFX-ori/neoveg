@@ -3525,5 +3525,8 @@
   "Parar prévia": "Stop Preview",
   "Prévia automática: tocar o arquivo ao selecioná-lo": "Auto Preview: play the file when it is selected",
   "Este arquivo não tem áudio para a prévia.": "This file has no audio to preview.",
-  "Prévia falhou: {err}": "Preview failed: {err}"
+  "Prévia falhou: {err}": "Preview failed: {err}",
+  "Mapa de deslocamento": "Displacement Map",
+  "Mapa de altura": "Height Map",
+  "Mapa de relevo": "Bump Map"
 }

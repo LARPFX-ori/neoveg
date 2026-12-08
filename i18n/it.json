@@ -3525,5 +3525,8 @@
   "Parar prévia": "Ferma anteprima",
   "Prévia automática: tocar o arquivo ao selecioná-lo": "Anteprima automatica: riproduci il file quando viene selezionato",
   "Este arquivo não tem áudio para a prévia.": "Questo file non ha audio da ascoltare in anteprima.",
-  "Prévia falhou: {err}": "Anteprima non riuscita: {err}"
+  "Prévia falhou: {err}": "Anteprima non riuscita: {err}",
+  "Mapa de deslocamento": "Mappa di spostamento",
+  "Mapa de altura": "Mappa di altezza",
+  "Mapa de relevo": "Mappa di rilievo"
 }

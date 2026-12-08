@@ -3525,5 +3525,8 @@
   "Parar prévia": "停止预览",
   "Prévia automática: tocar o arquivo ao selecioná-lo": "自动预览：选中文件时播放",
   "Este arquivo não tem áudio para a prévia.": "此文件没有可预览的音频。",
-  "Prévia falhou: {err}": "预览失败：{err}"
+  "Prévia falhou: {err}": "预览失败：{err}",
+  "Mapa de deslocamento": "置换贴图",
+  "Mapa de altura": "高度图",
+  "Mapa de relevo": "凹凸贴图"
 }

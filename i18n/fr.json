@@ -3525,5 +3525,8 @@
   "Parar prévia": "Arrêter l'aperçu",
   "Prévia automática: tocar o arquivo ao selecioná-lo": "Aperçu automatique : lire le fichier à sa sélection",
   "Este arquivo não tem áudio para a prévia.": "Ce fichier n'a pas d'audio à prévisualiser.",
-  "Prévia falhou: {err}": "Échec de l'aperçu : {err}"
+  "Prévia falhou: {err}": "Échec de l'aperçu : {err}",
+  "Mapa de deslocamento": "Carte de déplacement",
+  "Mapa de altura": "Carte de hauteur",
+  "Mapa de relevo": "Carte de relief"
 }

@@ -3525,5 +3525,8 @@
   "Parar prévia": "プレビュー停止",
   "Prévia automática: tocar o arquivo ao selecioná-lo": "自動プレビュー: 選択したファイルを再生",
   "Este arquivo não tem áudio para a prévia.": "このファイルにはプレビューする音声がありません。",
-  "Prévia falhou: {err}": "プレビューに失敗しました: {err}"
+  "Prévia falhou: {err}": "プレビューに失敗しました: {err}",
+  "Mapa de deslocamento": "ディスプレイスメント マップ",
+  "Mapa de altura": "ハイト マップ",
+  "Mapa de relevo": "バンプ マップ"
 }

@@ -384,6 +384,8 @@ fn blend_mode_code(mode: BlendMode) -> u32 {
         BlendMode::Burn => 11,
         BlendMode::DifferenceSquared => 12,
         BlendMode::Cut => 13,
+        // mapas leem pixels vizinhos: só na CPU (`try_blend` recusa antes)
+        BlendMode::DisplacementMap | BlendMode::HeightMap | BlendMode::BumpMap => u32::MAX,
     }
 }
 
@@ -510,6 +512,9 @@ fn run_composite_op(dst: &mut Frame, top: &Frame, op_code: u32, param: f32) -> b
 }
 
 pub fn try_blend(dst: &mut Frame, top: &Frame, mode: BlendMode, opacity: f32) -> bool {
+    if mode.is_map() {
+        return false;
+    }
     run_composite_op(dst, top, blend_mode_code(mode), opacity)
 }
 
@@ -1780,7 +1785,7 @@ mod tests {
         let b = synth_frame(w, h, 0.6);
 
         // 1. Compositor: todos os 14 modos de mistura
-        for mode in BlendMode::ALL {
+        for mode in BlendMode::ALL.into_iter().filter(|m| !m.is_map()) {
             set_gpu_compositing_enabled(false);
             let mut cpu = a.clone();
             crate::engine::video::blend(&mut cpu, &b, mode, 0.75);
