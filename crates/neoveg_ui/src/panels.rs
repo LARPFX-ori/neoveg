@@ -7283,7 +7283,10 @@ impl TransitionCategory {
             | T::Cascade3D
             | T::Shuffle3D
             | T::WarpFlow
-            | T::Swap => TransitionCategory::ThreeD,
+            | T::Swap
+            | T::ZoomBlur
+            | T::WhipPanLeft
+            | T::WhipPanRight => TransitionCategory::ThreeD,
             T::PushLeft
             | T::PushRight
             | T::PushUp
@@ -7293,7 +7296,9 @@ impl TransitionCategory {
             | T::IrisOpen
             | T::IrisClose
             | T::BarnDoor
+            | T::BarnDoorVertical
             | T::SplitHorizontal
+            | T::SplitVertical
             | T::Portals => TransitionCategory::Reveals,
             T::WipeLeft
             | T::WipeRight
@@ -7304,13 +7309,21 @@ impl TransitionCategory {
             | T::Checker
             | T::StarWipe
             | T::DiagonalWipe
+            | T::LinearWipe
             | T::GradientWipe
             | T::VenetianBlinds
             | T::Spiral
             | T::Cascade => TransitionCategory::Wipes,
-            T::Dissolve | T::FadeThroughBlack | T::RandomDissolve | T::FlashWhite => {
-                TransitionCategory::Fades
-            }
+            T::Dissolve
+            | T::FadeThroughBlack
+            | T::FadeThroughWhite
+            | T::RandomDissolve
+            | T::FlashWhite
+            | T::FlashBlack
+            | T::CrossEffect
+            | T::AdditiveDissolve
+            | T::NonAdditiveDissolve
+            | T::PixelateDissolve => TransitionCategory::Fades,
             T::PagePeel | T::PageLoop | T::PageRoll => TransitionCategory::Pages,
         }
     }
