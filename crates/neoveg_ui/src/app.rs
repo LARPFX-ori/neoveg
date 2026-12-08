@@ -1386,6 +1386,44 @@ impl App {
         }
     }
 
+    /// *Desligar ao terminar a renderização*: grava a cópia de recuperação
+    /// (nada se perde se o programa for fechado pelo desligamento) e agenda
+    /// o desligamento com tempo para cancelar.
+    fn shutdown_after_render(&mut self) {
+        let lang = self.lang();
+        if self.any_doc_dirty() {
+            if let Err(e) = recovery::write_recovery_with_history(
+                &self.main_session().project,
+                self.prefs.autosave_history_copies,
+            ) {
+                // sem a cópia não desliga: o projeto aberto ficaria em risco
+                let err_s = e.to_string();
+                self.set_status(tr_args(
+                    lang,
+                    "Desligamento cancelado: a cópia de recuperação falhou ({err}).",
+                    &[("err", &err_s)],
+                ));
+                return;
+            }
+        }
+        let secs = neoveg_engine::power::SHUTDOWN_DELAY_SECS;
+        match neoveg_engine::power::schedule_shutdown(secs) {
+            Ok(()) => {
+                let secs_s = secs.to_string();
+                self.set_status(tr_args(
+                    lang,
+                    "O computador será desligado em {secs} s. Para cancelar: shutdown /a (Windows) ou shutdown -c (Linux).",
+                    &[("secs", &secs_s)],
+                ));
+            }
+            Err(e) => self.set_status(tr_args(
+                lang,
+                "Não foi possível desligar o computador: {err}",
+                &[("err", &e)],
+            )),
+        }
+    }
+
     /// Salvamento automático para recuperação após falha (§0.7), Live Save e Backups Avançados.
     fn autosave(&mut self) {
         if self.recovery_offer {
@@ -6269,6 +6307,9 @@ impl App {
                     )),
                 }
                 self.render_job = None;
+                if std::mem::take(&mut self.dlg.render_shutdown_when_done) && !failed && !canceled {
+                    self.shutdown_after_render();
+                }
                 if !failed && self.dlg.render_open_folder_when_done {
                     if let Some(dir) = ok_path.parent() {
                         if let Err(e) = crate::crash_report::open_folder(dir) {
