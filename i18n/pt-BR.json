@@ -3438,5 +3438,11 @@
   "Curvas HSL": "Curvas HSL",
   "Arraste na roda para ajustar cor; duplo clique zera": "Arraste na roda para ajustar cor; duplo clique zera",
   "Desvio padrão": "Desvio padrão",
-  "RGB + Luma": "RGB + Luma"
+  "RGB + Luma": "RGB + Luma",
+  "Mostrar/ocultar pastas": "Mostrar/ocultar pastas",
+  "Editar mídia gerada": "Editar mídia gerada",
+  "Atualizar lista de arquivos": "Atualizar lista de arquivos",
+  "Graves": "Graves",
+  "Agudos": "Agudos",
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho"
 }

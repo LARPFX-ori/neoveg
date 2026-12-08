@@ -3438,5 +3438,11 @@
   "Curvas HSL": "HSL-Kurven",
   "Arraste na roda para ajustar cor; duplo clique zera": "Im Rad ziehen, um Farbe anzupassen; Doppelklick setzt zurück",
   "Desvio padrão": "Std.-Abw.",
-  "RGB + Luma": "RGB + Luma"
+  "RGB + Luma": "RGB + Luma",
+  "Mostrar/ocultar pastas": "Bins ein-/ausblenden",
+  "Editar mídia gerada": "Generierte Medien bearbeiten",
+  "Atualizar lista de arquivos": "Dateiliste aktualisieren",
+  "Graves": "Tiefen",
+  "Agudos": "Höhen",
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Punkte ziehen für Frequenz und Pegel; Doppelklick setzt Pegel zurück"
 }

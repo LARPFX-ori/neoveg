@@ -3438,5 +3438,11 @@
   "Curvas HSL": "Courbes TSL",
   "Arraste na roda para ajustar cor; duplo clique zera": "Faites glisser sur la roue pour ajuster la couleur ; double-clic réinitialise",
   "Desvio padrão": "Écart-type",
-  "RGB + Luma": "RVB + Luma"
+  "RGB + Luma": "RVB + Luma",
+  "Mostrar/ocultar pastas": "Afficher/masquer les chutiers",
+  "Editar mídia gerada": "Modifier le média généré",
+  "Atualizar lista de arquivos": "Actualiser la liste des fichiers",
+  "Graves": "Graves",
+  "Agudos": "Aigus",
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "Faites glisser les points pour ajuster fréquence et gain ; double-clic réinitialise le gain"
 }

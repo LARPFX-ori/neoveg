@@ -3438,5 +3438,11 @@
   "Curvas HSL": "HSL カーブ",
   "Arraste na roda para ajustar cor; duplo clique zera": "ホイールをドラッグして色を調整（ダブルクリックでリセット）",
   "Desvio padrão": "標準偏差",
-  "RGB + Luma": "RGB + 輝度"
+  "RGB + Luma": "RGB + 輝度",
+  "Mostrar/ocultar pastas": "ビンの表示/非表示",
+  "Editar mídia gerada": "生成メディアを編集",
+  "Atualizar lista de arquivos": "ファイル一覧を更新",
+  "Graves": "低域",
+  "Agudos": "高域",
+  "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho": "ポイントをドラッグして周波数とゲインを調整、ダブルクリックでゲインをリセット"
 }
