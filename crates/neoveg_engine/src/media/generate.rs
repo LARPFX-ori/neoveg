@@ -1,7 +1,7 @@
 //! Geradores de mídia (Media Generators): cor sólida, gradientes, xadrez,
 //! barras de cor, ruído e títulos/texto com animação.
 
-use crate::model::{GenSpec, TextAlign, TextAnim, TextSpec};
+use crate::model::{GenSpec, TextAlign, TextAnim, TextDirection, TextSpec};
 use ab_glyph::{point, Font, FontArc, PxScale, ScaleFont};
 use image::RgbaImage;
 use std::collections::HashMap;
@@ -393,7 +393,151 @@ struct Laid {
     h: usize,
 }
 
-/// Processa quebra de linha inteligente (UAX #14) e reordenação bidirecional (UAX #9).
+/// Formas de apresentação B Unicode (`[isolada, final, inicial, medial]`) para
+/// letras árabes básicas (Clean Room conforme especificação pública Unicode U+0621..U+064A).
+/// `inicial` e `medial` são `None` para letras que se conectam apenas à direita.
+fn arabic_forms(c: char) -> Option<(char, char, Option<char>, Option<char>)> {
+    Some(match c {
+        '\u{0621}' => ('\u{FE80}', '\u{FE80}', None, None), // HAMZA
+        '\u{0622}' => ('\u{FE81}', '\u{FE82}', None, None), // ALEF WITH MADDA
+        '\u{0623}' => ('\u{FE83}', '\u{FE84}', None, None), // ALEF WITH HAMZA ABOVE
+        '\u{0624}' => ('\u{FE85}', '\u{FE86}', None, None), // WAW WITH HAMZA ABOVE
+        '\u{0625}' => ('\u{FE87}', '\u{FE88}', None, None), // ALEF WITH HAMZA BELOW
+        '\u{0626}' => ('\u{FE89}', '\u{FE8A}', Some('\u{FE8B}'), Some('\u{FE8C}')), // YEH WITH HAMZA
+        '\u{0627}' => ('\u{FE8D}', '\u{FE8E}', None, None),                         // ALEF
+        '\u{0628}' => ('\u{FE8F}', '\u{FE90}', Some('\u{FE91}'), Some('\u{FE92}')), // BEH
+        '\u{0629}' => ('\u{FE93}', '\u{FE94}', None, None),                         // TEH MARBUTA
+        '\u{062A}' => ('\u{FE95}', '\u{FE96}', Some('\u{FE97}'), Some('\u{FE98}')), // TEH
+        '\u{062B}' => ('\u{FE99}', '\u{FE9A}', Some('\u{FE9B}'), Some('\u{FE9C}')), // THEH
+        '\u{062C}' => ('\u{FE9D}', '\u{FE9E}', Some('\u{FE9F}'), Some('\u{FEA0}')), // JEEM
+        '\u{062D}' => ('\u{FEA1}', '\u{FEA2}', Some('\u{FEA3}'), Some('\u{FEA4}')), // HAH
+        '\u{062E}' => ('\u{FEA5}', '\u{FEA6}', Some('\u{FEA7}'), Some('\u{FEA8}')), // KHAH
+        '\u{062F}' => ('\u{FEA9}', '\u{FEAA}', None, None),                         // DAL
+        '\u{0630}' => ('\u{FEAB}', '\u{FEAC}', None, None),                         // THAL
+        '\u{0631}' => ('\u{FEAD}', '\u{FEAE}', None, None),                         // REH
+        '\u{0632}' => ('\u{FEAF}', '\u{FEB0}', None, None),                         // ZAIN
+        '\u{0633}' => ('\u{FEB1}', '\u{FEB2}', Some('\u{FEB3}'), Some('\u{FEB4}')), // SEEN
+        '\u{0634}' => ('\u{FEB5}', '\u{FEB6}', Some('\u{FEB7}'), Some('\u{FEB8}')), // SHEEN
+        '\u{0635}' => ('\u{FEB9}', '\u{FEBA}', Some('\u{FEBB}'), Some('\u{FEBC}')), // SAD
+        '\u{0636}' => ('\u{FEBD}', '\u{FEBE}', Some('\u{FEBF}'), Some('\u{FEC0}')), // DAD
+        '\u{0637}' => ('\u{FEC1}', '\u{FEC2}', Some('\u{FEC3}'), Some('\u{FEC4}')), // TAH
+        '\u{0638}' => ('\u{FEC5}', '\u{FEC6}', Some('\u{FEC7}'), Some('\u{FEC8}')), // ZAH
+        '\u{0639}' => ('\u{FEC9}', '\u{FECA}', Some('\u{FECB}'), Some('\u{FECC}')), // AIN
+        '\u{063A}' => ('\u{FECD}', '\u{FECE}', Some('\u{FECF}'), Some('\u{FED0}')), // GHAIN
+        '\u{0641}' => ('\u{FED1}', '\u{FED2}', Some('\u{FED3}'), Some('\u{FED4}')), // FEH
+        '\u{0642}' => ('\u{FED5}', '\u{FED6}', Some('\u{FED7}'), Some('\u{FED8}')), // QAF
+        '\u{0643}' => ('\u{FED9}', '\u{FEDA}', Some('\u{FEDB}'), Some('\u{FEDC}')), // KAF
+        '\u{0644}' => ('\u{FEDD}', '\u{FEDE}', Some('\u{FEDF}'), Some('\u{FEE0}')), // LAM
+        '\u{0645}' => ('\u{FEE1}', '\u{FEE2}', Some('\u{FEE3}'), Some('\u{FEE4}')), // MEEM
+        '\u{0646}' => ('\u{FEE5}', '\u{FEE6}', Some('\u{FEE7}'), Some('\u{FEE8}')), // NOON
+        '\u{0647}' => ('\u{FEE9}', '\u{FEEA}', Some('\u{FEEB}'), Some('\u{FEEC}')), // HEH
+        '\u{0648}' => ('\u{FEED}', '\u{FEEE}', None, None),                         // WAW
+        '\u{0649}' => ('\u{FEEF}', '\u{FEF0}', None, None),                         // ALEF MAKSURA
+        '\u{064A}' => ('\u{FEF1}', '\u{FEF2}', Some('\u{FEF3}'), Some('\u{FEF4}')), // YEH
+        _ => return None,
+    })
+}
+
+fn is_arabic_transparent(c: char) -> bool {
+    matches!(c as u32, 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED)
+}
+
+fn joins_left(c: char) -> bool {
+    c == '\u{0640}' // TATWEEL
+        || arabic_forms(c).is_some_and(|(_, _, init, _)| init.is_some())
+}
+
+fn joins_right(c: char) -> bool {
+    c == '\u{0640}' || (c != '\u{0621}' && arabic_forms(c).is_some())
+}
+
+fn lam_alef_ligature(alef: char, prev_joins_left: bool) -> Option<char> {
+    Some(match (alef, prev_joins_left) {
+        ('\u{0622}', false) => '\u{FEF5}',
+        ('\u{0622}', true) => '\u{FEF6}',
+        ('\u{0623}', false) => '\u{FEF7}',
+        ('\u{0623}', true) => '\u{FEF8}',
+        ('\u{0625}', false) => '\u{FEF9}',
+        ('\u{0625}', true) => '\u{FEFA}',
+        ('\u{0627}', false) => '\u{FEFB}',
+        ('\u{0627}', true) => '\u{FEFC}',
+        _ => return None,
+    })
+}
+
+/// Aplica modelagem contextual (shaping) para caracteres árabes, incluindo ligaduras
+/// `Lam-Alef`, preservando diacríticos e caracteres não-árabes inalterados.
+pub fn shape_arabic_contextual(input: &str) -> String {
+    if !input.chars().any(|c| matches!(c as u32, 0x0621..=0x064A)) {
+        return input.to_string();
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+
+    while i < len {
+        let Some(&c) = chars.get(i) else {
+            break;
+        };
+        let prev_non_trans = (0..i).rev().find_map(|idx| {
+            chars
+                .get(idx)
+                .copied()
+                .filter(|&ch| !is_arabic_transparent(ch))
+        });
+        let prev_left = prev_non_trans.is_some_and(joins_left);
+
+        // Ligadura obrigatória LAM + ALEF (ignorando marcas transparentes intermediárias)
+        if c == '\u{0644}' {
+            let mut next_idx = i + 1;
+            while next_idx < len
+                && chars
+                    .get(next_idx)
+                    .copied()
+                    .is_some_and(is_arabic_transparent)
+            {
+                next_idx += 1;
+            }
+            if let Some(lig) = chars
+                .get(next_idx)
+                .copied()
+                .and_then(|alef| lam_alef_ligature(alef, prev_left))
+            {
+                out.push(lig);
+                for &t in chars.get(i + 1..next_idx).unwrap_or(&[]) {
+                    out.push(t);
+                }
+                i = next_idx + 1;
+                continue;
+            }
+        }
+
+        if let Some((iso, fin, init, med)) = arabic_forms(c) {
+            let next_non_trans = ((i + 1)..len).find_map(|idx| {
+                chars
+                    .get(idx)
+                    .copied()
+                    .filter(|&ch| !is_arabic_transparent(ch))
+            });
+            let next_right = next_non_trans.is_some_and(joins_right);
+            let shaped = match (prev_left, next_right) {
+                (true, true) => med.unwrap_or(fin),
+                (true, false) => fin,
+                (false, true) => init.unwrap_or(iso),
+                (false, false) => iso,
+            };
+            out.push(shaped);
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Processa quebra de linha inteligente (UAX #14), shaping árabe e reordenação
+/// bidirecional (UAX #9) com direção automática.
 pub fn layout_text_lines(
     text: &str,
     font: &FontArc,
@@ -401,6 +545,28 @@ pub fn layout_text_lines(
     tracking_px: f32,
     wrap: bool,
     max_line_width_px: f32,
+) -> Vec<(String, f32)> {
+    layout_text_lines_directed(
+        text,
+        font,
+        scale,
+        tracking_px,
+        wrap,
+        max_line_width_px,
+        TextDirection::Auto,
+    )
+}
+
+/// Processa quebra de linha inteligente (UAX #14), shaping árabe e reordenação
+/// bidirecional (UAX #9) respeitando a direção base informada (`Auto`, `Ltr`, `Rtl`).
+pub fn layout_text_lines_directed(
+    text: &str,
+    font: &FontArc,
+    scale: PxScale,
+    tracking_px: f32,
+    wrap: bool,
+    max_line_width_px: f32,
+    direction: TextDirection,
 ) -> Vec<(String, f32)> {
     let sf = font.as_scaled(scale);
     let measure_str = |s: &str| -> f32 {
@@ -459,19 +625,26 @@ pub fn layout_text_lines(
         }
     }
 
-    // Aplica UAX #9 Bidirectional Algorithm (unicode-bidi) em cada linha final
+    // Aplica shaping contextual árabe + UAX #9 Bidirectional Algorithm (unicode-bidi)
+    let default_level = match direction {
+        TextDirection::Auto => None,
+        TextDirection::Ltr => Some(unicode_bidi::Level::ltr()),
+        TextDirection::Rtl => Some(unicode_bidi::Level::rtl()),
+    };
     let mut out = Vec::with_capacity(final_lines.len());
     for line in final_lines {
-        let bidi_info = unicode_bidi::BidiInfo::new(line, None);
-        let visual_text = if bidi_info.has_rtl() {
-            let mut reordered = String::with_capacity(line.len());
+        let shaped = shape_arabic_contextual(line);
+        let bidi_info = unicode_bidi::BidiInfo::new(&shaped, default_level);
+        let needs_reorder = bidi_info.has_rtl() || direction == TextDirection::Rtl;
+        let visual_text = if needs_reorder {
+            let mut reordered = String::with_capacity(shaped.len());
             for para in &bidi_info.paragraphs {
                 let line_str = bidi_info.reorder_line(para, para.range.clone());
                 reordered.push_str(&line_str);
             }
             reordered
         } else {
-            line.to_string()
+            shaped
         };
         let w = measure_str(&visual_text);
         out.push((visual_text, w));
@@ -498,7 +671,15 @@ fn layout_mask(
     let max_wrap_w = (ts.wrap_width / 100.0 * w as f32).max(50.0);
     let line_h = (sf.ascent() - sf.descent() + sf.line_gap()) * ts.line_spacing.max(0.5);
 
-    let laid_lines = layout_text_lines(text, font, scale, tracking_px, ts.wrap, max_wrap_w);
+    let laid_lines = layout_text_lines_directed(
+        text,
+        font,
+        scale,
+        tracking_px,
+        ts.wrap,
+        max_wrap_w,
+        ts.direction,
+    );
     let block_w = laid_lines.iter().map(|(_, w)| *w).fold(0.0, f32::max);
     let block_h = line_h * laid_lines.len() as f32;
     let cx = ts.x * w as f32 + offset.0;
@@ -907,9 +1088,35 @@ mod tests {
 
         // 3. Suporte Bidirecional UAX #9 para textos em árabe / hebraico
         let hebrew_text = "שלום עולם 123";
-        let bidi_lines = layout_text_lines(hebrew_text, &font, scale, 0.0, false, 1000.0);
+        let bidi_lines = layout_text_lines_directed(
+            hebrew_text,
+            &font,
+            scale,
+            0.0,
+            false,
+            1000.0,
+            TextDirection::Rtl,
+        );
         assert_eq!(bidi_lines.len(), 1);
         assert!(!bidi_lines[0].0.is_empty());
         assert!(bidi_lines[0].1 > 0.0);
+
+        // 4. Shaping contextual árabe + ligadura Lam-Alef + texto não-árabe preservado
+        assert_eq!(shape_arabic_contextual("Neoveg 2026"), "Neoveg 2026");
+        assert_eq!(shape_arabic_contextual(""), "");
+        let salam = shape_arabic_contextual("سلام");
+        assert!(salam.contains('\u{FEFC}'));
+        assert_eq!(shape_arabic_contextual("لا"), "\u{FEFB}");
+        let arabic_lines = layout_text_lines_directed(
+            "مرحبا بالعالم",
+            &font,
+            scale,
+            0.0,
+            false,
+            1000.0,
+            TextDirection::Rtl,
+        );
+        assert_eq!(arabic_lines.len(), 1);
+        assert!(!arabic_lines[0].0.is_empty());
     }
 }

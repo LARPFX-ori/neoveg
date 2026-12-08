@@ -87,13 +87,13 @@ Ordem de trabalho da `neoveg_ui` por impacto no uso diário. A tabela completa, 
   - busca por digitação nas listas (PR #314);
   - seletor de Efeitos de Vídeo com presets e prévia animada (`fx_browser.rs`);
   - modos de composição restantes (PR #315);
-  - mais efeitos e transições nativos (72 efeitos de vídeo e 50 transições nativas);
+  - mais efeitos e transições nativos (72 efeitos de vídeo e 50 transições nativas, PR #320);
   - SVG como imagem (PR #316).
-- **P2:**
-  - câmera lenta por fluxo óptico e rastreamento planar;
-  - gravação de disco;
-  - idiomas novos e escrita da direita para a esquerda;
-  - saída JSON na CLI e servidor MCP.
+- **P2 *(Concluído)*:**
+  - câmera lenta por fluxo óptico e rastreamento planar de 4 pontos (PR #321);
+  - gravação de disco CD de áudio, DVD-Vídeo e VCD com escritor ISO 9660 nativo (PR #322);
+  - idiomas novos (`it`, `zh-CN`, `ar`, `he`) e escrita da direita para a esquerda com shaping árabe (PR #323);
+  - saída JSON na CLI (`--json`, `--inspect`) e servidor MCP com permissão por ação (`--mcp`, `--mcp-allow`, PR #324).
 
 ## Paridade de UI/UX com os manuais do VEGAS Pro
 

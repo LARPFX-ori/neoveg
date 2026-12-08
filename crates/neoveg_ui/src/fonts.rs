@@ -345,6 +345,9 @@ pub fn tabular_label(
 
 const MAX_SYSTEM_FONT_BYTES: u64 = 64 * 1024 * 1024;
 const CJK_FONT_KEY: &str = "neoveg_sys_jp";
+const CJK_SC_FONT_KEY: &str = "neoveg_sys_zh_sc";
+const ARABIC_FONT_KEY: &str = "neoveg_sys_ar";
+const HEBREW_FONT_KEY: &str = "neoveg_sys_he";
 const UI_FONT_KEY: &str = "neoveg_sys_ui";
 const MONO_FONT_KEY: &str = "neoveg_sys_mono";
 const TIME_FONT_KEY: &str = "neoveg_sys_time";
@@ -359,6 +362,9 @@ struct LoadedSystemFont {
 }
 
 static CJK_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
+static CJK_SC_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
+static ARABIC_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
+static HEBREW_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
 static UI_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
 static MONO_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
 static TIME_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
@@ -612,6 +618,157 @@ fn cached_japanese_fallback() -> Option<&'static LoadedSystemFont> {
         .as_ref()
 }
 
+fn candidate_chinese_sc_font_paths() -> Vec<PathBuf> {
+    let win = windows_font_dir();
+    let mut out = vec![
+        win.join("msyh.ttc"),
+        win.join("simhei.ttf"),
+        win.join("simsun.ttc"),
+    ];
+    for p in [
+        // macOS
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        // Linux
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansSC-Regular.otf",
+        "/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    ] {
+        out.push(PathBuf::from(p));
+    }
+    out
+}
+
+fn validate_chinese_sc_font(bytes: &[u8]) -> Option<u32> {
+    for idx in 0..4u32 {
+        let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
+            continue;
+        };
+        let valid_units = font
+            .units_per_em()
+            .is_some_and(|u| (16.0..=16384.0).contains(&u));
+        if !valid_units {
+            continue;
+        }
+        let has_zh = "简体中文编辑保存".chars().all(|c| font.glyph_id(c).0 != 0);
+        if has_zh {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn cached_chinese_sc_fallback() -> Option<&'static LoadedSystemFont> {
+    CJK_SC_FONT_CACHE
+        .get_or_init(|| {
+            first_valid_font(candidate_chinese_sc_font_paths(), validate_chinese_sc_font)
+        })
+        .as_ref()
+}
+
+fn candidate_arabic_font_paths() -> Vec<PathBuf> {
+    let win = windows_font_dir();
+    let mut out = vec![
+        win.join("segoeui.ttf"),
+        win.join("tahoma.ttf"),
+        win.join("arial.ttf"),
+    ];
+    for p in [
+        // macOS
+        "/System/Library/Fonts/GeezaPro.ttc",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        // Linux
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    ] {
+        out.push(PathBuf::from(p));
+    }
+    out
+}
+
+fn validate_arabic_font(bytes: &[u8]) -> Option<u32> {
+    for idx in 0..4u32 {
+        let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
+            continue;
+        };
+        let valid_units = font
+            .units_per_em()
+            .is_some_and(|u| (16.0..=16384.0).contains(&u));
+        if !valid_units {
+            continue;
+        }
+        let has_ar = "ابتثجحخدذرزسشصضطظعغفقكلمنهوي"
+            .chars()
+            .all(|c| font.glyph_id(c).0 != 0);
+        if has_ar {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn cached_arabic_fallback() -> Option<&'static LoadedSystemFont> {
+    ARABIC_FONT_CACHE
+        .get_or_init(|| first_valid_font(candidate_arabic_font_paths(), validate_arabic_font))
+        .as_ref()
+}
+
+fn candidate_hebrew_font_paths() -> Vec<PathBuf> {
+    let win = windows_font_dir();
+    let mut out = vec![
+        win.join("segoeui.ttf"),
+        win.join("tahoma.ttf"),
+        win.join("arial.ttf"),
+    ];
+    for p in [
+        // macOS
+        "/System/Library/Fonts/Supplemental/ArialHB.ttc",
+        "/System/Library/Fonts/SFHebrew.ttf",
+        // Linux
+        "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    ] {
+        out.push(PathBuf::from(p));
+    }
+    out
+}
+
+fn validate_hebrew_font(bytes: &[u8]) -> Option<u32> {
+    for idx in 0..4u32 {
+        let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
+            continue;
+        };
+        let valid_units = font
+            .units_per_em()
+            .is_some_and(|u| (16.0..=16384.0).contains(&u));
+        if !valid_units {
+            continue;
+        }
+        let has_he = "אבגדהוזחטיכלמנסעפצקרשת"
+            .chars()
+            .all(|c| font.glyph_id(c).0 != 0);
+        if has_he {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn cached_hebrew_fallback() -> Option<&'static LoadedSystemFont> {
+    HEBREW_FONT_CACHE
+        .get_or_init(|| first_valid_font(candidate_hebrew_font_paths(), validate_hebrew_font))
+        .as_ref()
+}
+
 fn font_data(f: &LoadedSystemFont) -> Arc<egui::FontData> {
     let mut fd = egui::FontData::from_owned(f.data.clone());
     fd.index = f.index;
@@ -658,19 +815,32 @@ pub fn font_definitions(system_ui: bool) -> egui::FontDefinitions {
         Arc::new(egui::FontData::from_static(NOTO_SANS_MATH_REGULAR_BYTES)),
     );
 
-    // 2. Fallback japonês do sistema
-    let mut cjk_tail: &[String] = &[];
-    let cjk_owned: Vec<String>;
+    // 2. Fallbacks multilíngues do sistema em tempo de execução (JA, ZH-CN, AR, HE)
+    let mut script_fallbacks = Vec::new();
     if let Some(sys_font) = cached_japanese_fallback() {
         defs.font_data
             .insert(CJK_FONT_KEY.to_owned(), font_data(sys_font));
-        cjk_owned = vec![CJK_FONT_KEY.to_owned()];
-        cjk_tail = &cjk_owned;
+        script_fallbacks.push(CJK_FONT_KEY.to_owned());
+    }
+    if let Some(sys_font) = cached_chinese_sc_fallback() {
+        defs.font_data
+            .insert(CJK_SC_FONT_KEY.to_owned(), font_data(sys_font));
+        script_fallbacks.push(CJK_SC_FONT_KEY.to_owned());
+    }
+    if let Some(sys_font) = cached_arabic_fallback() {
+        defs.font_data
+            .insert(ARABIC_FONT_KEY.to_owned(), font_data(sys_font));
+        script_fallbacks.push(ARABIC_FONT_KEY.to_owned());
+    }
+    if let Some(sys_font) = cached_hebrew_fallback() {
+        defs.font_data
+            .insert(HEBREW_FONT_KEY.to_owned(), font_data(sys_font));
+        script_fallbacks.push(HEBREW_FONT_KEY.to_owned());
     }
 
     // 3. Cadeia Proporcional base
     let mut prop_tail = default_prop;
-    prop_tail.extend_from_slice(cjk_tail);
+    prop_tail.extend(script_fallbacks);
     let mut prop_chain = Vec::new();
     push_unique_chain(
         &mut prop_chain,

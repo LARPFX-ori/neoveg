@@ -452,7 +452,10 @@ fn progress_text(frac: f32, lang: Language) -> String {
     } else {
         format!("{p:.0}%")
     };
-    if matches!(lang, Language::En | Language::Ja) {
+    if matches!(
+        lang,
+        Language::En | Language::Ja | Language::ZhCn | Language::He
+    ) {
         s
     } else {
         s.replace('.', ",")

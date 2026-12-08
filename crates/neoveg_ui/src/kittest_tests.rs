@@ -1558,7 +1558,7 @@ fn kittest_i18n_troca_ao_vivo_todos_os_idiomas() {
         .build_eframe(|cc| build_ready_app_lang(cc, Language::PtBr));
     harness.run_steps(2);
 
-    let expected_menus: [(Language, &str, &str, &str); 6] = [
+    let expected_menus: [(Language, &str, &str, &str); 10] = [
         (
             Language::PtBr,
             "Arquivo",
@@ -1580,6 +1580,10 @@ fn kittest_i18n_troca_ao_vivo_todos_os_idiomas() {
             "プロジェクト メディア",
             "新規プロジェクト",
         ),
+        (Language::It, "File", "Media progetto", "Nuovo progetto"),
+        (Language::ZhCn, "文件", "项目媒体", "新建项目"),
+        (Language::Ar, "ملف", "وسائط المشروع", "مشروع جديد"),
+        (Language::He, "קובץ", "מדיה של הפרויקט", "פרויקט חדש"),
     ];
 
     for (lang, menu_file, tab_media, welcome_new) in expected_menus {
