@@ -3523,5 +3523,11 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Compositor, FX, Übergänge, Pan/Crop, 3D und Farbe auf der GPU beschleunigen (wgpu)",
   "Mapa de deslocamento": "Verschiebungskarte",
   "Mapa de altura": "Höhenkarte",
-  "Mapa de relevo": "Reliefkarte"
+  "Mapa de relevo": "Reliefkarte",
+  "Para:": "Für:",
+  "Internet e redes sociais": "Internet und soziale Medien",
+  "Produção e arquivo": "Produktion und Archiv",
+  "Sequência de imagens": "Bildsequenz",
+  "Lista completa": "Vollständige Liste",
+  "Mostra todos os formatos; desligada, só os mais usados.": "Zeigt alle Formate; aus, nur die meistgenutzten."
 }

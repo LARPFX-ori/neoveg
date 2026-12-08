@@ -3523,5 +3523,11 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)",
   "Mapa de deslocamento": "ディスプレイスメント マップ",
   "Mapa de altura": "ハイト マップ",
-  "Mapa de relevo": "バンプ マップ"
+  "Mapa de relevo": "バンプ マップ",
+  "Para:": "用途:",
+  "Internet e redes sociais": "インターネットと SNS",
+  "Produção e arquivo": "制作とアーカイブ",
+  "Sequência de imagens": "連番画像",
+  "Lista completa": "完全なリスト",
+  "Mostra todos os formatos; desligada, só os mais usados.": "すべての形式を表示します。オフのときはよく使う形式のみ。"
 }

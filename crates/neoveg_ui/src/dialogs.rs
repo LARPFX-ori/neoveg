@@ -46,6 +46,81 @@ pub struct RenderDialogState {
     pub template_notes: String,
     /// Exibe os controles de personalização do modelo selecionado (*Personalizar modelo...*).
     pub customizing: bool,
+    /// Caso de uso escolhido (0 = todos; ver [`RENDER_USE_CASES`]).
+    pub use_case: u8,
+    /// Lista completa de formatos; desligada, só os mais usados (VEGAS Pro 23).
+    pub full_list: bool,
+}
+
+/// Casos de uso da janela Renderizar (VEGAS Pro 23), na ordem dos botões.
+const RENDER_USE_CASES: [&str; 5] = [
+    "Todos",
+    "Internet e redes sociais",
+    "Produção e arquivo",
+    "Sequência de imagens",
+    "Somente áudio",
+];
+
+/// Caso de uso (1..=4) de um formato, para a árvore e o filtro.
+fn render_use_case(fmt: RenderFormat) -> u8 {
+    use RenderFormat as F;
+    if fmt.is_audio_only() {
+        4
+    } else if matches!(
+        fmt,
+        F::PngSequence
+            | F::JpegSequence
+            | F::TiffSequence
+            | F::TgaSequence
+            | F::BmpSequence
+            | F::WebpSequence
+            | F::PnmSequence
+            | F::QoiSequence
+            | F::DpxSequence
+            | F::Dpx10Sequence
+            | F::CineonSequence
+            | F::ExrSequence
+    ) {
+        3
+    } else if matches!(
+        fmt,
+        F::Mp4H264
+            | F::Mp4Hevc
+            | F::Mp4Av1
+            | F::MovH264
+            | F::MovHevc
+            | F::MkvH264
+            | F::MkvHevc
+            | F::MkvAv1
+            | F::MkvVp9
+            | F::Wmv
+            | F::ThreeGp
+            | F::AnimatedGif
+    ) {
+        1
+    } else {
+        2
+    }
+}
+
+/// Formatos da lista reduzida (os mais usados); a completa mostra todos.
+fn render_in_reduced_list(fmt: RenderFormat) -> bool {
+    use RenderFormat as F;
+    matches!(
+        fmt,
+        F::Mp4H264
+            | F::Mp4Hevc
+            | F::MovH264
+            | F::MkvH264
+            | F::AviUncompressed
+            | F::MovPng
+            | F::PngSequence
+            | F::AnimatedGif
+            | F::Wav
+            | F::Flac
+            | F::AacM4a
+            | F::Mp3
+    )
 }
 
 /// Um modelo na lista do Renderizar como: de fábrica ou do usuário.
@@ -1728,6 +1803,8 @@ impl Dialogs {
             template_name,
             template_notes,
             customizing: false,
+            use_case: 0,
+            full_list: false,
         });
         self.render_custom = crate::render_templates::load();
         self.render_use_loop = p.loop_region.is_some() && self.render_use_loop;
@@ -5706,6 +5783,23 @@ impl App {
                         ui.toggle_value(&mut r.customizing, tr(lang, "Personalizar modelo..."));
                     });
                 });
+                // Caso de uso e lista reduzida/completa (janela Render do VEGAS Pro 23)
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(tr(lang, "Para:")).small().weak());
+                    for (i, uc) in RENDER_USE_CASES.iter().enumerate() {
+                        let i = i as u8;
+                        if ui.selectable_label(r.use_case == i, tr(lang, uc)).clicked() {
+                            r.use_case = i;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.toggle_value(&mut r.full_list, tr(lang, "Lista completa"))
+                            .on_hover_text(tr(
+                                lang,
+                                "Mostra todos os formatos; desligada, só os mais usados.",
+                            ));
+                    });
+                });
                 ui.separator();
 
                 let query = r.filter.trim().to_lowercase();
@@ -5748,14 +5842,24 @@ impl App {
                             let last_fmt =
                                 ui.ctx().data(|d| d.get_temp::<RenderFormat>(scroll_key));
                             let want_scroll = last_fmt != Some(r.format);
-                            let mut any_fmt = false;
-                            for fmt in RenderFormat::ALL {
-                                let has_match =
-                                    views.iter().any(|t| t.format == fmt && passes(t));
-                                if !has_match {
-                                    continue;
-                                }
-                                any_fmt = true;
+                            // formatos visíveis, agrupados por caso de uso
+                            let (use_case, full) = (r.use_case, r.full_list);
+                            let cur = r.format;
+                            let groups: Vec<(u8, Vec<RenderFormat>)> = (1..=4u8)
+                                .filter(|c| use_case == 0 || *c == use_case)
+                                .map(|c| {
+                                    let fmts = RenderFormat::ALL
+                                        .into_iter()
+                                        .filter(|f| render_use_case(*f) == c)
+                                        .filter(|f| full || render_in_reduced_list(*f) || *f == cur)
+                                        .filter(|f| views.iter().any(|t| t.format == *f && passes(t)))
+                                        .collect();
+                                    (c, fmts)
+                                })
+                                .filter(|(_, v): &(u8, Vec<RenderFormat>)| !v.is_empty())
+                                .collect();
+                            let any_fmt = !groups.is_empty();
+                            let mut row = |ui: &mut egui::Ui, fmt: RenderFormat| {
                                 let sel_fmt = r.format == fmt;
                                 let lbl = format!("{} (.{})", fmt.name_in(lang), fmt.ext());
                                 let resp = ui.selectable_label(sel_fmt, lbl);
@@ -5773,6 +5877,23 @@ impl App {
                                         views.iter().find(|t| t.format == r.format)
                                     {
                                         apply_tmpl = Some(first_t.clone());
+                                    }
+                                }
+                            };
+                            for (c, fmts) in &groups {
+                                if use_case == 0 {
+                                    let name = RENDER_USE_CASES.get(*c as usize).copied().unwrap_or("");
+                                    egui::CollapsingHeader::new(tr(lang, name))
+                                        .id_salt(("render_fmt_group", *c))
+                                        .default_open(true)
+                                        .show(ui, |ui| {
+                                            for f in fmts {
+                                                row(ui, *f);
+                                            }
+                                        });
+                                } else {
+                                    for f in fmts {
+                                        row(ui, *f);
                                     }
                                 }
                             }
@@ -11017,4 +11138,32 @@ fn parametric_eq_graph_ui(
         "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho",
     ));
     changed
+}
+
+#[cfg(test)]
+mod render_tree_tests {
+    use super::{render_in_reduced_list, render_use_case, RENDER_USE_CASES};
+    use crate::render::RenderFormat;
+
+    /// Todo formato cai num caso de uso da árvore, e a lista reduzida tem
+    /// ao menos um formato de cada caso.
+    #[test]
+    fn todo_formato_tem_caso_de_uso_e_a_lista_reduzida_cobre_todos() {
+        for f in RenderFormat::ALL {
+            let c = render_use_case(f);
+            assert!((1..RENDER_USE_CASES.len() as u8).contains(&c), "{f:?}");
+        }
+        assert_eq!(render_use_case(RenderFormat::Mp3), 4);
+        assert_eq!(render_use_case(RenderFormat::ExrSequence), 3);
+        assert_eq!(render_use_case(RenderFormat::Mp4H264), 1);
+        assert_eq!(render_use_case(RenderFormat::MkvFfv1), 2);
+        for c in 1..=4u8 {
+            assert!(
+                RenderFormat::ALL
+                    .into_iter()
+                    .any(|f| render_use_case(f) == c && render_in_reduced_list(f)),
+                "caso {c} vazio na lista reduzida"
+            );
+        }
+    }
 }
