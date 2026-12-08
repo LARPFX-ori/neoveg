@@ -3523,5 +3523,10 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Compositor, FX, Übergänge, Pan/Crop, 3D und Farbe auf der GPU beschleunigen (wgpu)",
   "Mapa de deslocamento": "Verschiebungskarte",
   "Mapa de altura": "Höhenkarte",
-  "Mapa de relevo": "Reliefkarte"
+  "Mapa de relevo": "Reliefkarte",
+  "Controle de ducking": "Ducking-Steuerung",
+  "Controla o ducking automático": "Steuert automatisches Ducking",
+  "Abaixa com o ducking automático": "Wird durch automatisches Ducking abgesenkt",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "Der Klang dieser Spur senkt die Spuren, die auf das Ducking hören.",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "Diese Spur sinkt um 12 dB, solange eine Steuerspur klingt."
 }

@@ -3523,5 +3523,10 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "使用 GPU 加速合成器、特效、转场、平移/裁剪、3D 与调色 (wgpu)",
   "Mapa de deslocamento": "置换贴图",
   "Mapa de altura": "高度图",
-  "Mapa de relevo": "凹凸贴图"
+  "Mapa de relevo": "凹凸贴图",
+  "Controle de ducking": "自动闪避控制",
+  "Controla o ducking automático": "控制自动闪避",
+  "Abaixa com o ducking automático": "随自动闪避降低",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "此轨道的声音会降低监听闪避的轨道。",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "控制轨道发声时，此轨道降低 12 dB。"
 }

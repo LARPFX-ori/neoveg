@@ -3523,5 +3523,10 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "تسريع التركيب والمؤثرات والانتقالات والتحريك/القص و3D والألوان على GPU (wgpu)",
   "Mapa de deslocamento": "Displacement Map",
   "Mapa de altura": "Height Map",
-  "Mapa de relevo": "Bump Map"
+  "Mapa de relevo": "Bump Map",
+  "Controle de ducking": "Auto Ducking Control",
+  "Controla o ducking automático": "Controls Auto Ducking",
+  "Abaixa com o ducking automático": "Ducks with Auto Ducking",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "This track's sound lowers the tracks that listen to ducking.",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "This track drops 12 dB while a control track is sounding."
 }

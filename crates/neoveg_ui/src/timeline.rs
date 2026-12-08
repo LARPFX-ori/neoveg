@@ -4959,8 +4959,34 @@ impl App {
             }
         }
         ui.separator();
+        if kind == TrackKind::Audio {
+            let (ctl, lis) = {
+                let t = &self.project.tracks[ti];
+                (t.duck_control, t.duck_listen.is_some())
+            };
+            let (mut c, mut l) = (ctl, lis);
+            ui.checkbox(&mut c, tr(lang, "Controla o ducking automático"))
+                .on_hover_text(tr(
+                    lang,
+                    "O som desta trilha abaixa as trilhas que ouvem o ducking.",
+                ));
+            ui.checkbox(&mut l, tr(lang, "Abaixa com o ducking automático"))
+                .on_hover_text(tr(
+                    lang,
+                    "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.",
+                ));
+            if (c, l) != (ctl, lis) {
+                self.checkpoint();
+                if let Some(t) = self.project.tracks.get_mut(ti) {
+                    t.duck_control = c;
+                    let prev = t.duck_listen.unwrap_or_default();
+                    t.duck_listen = l.then_some(prev);
+                }
+                self.changed();
+            }
+        }
         let envs: &[EnvKind] = if kind == TrackKind::Audio {
-            &[EnvKind::Volume, EnvKind::Pan]
+            &[EnvKind::Volume, EnvKind::Pan, EnvKind::DuckingControl]
         } else {
             &[EnvKind::Opacity, EnvKind::FadeToColor]
         };
@@ -8081,6 +8107,7 @@ impl App {
                 EnvKind::FadeToColor => self.envelope_color(3, self.theme.tl_env_secondary),
                 EnvKind::Velocity => Color32::from_rgb(76, 224, 108),
                 EnvKind::MotionBlur => Color32::from_rgb(186, 132, 245),
+                EnvKind::DuckingControl => Color32::from_rgb(240, 170, 60),
             };
             let mut pts = vec![];
             let mut x = lanes.left();

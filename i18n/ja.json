@@ -3523,5 +3523,10 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)",
   "Mapa de deslocamento": "ディスプレイスメント マップ",
   "Mapa de altura": "ハイト マップ",
-  "Mapa de relevo": "バンプ マップ"
+  "Mapa de relevo": "バンプ マップ",
+  "Controle de ducking": "オート ダッキング制御",
+  "Controla o ducking automático": "オート ダッキングを制御",
+  "Abaixa com o ducking automático": "オート ダッキングで下げる",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "このトラックの音でダッキングを受けるトラックを下げます。",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "制御トラックが鳴っている間、このトラックは 12 dB 下がります。"
 }
