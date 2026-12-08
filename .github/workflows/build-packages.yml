@@ -188,7 +188,7 @@ jobs:
   package-macos:
     name: Pacote e DMG Universal (macOS)
     if: ${{ inputs.macos }}
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 90
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
