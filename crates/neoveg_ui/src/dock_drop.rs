@@ -225,6 +225,96 @@ pub fn apply_drop(
     true
 }
 
+/// Largura das 3 regiões extras de acoplamento nas bordas da área de janelas
+/// (esquerda, direita e base), para monitores ultrawide (VEGAS Pro 23).
+pub const EDGE_W: f32 = 28.0;
+
+/// Fração da área que a janela solta numa região extra ocupa.
+const EDGE_SHARE: f32 = 0.22;
+
+/// As 3 regiões extras, coladas nas bordas da área de janelas.
+pub fn edge_rects(area: Rect) -> [(DropZone, Rect); 3] {
+    let w = EDGE_W.min(area.width() / 4.0).max(0.0);
+    let h = EDGE_W.min(area.height() / 4.0).max(0.0);
+    [
+        (
+            DropZone::Left,
+            Rect::from_min_max(area.min, pos2(area.left() + w, area.bottom() - h)),
+        ),
+        (
+            DropZone::Right,
+            Rect::from_min_max(
+                pos2(area.right() - w, area.top()),
+                pos2(area.right(), area.bottom() - h),
+            ),
+        ),
+        (
+            DropZone::Bottom,
+            Rect::from_min_max(pos2(area.left(), area.bottom() - h), area.max),
+        ),
+    ]
+}
+
+/// Região extra sob o ponteiro, se houver. Ganha dos grupos embaixo dela.
+pub fn edge_zone(area: Rect, pointer: Pos2) -> Option<DropZone> {
+    if !area.is_finite() || !pointer.x.is_finite() || !pointer.y.is_finite() {
+        return None;
+    }
+    edge_rects(area)
+        .into_iter()
+        .find(|(_, r)| r.is_positive() && r.contains(pointer))
+        .map(|(z, _)| z)
+}
+
+/// Contorno de onde a janela fica ao soltar numa região extra: uma coluna
+/// de altura inteira ou uma linha de largura inteira.
+pub fn edge_preview_rect(area: Rect, zone: DropZone) -> Rect {
+    match zone {
+        DropZone::Left => area.split_left_right_at_fraction(EDGE_SHARE).0,
+        DropZone::Right => area.split_left_right_at_fraction(1.0 - EDGE_SHARE).1,
+        _ => area.split_top_bottom_at_fraction(1.0 - EDGE_SHARE).1,
+    }
+}
+
+/// Solta a aba `pane` numa região extra: divide a raiz inteira (e não um
+/// grupo) e põe a aba numa coluna à esquerda ou à direita, ou numa linha
+/// na base, com `EDGE_SHARE` do espaço.
+pub fn apply_edge_drop(
+    tree: &mut Tree<DockPane>,
+    pane: TileId,
+    zone: DropZone,
+    simplification: &egui_tiles::SimplificationOptions,
+) -> bool {
+    let Some(root) = tree.root() else {
+        return false;
+    };
+    if zone == DropZone::Center
+        || zone == DropZone::Top
+        || pane == root
+        || !matches!(tree.tiles.get(pane), Some(Tile::Pane(_)))
+    {
+        return false;
+    }
+    take_from_parent(tree, pane);
+    // a raiz muda de id e o id dela passa a ser a divisão nova
+    let Some(old) = tree.tiles.remove(root) else {
+        return false;
+    };
+    let moved = tree.tiles.insert_new(old);
+    let new_group = tree.tiles.insert_tab_tile(vec![pane]);
+    let linear = match zone {
+        DropZone::Left => Linear::new_binary(LinearDir::Horizontal, [new_group, moved], EDGE_SHARE),
+        DropZone::Right => {
+            Linear::new_binary(LinearDir::Horizontal, [moved, new_group], 1.0 - EDGE_SHARE)
+        }
+        _ => Linear::new_binary(LinearDir::Vertical, [moved, new_group], 1.0 - EDGE_SHARE),
+    };
+    tree.tiles
+        .insert(root, Tile::Container(Container::Linear(linear)));
+    tree.simplify(simplification);
+    true
+}
+
 /// Painel em cada bloco de painel da árvore, para conferir que nada sumiu nem
 /// duplicou.
 #[cfg(test)]
@@ -400,6 +490,42 @@ mod tests {
             .iter()
             .any(|(_, tile)| matches!(tile, Tile::Container(c) if c.num_children() == 0));
         assert!(!vazio, "sobrou um contêiner vazio");
+        assert_eq!(panes_of(&t), panes_of(&tree()));
+    }
+
+    /// Regiões extras: só nas bordas esquerda, direita e base; soltar ali
+    /// cria uma coluna (ou linha) da área inteira, sem perder nem duplicar painel.
+    #[test]
+    fn regioes_extras_nas_bordas_dividem_a_raiz() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1000.0));
+        assert_eq!(edge_zone(area, pos2(5.0, 500.0)), Some(DropZone::Left));
+        assert_eq!(edge_zone(area, pos2(2555.0, 500.0)), Some(DropZone::Right));
+        assert_eq!(edge_zone(area, pos2(1200.0, 995.0)), Some(DropZone::Bottom));
+        assert_eq!(edge_zone(area, pos2(1200.0, 5.0)), None);
+        assert_eq!(edge_zone(area, pos2(1200.0, 500.0)), None);
+        assert_eq!(edge_zone(area, pos2(f32::NAN, 500.0)), None);
+        let nada = Rect::from_min_size(pos2(0.0, 0.0), vec2(0.0, 0.0));
+        assert_eq!(edge_zone(nada, pos2(0.0, 0.0)), None);
+
+        let opts = dock_simplification();
+        for zone in [DropZone::Left, DropZone::Right, DropZone::Bottom] {
+            let mut t = tree();
+            let mixer = find_pane_tile(&t, DockPane::Tab(DockTab::Mixer)).expect("mixer");
+            assert!(apply_edge_drop(&mut t, mixer, zone, &opts), "{zone:?}");
+            assert_eq!(panes_of(&t), panes_of(&tree()), "{zone:?}");
+            // o grupo do Mixer é filho direto da raiz: ocupa a altura (ou largura) toda
+            let g = group_of(&t, DockPane::Tab(DockTab::Mixer));
+            assert_eq!(t.tiles.parent_of(g), t.root(), "{zone:?}");
+        }
+        let mut t = tree();
+        let mixer = find_pane_tile(&t, DockPane::Tab(DockTab::Mixer)).expect("mixer");
+        assert!(!apply_edge_drop(&mut t, mixer, DropZone::Top, &opts));
+        assert!(!apply_edge_drop(
+            &mut t,
+            TileId::from_u64(9_999_999),
+            DropZone::Left,
+            &opts
+        ));
         assert_eq!(panes_of(&t), panes_of(&tree()));
     }
 

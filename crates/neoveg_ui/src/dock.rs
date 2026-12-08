@@ -1808,8 +1808,17 @@ fn handle_tab_drag(
             });
         dock_drop::drop_zone(rect, strip, p).map(|z| (group, rect, z))
     });
+    // as 3 regiões extras das bordas ganham do grupo embaixo delas
+    let edge = pointer.and_then(|p| dock_drop::edge_zone(dock_rect, p));
+    let hover = if edge.is_some() { None } else { hover };
     if released {
         dock_drop::end(ctx);
+        if let Some(zone) = edge {
+            if dock_drop::apply_edge_drop(tree, drag.tile, zone, &dock_simplification()) {
+                tree.make_active(|id, _| id == drag.tile);
+            }
+            return None;
+        }
         match (hover, pointer) {
             (Some((group, _, zone)), _) => {
                 if dock_drop::apply_drop(tree, drag.tile, group, zone, &dock_simplification()) {
@@ -1837,6 +1846,29 @@ fn handle_tab_drag(
             egui::Id::new("neoveg_dock_drop_overlay"),
         ));
         let theme = &app.theme;
+        for (z, r) in dock_drop::edge_rects(dock_rect) {
+            let on = edge == Some(z);
+            painter.rect(
+                r.shrink(2.0),
+                2.0,
+                if on {
+                    theme.selection_bg
+                } else {
+                    theme.panel_fill.gamma_multiply(0.85)
+                },
+                Stroke::new(1.5_f32, if on { theme.accent } else { theme.border }),
+                StrokeKind::Inside,
+            );
+        }
+        if let Some(z) = edge {
+            painter.rect(
+                dock_drop::edge_preview_rect(dock_rect, z).shrink(2.0),
+                2.0,
+                theme.selection_bg.gamma_multiply(0.30),
+                Stroke::new(2.0_f32, theme.accent),
+                StrokeKind::Inside,
+            );
+        }
         if let Some((_, rect, zone)) = hover {
             painter.rect(
                 dock_drop::preview_rect(rect, zone).shrink(2.0),
