@@ -3871,9 +3871,7 @@ impl App {
             FxTarget::MasterAudio => Some(&mut self.project.master.fx),
             FxTarget::MasterVideo => Some(&mut self.project.master.video_fx),
             FxTarget::Media(id) => {
-                if self.project.media(id).is_none() {
-                    return None;
-                }
+                self.project.media(id)?;
                 Some(self.project.media_fx.entry(id).or_default())
             }
         }
