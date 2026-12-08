@@ -10,8 +10,8 @@ use rayon::prelude::*;
 use std::f32::consts::PI;
 
 /// Estimativa de fluxo óptico por blocos (Sala Limpa) e deformação bidirecional
-/// para a transição Warp Flow (usada também no Smart Split).
-fn warp_flow(a: &Frame, b: &Frame, p: f32) -> Frame {
+/// para a transição Warp Flow (usada também no Smart Split e câmera lenta).
+pub(crate) fn warp_flow(a: &Frame, b: &Frame, p: f32) -> Frame {
     let (w, h) = (a.w, a.h);
     let mut out = Frame::new(w, h);
     if w == 0 || h == 0 {

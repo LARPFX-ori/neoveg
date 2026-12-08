@@ -641,19 +641,68 @@ fn event_layer_eye(
         return None;
     }
     let mt = e.media_time(t, m.duration)?;
-    let src = media.video_frame_for_quality(m, mt, w as u32, h as u32, opts.prefer_proxy)?;
-    let eye_img = extract_stereo_eye(&src, &e.stereo_3d, eye);
-    let src_ref: &RgbaImage = eye_img.as_ref().unwrap_or(&src);
     let local = t - e.start;
     let key = eval_pan_crop_smooth(&e.pan_crop, local);
-    let mut f = draw_source_ex(
-        src_ref,
-        w,
-        h,
-        &key,
-        e.maintain_aspect,
-        e.pan_crop_stretch_to_fill,
-    );
+    let src_fd = m
+        .fps
+        .unwrap_or(p.settings.fps)
+        .ticks_per_frame()
+        .max(Ticks::from_raw(1));
+    let frame_idx = mt.0.div_euclid(src_fd.0);
+    let frac = (mt.0 - frame_idx.saturating_mul(src_fd.0)) as f32 / src_fd.0 as f32;
+    let need_interp = matches!(
+        e.resample_mode,
+        VideoResampleMode::OpticalFlow | VideoResampleMode::ForceBlend
+    ) && frac > 0.02
+        && frac < 0.98
+        && !matches!(m.source, MediaSource::Generated(_));
+
+    let mut f = if need_interp {
+        let t0 = Ticks::from_raw(frame_idx.saturating_mul(src_fd.0).max(0));
+        let t1 = t0 + src_fd;
+        let src0 = media.video_frame_for_quality(m, t0, w as u32, h as u32, opts.prefer_proxy)?;
+        let eye0 = extract_stereo_eye(&src0, &e.stereo_3d, eye);
+        let f0 = draw_source_ex(
+            eye0.as_ref().unwrap_or(&src0),
+            w,
+            h,
+            &key,
+            e.maintain_aspect,
+            e.pan_crop_stretch_to_fill,
+        );
+        if let Some(src1) =
+            media.video_frame_for_quality(m, t1, w as u32, h as u32, opts.prefer_proxy)
+        {
+            let eye1 = extract_stereo_eye(&src1, &e.stereo_3d, eye);
+            let f1 = draw_source_ex(
+                eye1.as_ref().unwrap_or(&src1),
+                w,
+                h,
+                &key,
+                e.maintain_aspect,
+                e.pan_crop_stretch_to_fill,
+            );
+            if e.resample_mode == VideoResampleMode::OpticalFlow {
+                super::transition::warp_flow(&f0, &f1, frac)
+            } else {
+                super::transition::dissolve_curves(&f0, &f1, 1.0 - frac, frac)
+            }
+        } else {
+            f0
+        }
+    } else {
+        let src = media.video_frame_for_quality(m, mt, w as u32, h as u32, opts.prefer_proxy)?;
+        let eye_img = extract_stereo_eye(&src, &e.stereo_3d, eye);
+        let src_ref: &RgbaImage = eye_img.as_ref().unwrap_or(&src);
+        draw_source_ex(
+            src_ref,
+            w,
+            h,
+            &key,
+            e.maintain_aspect,
+            e.pan_crop_stretch_to_fill,
+        )
+    };
     if e.reduce_flicker {
         reduce_interlace_flicker(&mut f);
     }
@@ -729,6 +778,9 @@ fn event_layer_eye(
     }
     if let (Some(orig), Some(mask_data)) = (fx_orig.as_ref(), e.pan_crop_mask.as_deref()) {
         mask_data.blend_fx_with_mask(orig, &mut f, local);
+    }
+    if let Some(quad) = super::planar_track::eval_planar_keys(&e.planar_pin, local) {
+        f = super::planar_track::warp_frame_to_quad(&f, quad, w, h);
     }
     Some(f)
 }
@@ -2346,5 +2398,40 @@ mod flicker_tests {
         );
         assert_ne!(f0.px, f1.px, "Timecode deve mudar com o tempo da mídia");
         assert_eq!(lit(&f_bypass), 0, "bypass_fx deve ignorar efeitos de mídia");
+    }
+
+    #[test]
+    fn corner_pin_planar_deforma_evento_no_compositor() {
+        let mut p = Project::new_default();
+        let m = MediaItem {
+            id: new_id(),
+            name: "solido".into(),
+            source: MediaSource::Generated(GenSpec::SolidColor {
+                color: [1.0, 0.2, 0.1, 1.0],
+            }),
+            duration: Some(Ticks::from_secs_i64(4)),
+            has_video: true,
+            has_audio: false,
+            width: 64,
+            height: 48,
+            fps: Some(FrameRate::FPS_30),
+            info: String::new(),
+            proxy_path: None,
+        };
+        let mut ev = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(4));
+        ev.resample_mode = VideoResampleMode::OpticalFlow;
+        ev.planar_pin = vec![crate::engine::planar_track::PlanarTrackKey {
+            t: Ticks::ZERO,
+            quad: crate::engine::planar_track::PlanarQuad::default(),
+        }];
+        let mut tr = Track::new(TrackKind::Video, "V1");
+        tr.events.push(ev);
+        p.media.push(m);
+        p.tracks.push(tr);
+
+        let cache = MediaCache::default();
+        let frame = render_frame(&p, &cache, Ticks::from_secs_i64(1), 64, 48);
+        assert!(frame.px[24 * 64 + 32][0] > 0.9, "centro do quad preenchido");
+        assert!(frame.px[0][0] < 0.05, "canto fora do quad fica preto");
     }
 }
