@@ -3523,5 +3523,8 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)",
   "Mapa de deslocamento": "ディスプレイスメント マップ",
   "Mapa de altura": "ハイト マップ",
-  "Mapa de relevo": "バンプ マップ"
+  "Mapa de relevo": "バンプ マップ",
+  "Sincronizar eventos pelo áudio": "オーディオでイベントを同期",
+  "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "2 つ以上のオーディオ イベントを選択してください (最上位トラックのものが基準)。",
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} 件のイベントをオーディオで同期しました。一致なし: {k} 件。"
 }

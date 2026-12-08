@@ -7994,6 +7994,7 @@ impl App {
             });
             ui.menu_button(tr(lang, "Ferramentas de áudio"), |ui| {
                 self.cmd_menu_btn(ui, "tools.auto_normalize");
+                self.cmd_menu_btn(ui, "tools.sync_by_audio");
                 self.cmd_menu_btn(ui, "tools.auto_ducking");
                 self.cmd_menu_btn(ui, "tools.beat_detection");
             });

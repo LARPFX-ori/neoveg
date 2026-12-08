@@ -667,10 +667,299 @@ pub fn repair_sync_slip(session: &mut EditorSession, event_id: Id) -> bool {
     true
 }
 
+/// Trecho máximo de cada evento comparado na sincronização pelo áudio
+/// (limita memória e tempo, §0.4 e §3.6).
+const SYNC_MAX_SECS: i64 = 600;
+/// Maior deslocamento procurado entre dois eventos.
+const SYNC_MAX_LAG_SECS: i64 = 600;
+/// Correlação mínima para aceitar o alinhamento.
+const SYNC_MIN_SCORE: f32 = 0.2;
+
+/// Envelope de ataques (aumento de energia) a cada 10 ms do conteúdo do evento.
+fn onset_envelope(ev: &Event, audio: &AudioData) -> Option<(Vec<f32>, Ticks)> {
+    let sr = audio.sample_rate;
+    let win = (sr / 100).max(1) as usize;
+    if sr == 0 || audio.frames() == 0 {
+        return None;
+    }
+    let start = ev.offset.to_samples_floor(sr).max(0) as usize;
+    let len = ev
+        .length
+        .min(Ticks::from_secs_i64(SYNC_MAX_SECS))
+        .to_samples_round(sr)
+        .max(0) as usize;
+    let end = start.saturating_add(len).min(audio.frames());
+    if end <= start + win * 4 {
+        return None;
+    }
+    let mut rms = Vec::with_capacity((end - start) / win + 1);
+    let (mut acc, mut n) = (0.0_f64, 0usize);
+    for b in audio.blocks(start, end, 8192) {
+        for fr in b.chunks_exact(2) {
+            let m = f64::from(0.5 * (fr[0] + fr[1]));
+            if m.is_finite() {
+                acc += m * m;
+            }
+            n += 1;
+            if n == win {
+                rms.push((acc / win as f64).sqrt() as f32);
+                acc = 0.0;
+                n = 0;
+            }
+        }
+    }
+    let onset: Vec<f32> = std::iter::once(0.0)
+        .chain(rms.windows(2).map(|w| (w[1] - w[0]).max(0.0)))
+        .collect();
+    Some((onset, Ticks::from_samples(win as i64, sr)))
+}
+
+/// Soma de `f` grãos em um (reduz a taxa do envelope).
+fn decimate(v: &[f32], f: usize) -> Vec<f32> {
+    v.chunks(f.max(1)).map(|c| c.iter().sum()).collect()
+}
+
+/// Deslocamento `d` (em amostras do envelope) em que `b[j]` melhor casa com
+/// `a[j + d]`, por correlação normalizada; `None` sem sobreposição suficiente.
+fn best_lag(a: &[f32], b: &[f32], lags: std::ops::RangeInclusive<i64>) -> Option<(i64, f32)> {
+    let pa: Vec<f64> = std::iter::once(0.0)
+        .chain(a.iter().scan(0.0, |s, v| {
+            *s += f64::from(v * v);
+            Some(*s)
+        }))
+        .collect();
+    let pb: Vec<f64> = std::iter::once(0.0)
+        .chain(b.iter().scan(0.0, |s, v| {
+            *s += f64::from(v * v);
+            Some(*s)
+        }))
+        .collect();
+    let min_overlap = (a.len().min(b.len()) / 4).max(8) as i64;
+    let mut best: Option<(i64, f32)> = None;
+    for d in lags {
+        // j em [j0, j1): b[j] e a[j + d] existem
+        let j0 = (-d).max(0);
+        let j1 = (b.len() as i64).min(a.len() as i64 - d);
+        if j1 - j0 < min_overlap {
+            continue;
+        }
+        let (j0, j1) = (j0 as usize, j1 as usize);
+        let (i0, i1) = ((j0 as i64 + d) as usize, (j1 as i64 + d) as usize);
+        let (Some(sa), Some(sb)) = (a.get(i0..i1), b.get(j0..j1)) else {
+            continue;
+        };
+        let dot: f64 = sa.iter().zip(sb).map(|(x, y)| f64::from(x * y)).sum();
+        let ea = pa.get(i1).zip(pa.get(i0)).map_or(0.0, |(h, l)| h - l);
+        let eb = pb.get(j1).zip(pb.get(j0)).map_or(0.0, |(h, l)| h - l);
+        let den = (ea * eb).sqrt();
+        if den <= 1e-12 {
+            continue;
+        }
+        let score = (dot / den) as f32;
+        if best.is_none_or(|(_, s)| score > s) {
+            best = Some((d, score));
+        }
+    }
+    best
+}
+
+/// Resultado de [`sync_selected_by_audio`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AudioSyncResult {
+    pub moved: usize,
+    /// Eventos sem correspondência clara, ou que iriam para antes do zero.
+    pub skipped: usize,
+}
+
+/// *Sincronizar pelo áudio* (VEGAS Pro 22, *MultiCam Audio Sync*): o evento de
+/// áudio selecionado na trilha mais alta é a referência; cada outro evento de
+/// áudio selecionado vai para onde o som dele casa com o da referência,
+/// levando o grupo (o vídeo da mesma câmera). Um passo de Desfazer.
+/// shortcut: roda na thread da interface (envelope a 10 ms, busca de ±10 min
+/// em 20 Hz); levar para segundo plano se ficar lento em projetos longos.
+pub fn sync_selected_by_audio(
+    session: &mut EditorSession,
+    audio_map: &HashMap<Id, Arc<AudioData>>,
+) -> AudioSyncResult {
+    let mut cands: Vec<(usize, Ticks, Id)> = Vec::new();
+    for (ti, track) in session.project.tracks.iter().enumerate() {
+        if track.kind != TrackKind::Audio || track.locked {
+            continue;
+        }
+        for ev in &track.events {
+            if session.sel_events.contains(&ev.id)
+                && !ev.locked
+                && ev.rate.num == ev.rate.den
+                && audio_map.contains_key(&ev.media_id)
+            {
+                cands.push((ti, ev.start, ev.id));
+            }
+        }
+    }
+    cands.sort();
+    let mut res = AudioSyncResult::default();
+    let Some(&(_, ref_start, ref_id)) = cands.first() else {
+        return res;
+    };
+    let env_of = |id: Id| {
+        let ev = session.project.event(id)?;
+        onset_envelope(ev, audio_map.get(&ev.media_id)?)
+    };
+    let Some((ref_env, ref_win)) = env_of(ref_id) else {
+        res.skipped = cands.len().saturating_sub(1);
+        return res;
+    };
+    let ref_group = session.project.event(ref_id).and_then(|e| e.group);
+    let coarse = 5usize;
+    let ref_c = decimate(&ref_env, coarse);
+    let max_lag_c = SYNC_MAX_LAG_SECS * 100 / coarse as i64;
+    let mut moves: Vec<(Id, Ticks)> = Vec::new();
+    for &(_, start, id) in cands.iter().skip(1) {
+        let same_group =
+            ref_group.is_some() && session.project.event(id).and_then(|e| e.group) == ref_group;
+        let found = if same_group {
+            None
+        } else {
+            env_of(id).and_then(|(env, _)| {
+                let (dc, _) = best_lag(&ref_c, &decimate(&env, coarse), -max_lag_c..=max_lag_c)?;
+                let c = dc * coarse as i64;
+                best_lag(
+                    &ref_env,
+                    &env,
+                    c - coarse as i64 * 2..=c + coarse as i64 * 2,
+                )
+            })
+        };
+        match found {
+            Some((d, score)) if score >= SYNC_MIN_SCORE => {
+                let target = ref_start + Ticks::from_raw(ref_win.0.saturating_mul(d));
+                moves.push((id, target - start));
+            }
+            _ => res.skipped += 1,
+        }
+    }
+    if moves.is_empty() {
+        return res;
+    }
+    session.checkpoint();
+    for (id, delta) in moves {
+        let ids = session.expand_groups(&std::iter::once(id).collect());
+        let ok = ids.iter().all(|e| {
+            session
+                .project
+                .event(*e)
+                .is_some_and(|ev| ev.start + delta >= Ticks::ZERO)
+        });
+        if !ok {
+            res.skipped += 1;
+            continue;
+        }
+        for e in ids {
+            if let Some(ev) = session.project.event_mut(e) {
+                ev.start = ev.start + delta;
+            }
+        }
+        res.moved += 1;
+    }
+    session.changed();
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{new_id, AudioPanMode, MediaItem, MediaSource, Track};
+
+    /// Áudio com estalos irregulares (para a correlação não ter ambiguidade).
+    fn clicks(sr: u32, secs: usize, at: &[f32]) -> Arc<AudioData> {
+        let mut v = vec![0.0_f32; sr as usize * secs * 2];
+        for &t in at {
+            let i = (t * sr as f32) as usize;
+            for k in 0..(sr as usize / 50) {
+                if let Some(x) = v.get_mut((i + k) * 2) {
+                    *x = 0.8;
+                }
+                if let Some(x) = v.get_mut((i + k) * 2 + 1) {
+                    *x = 0.8;
+                }
+            }
+        }
+        Arc::new(AudioData::from_stereo(sr, v))
+    }
+
+    /// Duas câmeras gravaram o mesmo som; a segunda começou 3,2 s depois.
+    /// Sincronizar põe o evento dela 3,2 s à frente da referência, levando o
+    /// vídeo agrupado; um evento mudo (sem correspondência) fica onde está.
+    #[test]
+    fn sincroniza_eventos_pelo_audio() {
+        let sr = 48_000;
+        let hits = [1.0, 2.3, 2.9, 4.7, 6.1, 6.4, 8.8, 10.2, 11.0, 13.5];
+        let shifted: Vec<f32> = hits.iter().map(|t| t - 3.2).filter(|t| *t > 0.0).collect();
+        let (ma, mb, mc) = (new_id(), new_id(), new_id());
+        let mut map = HashMap::new();
+        map.insert(ma, clicks(sr, 15, &hits));
+        map.insert(mb, clicks(sr, 15, &shifted));
+        map.insert(mc, clicks(sr, 15, &[]));
+        let mut p = Project::new_default();
+        p.tracks.clear();
+        let len = Ticks::from_secs_i64(12);
+        let mut ids = vec![];
+        for (k, mid) in [ma, mb, mc].into_iter().enumerate() {
+            let m = make_audio_media(mid, &format!("cam{k}"), 15);
+            let mut tr = Track::new(TrackKind::Audio, "A");
+            let ev = Event::new(&m, Ticks::from_secs_i64(20), len);
+            ids.push(ev.id);
+            tr.events.push(ev);
+            p.media.push(m);
+            p.tracks.push(tr);
+        }
+        // vídeo da câmera 2, agrupado com o áudio dela
+        let mut vt = Track::new(TrackKind::Video, "V");
+        let mut v_ev = Event::new(
+            &make_audio_media(mb, "cam1", 15),
+            Ticks::from_secs_i64(20),
+            len,
+        );
+        let g = new_id();
+        v_ev.group = Some(g);
+        let v_id = v_ev.id;
+        vt.events.push(v_ev);
+        p.tracks.push(vt);
+        if let Some(e) = p.tracks[1].events.get_mut(0) {
+            e.group = Some(g);
+        }
+        let mut sess = EditorSession::new(p);
+        sess.sel_events.extend(ids.iter().copied());
+        let r = sync_selected_by_audio(&mut sess, &map);
+        assert_eq!(
+            r,
+            AudioSyncResult {
+                moved: 1,
+                skipped: 1
+            }
+        );
+        let start = |id| sess.project.event(id).map(|e| e.start).unwrap_or_default();
+        let want = Ticks::from_millis_i64(23_200);
+        assert!(
+            start(ids[1]).abs_diff(want) <= Ticks::from_millis_i64(10),
+            "{:?}",
+            start(ids[1])
+        );
+        assert_eq!(start(v_id), start(ids[1]), "o vídeo agrupado acompanha");
+        assert_eq!(
+            start(ids[2]),
+            Ticks::from_secs_i64(20),
+            "sem correspondência"
+        );
+        assert!(sess.undo());
+        assert_eq!(start(ids[1]), Ticks::from_secs_i64(20));
+        // menos de dois eventos: nada acontece
+        sess.sel_events.clear();
+        assert_eq!(
+            sync_selected_by_audio(&mut sess, &map),
+            AudioSyncResult::default()
+        );
+    }
 
     fn make_audio_media(id: Id, name: &str, secs: i64) -> MediaItem {
         MediaItem {

@@ -3523,5 +3523,8 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accélérer le compositeur, les effets, transitions, Pan/Crop, 3D et couleur sur GPU (wgpu)",
   "Mapa de deslocamento": "Carte de déplacement",
   "Mapa de altura": "Carte de hauteur",
-  "Mapa de relevo": "Carte de relief"
+  "Mapa de relevo": "Carte de relief",
+  "Sincronizar eventos pelo áudio": "Synchroniser les événements par l'audio",
+  "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Sélectionnez au moins deux événements audio (celui de la piste la plus haute sert de référence).",
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} événement(s) synchronisé(s) par l'audio ; {k} sans correspondance."
 }

@@ -3523,5 +3523,8 @@
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "使用 GPU 加速合成器、特效、转场、平移/裁剪、3D 与调色 (wgpu)",
   "Mapa de deslocamento": "置换贴图",
   "Mapa de altura": "高度图",
-  "Mapa de relevo": "凹凸贴图"
+  "Mapa de relevo": "凹凸贴图",
+  "Sincronizar eventos pelo áudio": "按音频同步事件",
+  "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "请选择两个或更多音频事件（最上方轨道的事件为参考）。",
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "已按音频同步 {m} 个事件；{k} 个未找到匹配。"
 }

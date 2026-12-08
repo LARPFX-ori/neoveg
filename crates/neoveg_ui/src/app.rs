@@ -3795,6 +3795,29 @@ impl App {
                     ));
                 }
             }
+            UiAction::SyncSelectedByAudio => {
+                let lang = self.lang();
+                let audio_map = self.media.audio_map();
+                let r = neoveg_engine::engine::audio_tools::sync_selected_by_audio(
+                    &mut self.session,
+                    &audio_map,
+                );
+                self.sync_after_session();
+                let (m, k) = (r.moved.to_string(), r.skipped.to_string());
+                self.set_status(if r.moved + r.skipped == 0 {
+                    tr(
+                        lang,
+                        "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).",
+                    )
+                    .to_string()
+                } else {
+                    tr_args(
+                        lang,
+                        "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.",
+                        &[("m", &m), ("k", &k)],
+                    )
+                });
+            }
             UiAction::OpenAutoDuckingDialog => {
                 self.dlg.audio_tools.ducking_open = true;
             }
@@ -4898,6 +4921,7 @@ impl App {
                 self.cmd_menu_btn(ui, "tools.apply_audio_fx");
                 self.cmd_menu_btn(ui, "tools.rebuild_peaks");
                 self.cmd_menu_btn(ui, "tools.auto_normalize");
+                self.cmd_menu_btn(ui, "tools.sync_by_audio");
                 self.cmd_menu_btn(ui, "tools.auto_ducking");
                 self.cmd_menu_btn(ui, "tools.beat_detection");
                 ui.separator();

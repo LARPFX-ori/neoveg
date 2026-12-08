@@ -506,6 +506,7 @@ pub enum UiAction {
     OpenParentTimeline,
     AddProjectNoteAtCursor,
     AutoNormalizeSelected,
+    SyncSelectedByAudio,
     OpenAutoDuckingDialog,
     OpenBeatDetectionDialog,
     OpenProjectProps,
@@ -3544,6 +3545,15 @@ pub static COMMANDS: &[CommandDef] = &[
         needs_ui: true,
         enabled: has_selected_events_ui,
         run: |_s, h| ui_action(UiAction::AutoNormalizeSelected, h),
+    },
+    CommandDef {
+        id: "tools.sync_by_audio",
+        label: "Sincronizar eventos pelo áudio",
+        menu_path: "Ferramentas/Áudio/Sincronizar eventos pelo áudio",
+        default_shortcut: None,
+        needs_ui: true,
+        enabled: has_selected_events_ui,
+        run: |_s, h| ui_action(UiAction::SyncSelectedByAudio, h),
     },
     CommandDef {
         id: "tools.auto_ducking",
