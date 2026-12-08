@@ -3441,5 +3441,13 @@
   "RGB + Luma": "RGB + Luma",
   "Expandir curvas de parâmetros": "Expand parameter curves",
   "Recolher curvas de parâmetros": "Collapse parameter curves",
-  "Alternar quadro-chave no cursor": "Toggle keyframe at cursor"
+  "Alternar quadro-chave no cursor": "Toggle keyframe at cursor",
+  "Modo de reamostragem": "Resample mode",
+  "Reamostragem inteligente": "Smart resample",
+  "Mesclar quadros (forçar)": "Force frame blend",
+  "Desativar reamostragem": "Disable resample",
+  "Fluxo óptico (câmera lenta)": "Optical flow (slow motion)",
+  "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "4-point planar tracking (scale / rotation / perspective)",
+  "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "Apply perspective corner pin (4-point)",
+  "Limpar fixação planar (Corner Pin)": "Clear planar corner pin"
 }

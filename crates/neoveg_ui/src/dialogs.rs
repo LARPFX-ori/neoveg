@@ -1350,6 +1350,9 @@ pub struct Dialogs {
     pub motion_track_target_track: Option<Id>,
     pub motion_track_invert: bool,
     pub motion_track_step: usize,
+    pub motion_track_planar_4pt: bool,
+    pub motion_track_perspective_pin: bool,
+    pub motion_track_quad: neoveg_engine::engine::planar_track::PlanarQuad,
     save_preset_for: Option<(FxTarget, usize)>,
     save_preset_name: String,
     save_chain_target: Option<FxTarget>,
@@ -2940,6 +2943,7 @@ impl App {
     }
 
     fn motion_track_window(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
         let Some(src_id) = self.dlg.motion_track_src else {
             return;
         };
@@ -3037,6 +3041,40 @@ impl App {
                 }
                 ui.add_space(4.0);
                 ui.checkbox(
+                    &mut self.dlg.motion_track_planar_4pt,
+                    tr(lang, "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)"),
+                );
+                if self.dlg.motion_track_planar_4pt {
+                    if !self.dlg.motion_track_target_is_track {
+                        ui.checkbox(
+                            &mut self.dlg.motion_track_perspective_pin,
+                            tr(lang, "Aplicar fixação em perspectiva (Corner Pin 4 pontos)"),
+                        );
+                    }
+                    let corner_labels = ["SE", "SD", "ID", "IE"];
+                    egui::Grid::new("mt_planar_corners")
+                        .num_columns(3)
+                        .spacing([6.0, 2.0])
+                        .show(ui, |ui| {
+                            for (ci, lbl) in corner_labels.iter().enumerate() {
+                                ui.label(egui::RichText::new(*lbl).small().strong());
+                                ui.add(
+                                    egui::DragValue::new(&mut self.dlg.motion_track_quad.corners[ci][0])
+                                        .range(0.0..=1.0)
+                                        .speed(0.01)
+                                        .prefix("X "),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut self.dlg.motion_track_quad.corners[ci][1])
+                                        .range(0.0..=1.0)
+                                        .speed(0.01)
+                                        .prefix("Y "),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                }
+                ui.checkbox(
                     &mut self.dlg.motion_track_invert,
                     "Inverter movimento (estabilizar / travar ponto)",
                 );
@@ -3067,14 +3105,28 @@ impl App {
                 .motion_track_target_is_track
                 .then_some(self.dlg.motion_track_target_track)
                 .flatten();
-            match self.session.track_event_motion(
-                &self.media,
-                src_id,
-                dst_ev,
-                dst_tr,
-                self.dlg.motion_track_invert,
-                self.dlg.motion_track_step,
-            ) {
+            let track_res = if self.dlg.motion_track_planar_4pt {
+                self.session.track_event_planar_4pt(
+                    &self.media,
+                    src_id,
+                    dst_ev,
+                    dst_tr,
+                    self.dlg.motion_track_quad,
+                    self.dlg.motion_track_perspective_pin,
+                    self.dlg.motion_track_invert,
+                    self.dlg.motion_track_step,
+                )
+            } else {
+                self.session.track_event_motion(
+                    &self.media,
+                    src_id,
+                    dst_ev,
+                    dst_tr,
+                    self.dlg.motion_track_invert,
+                    self.dlg.motion_track_step,
+                )
+            };
+            match track_res {
                 Ok(_) => {
                     self.sync_after_session();
                     self.dlg.motion_track_src = None;
@@ -3483,6 +3535,32 @@ impl App {
                             changed |= ui
                                 .checkbox(&mut e.maintain_aspect, tr(lang, "Manter proporção"))
                                 .changed();
+                            ui.horizontal(|ui| {
+                                ui.label(tr(lang, "Modo de reamostragem"));
+                                let before_rs = e.resample_mode;
+                                egui::ComboBox::from_id_salt(("ev_resample", id))
+                                    .selected_text(e.resample_mode.name_in(lang))
+                                    .show_ui(ui, |ui| {
+                                        for mode in VideoResampleMode::ALL {
+                                            ui.selectable_value(
+                                                &mut e.resample_mode,
+                                                mode,
+                                                mode.name_in(lang),
+                                            );
+                                        }
+                                    });
+                                if e.resample_mode != before_rs {
+                                    changed = true;
+                                }
+                            });
+                            if !e.planar_pin.is_empty()
+                                && ui
+                                    .small_button(tr(lang, "Limpar fixação planar (Corner Pin)"))
+                                    .clicked()
+                            {
+                                e.planar_pin.clear();
+                                changed = true;
+                            }
                         }
                     });
                     ui.end_row();

@@ -3441,5 +3441,13 @@
   "RGB + Luma": "RGB + 輝度",
   "Expandir curvas de parâmetros": "パラメーター曲線を展開",
   "Recolher curvas de parâmetros": "パラメーター曲線を折りたたむ",
-  "Alternar quadro-chave no cursor": "カーソル位置のキーフレームを切り替え"
+  "Alternar quadro-chave no cursor": "カーソル位置のキーフレームを切り替え",
+  "Modo de reamostragem": "リサンプリングモード",
+  "Reamostragem inteligente": "スマートリサンプリング",
+  "Mesclar quadros (forçar)": "フレームブレンド強制",
+  "Desativar reamostragem": "リサンプリング無効",
+  "Fluxo óptico (câmera lenta)": "オプティカルフロー (スローモーション)",
+  "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "4点プレーナートラッキング (拡大縮小/回転/遠近)",
+  "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "遠近コーナーピン (4点) を適用",
+  "Limpar fixação planar (Corner Pin)": "プレーナーコーナーピンを解除"
 }

@@ -3441,5 +3441,13 @@
   "RGB + Luma": "RGB + Luma",
   "Expandir curvas de parâmetros": "Expandir curvas de parámetros",
   "Recolher curvas de parâmetros": "Contraer curvas de parámetros",
-  "Alternar quadro-chave no cursor": "Alternar fotograma clave en el cursor"
+  "Alternar quadro-chave no cursor": "Alternar fotograma clave en el cursor",
+  "Modo de reamostragem": "Modo de remuestreo",
+  "Reamostragem inteligente": "Remuestreo inteligente",
+  "Mesclar quadros (forçar)": "Mezclar fotogramas (forzar)",
+  "Desativar reamostragem": "Desactivar remuestreo",
+  "Fluxo óptico (câmera lenta)": "Flujo óptico (cámara lenta)",
+  "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "Seguimiento planar de 4 puntos (escala / rotación / perspectiva)",
+  "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "Aplicar fijación en perspectiva (Corner Pin 4 puntos)",
+  "Limpar fixação planar (Corner Pin)": "Limpiar fijación planar (Corner Pin)"
 }

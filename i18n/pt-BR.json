@@ -3441,5 +3441,13 @@
   "RGB + Luma": "RGB + Luma",
   "Expandir curvas de parâmetros": "Expandir curvas de parâmetros",
   "Recolher curvas de parâmetros": "Recolher curvas de parâmetros",
-  "Alternar quadro-chave no cursor": "Alternar quadro-chave no cursor"
+  "Alternar quadro-chave no cursor": "Alternar quadro-chave no cursor",
+  "Modo de reamostragem": "Modo de reamostragem",
+  "Reamostragem inteligente": "Reamostragem inteligente",
+  "Mesclar quadros (forçar)": "Mesclar quadros (forçar)",
+  "Desativar reamostragem": "Desativar reamostragem",
+  "Fluxo óptico (câmera lenta)": "Fluxo óptico (câmera lenta)",
+  "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)": "Rastreamento planar de 4 pontos (escala / rotação / perspectiva)",
+  "Aplicar fixação em perspectiva (Corner Pin 4 pontos)": "Aplicar fixação em perspectiva (Corner Pin 4 pontos)",
+  "Limpar fixação planar (Corner Pin)": "Limpar fixação planar (Corner Pin)"
 }
