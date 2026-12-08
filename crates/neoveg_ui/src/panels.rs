@@ -438,6 +438,22 @@ enum FloatDockAction {
     MergeInto(String),
 }
 
+/// Só grava a geometria da janela flutuante quando ela não está maximizada nem
+/// minimizada: no Windows, janelas maximizadas reportam `outer.min = (-8, -8)` e
+/// reenviar isso no `ViewportBuilder` quebra o estado maximizado e corta bordas.
+fn floating_viewport_geom_for_record(
+    maximized: bool,
+    minimized: bool,
+    outer: Option<Rect>,
+    inner: Option<Rect>,
+) -> Option<crate::layout::FloatingGeom> {
+    if maximized || minimized {
+        return None;
+    }
+    let (o, r) = (outer?, inner?);
+    crate::layout::sanitize_floating_geom([o.min.x, o.min.y, r.width(), r.height()])
+}
+
 fn show_floating_viewport(
     ctx: &egui::Context,
     id_salt: impl std::hash::Hash,
@@ -452,16 +468,35 @@ fn show_floating_viewport(
         ctrl: false,
     };
     let vid = egui::ViewportId::from_hash_of(&id_salt);
+    let pass_now = ctx.cumulative_pass_nr();
+    let seen_key = egui::Id::new(("neoveg_float_vp_last_pass", vid));
+    let geom_key = egui::Id::new(("neoveg_float_vp_open_geom", vid));
+    let (opened_now, open_geom) = ctx.data_mut(|d| {
+        let prev_pass = d.get_temp::<u64>(seen_key);
+        let opened = prev_pass.is_none_or(|p| pass_now > p.saturating_add(1));
+        d.insert_temp(seen_key, pass_now);
+        let g = if opened {
+            d.insert_temp(geom_key, spec.geom);
+            spec.geom
+        } else {
+            d.get_temp::<Option<crate::layout::FloatingGeom>>(geom_key)
+                .unwrap_or(spec.geom)
+        };
+        (opened, g)
+    });
     let builder = egui::ViewportBuilder::default()
         .with_title(format!("{} - Neoveg", spec.title))
         .with_min_inner_size(spec.min_size)
         .with_resizable(true)
         .with_decorations(true)
         .with_icon(spec.icon.clone());
-    let builder = match spec.geom {
+    let builder = match open_geom {
         Some([x, y, w, h]) => builder.with_position([x, y]).with_inner_size([w, h]),
         None => builder.with_inner_size(spec.inner_size),
     };
+    if opened_now {
+        ctx.send_viewport_cmd_to(vid, egui::ViewportCommand::Focus);
+    }
     crate::dialog_window::follow_main_minimize(ctx, vid);
     ctx.show_viewport_immediate(vid, builder, |v_ctx, class| {
         if class == egui::ViewportClass::Embedded {
@@ -493,16 +528,17 @@ fn show_floating_viewport(
             if v_ctx.input(|i| i.viewport().close_requested()) {
                 out.open = false;
             }
-            let (outer, inner) = v_ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
+            let (outer, inner, maximized, minimized) = v_ctx.input(|i| {
+                let vp = i.viewport();
+                (
+                    vp.outer_rect,
+                    vp.inner_rect,
+                    vp.maximized.unwrap_or(false),
+                    vp.minimized.unwrap_or(false),
+                )
+            });
             out.ctrl = v_ctx.input(|i| i.modifiers.ctrl);
-            if let (Some(o), Some(r)) = (outer, inner) {
-                out.geom = crate::layout::sanitize_floating_geom([
-                    o.min.x,
-                    o.min.y,
-                    r.width(),
-                    r.height(),
-                ]);
-            }
+            out.geom = floating_viewport_geom_for_record(maximized, minimized, outer, inner);
             egui::CentralPanel::default().show(v_ctx, |ui| {
                 if spec.can_dock {
                     ui.horizontal(|ui| {
@@ -8008,5 +8044,17 @@ mod safe_guide_tests {
             assert!(db.is_finite() && (-60.0..=12.0).contains(&db));
         }
         assert_eq!(master_y_to_db(50.0, 100.0, 100.0), 0.0);
+    }
+
+    #[test]
+    fn janela_flutuante_maximizada_ou_minimizada_nao_sobrescreve_geometria() {
+        let outer = Some(Rect::from_min_size(pos2(120.0, 80.0), vec2(980.0, 640.0)));
+        let inner = Some(Rect::from_min_size(pos2(128.0, 110.0), vec2(964.0, 602.0)));
+        assert!(floating_viewport_geom_for_record(true, false, outer, inner).is_none());
+        assert!(floating_viewport_geom_for_record(false, true, outer, inner).is_none());
+        assert_eq!(
+            floating_viewport_geom_for_record(false, false, outer, inner),
+            Some([120.0, 80.0, 964.0, 602.0])
+        );
     }
 }
