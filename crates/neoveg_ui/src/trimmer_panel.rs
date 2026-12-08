@@ -17,7 +17,10 @@ use egui::{
 use neoveg_common::time::{format_ticks, parse_time};
 use neoveg_common::{tr, tr_args, Language};
 use neoveg_engine::media::audio::WaveChannel;
+use neoveg_engine::media::MediaCache;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Quantas mídias o histórico guarda.
 pub(crate) const HISTORY_MAX: usize = 20;
@@ -244,6 +247,99 @@ impl TrimBtn {
     }
 }
 
+struct TrimmerDecodeReq {
+    media_id: Id,
+    item: MediaItem,
+    t: Ticks,
+    w: u32,
+    h: u32,
+    cache: Arc<MediaCache>,
+    ctx: egui::Context,
+}
+
+struct TrimmerDecodeResult {
+    media_id: Id,
+    t: Ticks,
+    image: egui::ColorImage,
+}
+
+/// Worker assíncrono coalescente para decodificação de vídeo no Trimmer:
+/// mantém apenas o pedido mais recente para evitar bloqueio da UI durante
+/// scrub ou reprodução de mídia H.264/HEVC (§0.6).
+pub(crate) struct TrimmerDecodeWorker {
+    pending: Arc<(Mutex<Option<TrimmerDecodeReq>>, Condvar)>,
+    ready: Arc<Mutex<Option<TrimmerDecodeResult>>>,
+    stop: Arc<AtomicBool>,
+    in_flight: Option<(Id, Ticks)>,
+}
+
+impl TrimmerDecodeWorker {
+    fn new() -> Self {
+        let pending: Arc<(Mutex<Option<TrimmerDecodeReq>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        let ready: Arc<Mutex<Option<TrimmerDecodeResult>>> = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
+        let p_w = pending.clone();
+        let r_w = ready.clone();
+        let s_w = stop.clone();
+        let _ = crate::util::spawn("neoveg-trimmer-decode", move || {
+            let _ = crate::util::guard("trimmer_decode_worker", || loop {
+                let req = {
+                    let (lock_m, cvar) = &*p_w;
+                    let mut guard = crate::util::lock(lock_m);
+                    while guard.is_none() && !s_w.load(Ordering::Acquire) {
+                        guard = cvar
+                            .wait(guard)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    }
+                    if s_w.load(Ordering::Acquire) {
+                        return;
+                    }
+                    guard.take()
+                };
+                let Some(req) = req else {
+                    continue;
+                };
+                if let Some(img) = req.cache.video_frame(&req.item, req.t, req.w, req.h) {
+                    let ci = rgba_to_color_image(&img);
+                    *crate::util::lock(&r_w) = Some(TrimmerDecodeResult {
+                        media_id: req.media_id,
+                        t: req.t,
+                        image: ci,
+                    });
+                    req.ctx.request_repaint();
+                }
+            });
+        });
+        Self {
+            pending,
+            ready,
+            stop,
+            in_flight: None,
+        }
+    }
+
+    fn request(&mut self, req: TrimmerDecodeReq) {
+        self.in_flight = Some((req.media_id, req.t));
+        let (lock_m, cvar) = &*self.pending;
+        *crate::util::lock(lock_m) = Some(req);
+        cvar.notify_one();
+    }
+
+    fn take_ready(&self) -> Option<TrimmerDecodeResult> {
+        crate::util::lock(&self.ready).take()
+    }
+}
+
+impl Drop for TrimmerDecodeWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let (lock_m, cvar) = &*self.pending;
+        *crate::util::lock(lock_m) = None;
+        cvar.notify_all();
+    }
+}
+
 pub struct TrimmerState {
     pub media_id: Option<Id>,
     pub cursor: Ticks,
@@ -309,6 +405,8 @@ pub struct TrimmerState {
     pub drag_mode: Option<TrimmerDragMode>,
     /// Temporizador para repetição contínua ao segurar Quadro anterior / Próximo quadro (VEGAS Pro p. 315).
     pub step_hold_accum: f32,
+    /// Worker assíncrono de decodificação de vídeo do Trimmer (evita travar a UI).
+    pub(crate) decode_worker: Option<TrimmerDecodeWorker>,
 }
 
 impl Default for TrimmerState {
@@ -351,6 +449,7 @@ impl Default for TrimmerState {
             scrollbar_drag: None,
             drag_mode: None,
             step_hold_accum: 0.0,
+            decode_worker: None,
         }
     }
 }
@@ -1791,23 +1890,43 @@ impl App {
         w: u32,
         h: u32,
     ) {
-        if self.trimmer.last_frame == Some((media_id, t)) {
-            return;
-        }
-        if let Some(img) = self
-            .media
-            .video_frame(item, t, w.clamp(64, 960), h.clamp(36, 540))
-        {
-            let ci = rgba_to_color_image(&img);
-            match &mut self.trimmer.tex {
-                Some(tex) => tex.set(ci, egui::TextureOptions::LINEAR),
-                None => {
-                    self.trimmer.tex =
-                        Some(ctx.load_texture("trimmer_preview", ci, egui::TextureOptions::LINEAR));
+        // Coleta qualquer quadro já decodificado em background sem bloquear a UI.
+        if let Some(worker) = self.trimmer.decode_worker.as_ref() {
+            if let Some(res) = worker.take_ready() {
+                if res.media_id == media_id {
+                    match &mut self.trimmer.tex {
+                        Some(tex) => tex.set(res.image, egui::TextureOptions::LINEAR),
+                        None => {
+                            self.trimmer.tex = Some(ctx.load_texture(
+                                "trimmer_preview",
+                                res.image,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                    self.trimmer.last_frame = Some((res.media_id, res.t));
                 }
             }
         }
-        self.trimmer.last_frame = Some((media_id, t));
+        if self.trimmer.last_frame == Some((media_id, t)) {
+            return;
+        }
+        let worker = self
+            .trimmer
+            .decode_worker
+            .get_or_insert_with(TrimmerDecodeWorker::new);
+        if worker.in_flight == Some((media_id, t)) {
+            return;
+        }
+        worker.request(TrimmerDecodeReq {
+            media_id,
+            item: item.clone(),
+            t,
+            w: w.clamp(64, 960),
+            h: h.clamp(36, 540),
+            cache: self.media.clone(),
+            ctx: ctx.clone(),
+        });
     }
 
     /// Linha do alto: histórico, ordenar, remover atual, limpar, abrir o evento
@@ -4037,5 +4156,35 @@ mod tests {
 
         let seq = make_item("Sequência 02", MediaSource::Sequence { id: 7 });
         assert_eq!(format_trimmer_history_entry(&seq), "Sequência 02");
+    }
+
+    #[test]
+    fn trimmer_decode_worker_entrega_quadro_assincrono_e_encerra_limpo() {
+        let imp = neoveg_engine::media::import_generated(GenSpec::ColorBars);
+        let cache = Arc::new(MediaCache::default());
+        cache.insert(imp.item.id, imp.entry);
+        let ctx = egui::Context::default();
+        let mut worker = TrimmerDecodeWorker::new();
+        worker.request(TrimmerDecodeReq {
+            media_id: imp.item.id,
+            item: imp.item.clone(),
+            t: Ticks::ZERO,
+            w: 64,
+            h: 36,
+            cache,
+            ctx,
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut got = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(r) = worker.take_ready() {
+                got = Some(r);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let res = got.expect("worker deve entregar quadro decodificado sem bloquear");
+        assert_eq!(res.media_id, imp.item.id);
+        assert_eq!(res.image.size, [64, 36]);
     }
 }
