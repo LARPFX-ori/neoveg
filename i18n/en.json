@@ -3520,5 +3520,8 @@
   "Automática": "Automatic",
   "Esquerda para direita (LTR)": "Left-to-right (LTR)",
   "Direita para esquerda (RTL)": "Right-to-left (RTL)",
-  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accelerate compositor, FX, transitions, Pan/Crop, 3D and color on GPU (wgpu)"
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accelerate compositor, FX, transitions, Pan/Crop, 3D and color on GPU (wgpu)",
+  "Mapa de deslocamento": "Displacement Map",
+  "Mapa de altura": "Height Map",
+  "Mapa de relevo": "Bump Map"
 }
