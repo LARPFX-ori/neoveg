@@ -2583,6 +2583,13 @@ impl App {
                     pending_nav = Some(p.to_path_buf());
                 }
             }
+            if ui
+                .small_button("↻")
+                .on_hover_text(tr(lang, "Atualizar lista de arquivos"))
+                .clicked()
+            {
+                ui.ctx().request_repaint();
+            }
             let is_fav = self
                 .explorer_ui
                 .favorites
@@ -2638,64 +2645,73 @@ impl App {
             }
         });
 
-        // Barra de endereço clicável em migalhas (breadcrumbs) ou edição direta (p. 45)
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if self.explorer_ui.editing_path {
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.explorer_ui.path_buf)
-                        .desired_width((ui.available_width() - 56.0).max(120.0)),
-                );
-                let commit = ui.small_button("OK").clicked()
-                    || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                if commit {
-                    let p = PathBuf::from(self.explorer_ui.path_buf.trim());
-                    if p.is_dir() {
-                        pending_nav = Some(p);
-                    }
-                    self.explorer_ui.editing_path = false;
-                }
-                if ui.small_button("×").clicked() {
-                    self.explorer_ui.editing_path = false;
-                }
-            } else {
-                let mut accum = PathBuf::new();
-                let comps: Vec<PathBuf> = self
-                    .explorer_dir
-                    .components()
-                    .map(|c| {
-                        accum.push(c.as_os_str());
-                        accum.clone()
-                    })
-                    .collect();
-                for (i, path_step) in comps.iter().enumerate() {
-                    if i > 0 {
-                        ui.label(
-                            egui::RichText::new("›")
-                                .small()
-                                .color(self.theme.text_muted),
+        // Barra de endereço clicável em migalhas (breadcrumbs) em moldura escura (VEGAS Pro)
+        egui::Frame::NONE
+            .fill(self.theme.extreme_bg)
+            .stroke(Stroke::new(1.0_f32, self.theme.border))
+            .corner_radius(2.0)
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if self.explorer_ui.editing_path {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.explorer_ui.path_buf)
+                                .desired_width((ui.available_width() - 56.0).max(120.0)),
                         );
+                        let commit = ui.small_button("OK").clicked()
+                            || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        if commit {
+                            let p = PathBuf::from(self.explorer_ui.path_buf.trim());
+                            if p.is_dir() {
+                                pending_nav = Some(p);
+                            }
+                            self.explorer_ui.editing_path = false;
+                        }
+                        if ui.small_button("×").clicked() {
+                            self.explorer_ui.editing_path = false;
+                        }
+                    } else {
+                        let mut accum = PathBuf::new();
+                        let comps: Vec<PathBuf> = self
+                            .explorer_dir
+                            .components()
+                            .map(|c| {
+                                accum.push(c.as_os_str());
+                                accum.clone()
+                            })
+                            .collect();
+                        for (i, path_step) in comps.iter().enumerate() {
+                            if i > 0 {
+                                ui.label(
+                                    egui::RichText::new("›")
+                                        .small()
+                                        .color(self.theme.text_muted),
+                                );
+                            }
+                            let label = path_step
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| path_step.to_string_lossy().to_string());
+                            let is_last = i + 1 == comps.len();
+                            let btn =
+                                ui.selectable_label(is_last, egui::RichText::new(label).small());
+                            if btn.clicked() && !is_last {
+                                pending_nav = Some(path_step.clone());
+                            }
+                        }
+                        if ui
+                            .small_button(tr(lang, "Editar"))
+                            .on_hover_text(tr(lang, "Digitar caminho completo da pasta"))
+                            .clicked()
+                        {
+                            self.explorer_ui.path_buf =
+                                self.explorer_dir.to_string_lossy().to_string();
+                            self.explorer_ui.editing_path = true;
+                        }
                     }
-                    let label = path_step
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| path_step.to_string_lossy().to_string());
-                    let is_last = i + 1 == comps.len();
-                    let btn = ui.selectable_label(is_last, egui::RichText::new(label).small());
-                    if btn.clicked() && !is_last {
-                        pending_nav = Some(path_step.clone());
-                    }
-                }
-                if ui
-                    .small_button(tr(lang, "Editar"))
-                    .on_hover_text(tr(lang, "Digitar caminho completo da pasta"))
-                    .clicked()
-                {
-                    self.explorer_ui.path_buf = self.explorer_dir.to_string_lossy().to_string();
-                    self.explorer_ui.editing_path = true;
-                }
-            }
-        });
+                });
+            });
         ui.separator();
 
         // Leitura segura do diretório atual
