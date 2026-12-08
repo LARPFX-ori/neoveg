@@ -582,6 +582,7 @@ pub enum UiAction {
     SetTrackDefaultProps,
     CycleStereo3dMode,
     OpenMotionTrackDialog,
+    OpenBurnDiscDialog,
     ApplyAudioFxNonRealtime,
     OpenCustomizeToolbar,
     OpenCommandMarkerDialog,
@@ -4009,6 +4010,15 @@ pub static COMMANDS: &[CommandDef] = &[
         needs_ui: true,
         enabled: ui_enabled,
         run: |_s, h| ui_action(UiAction::ApplyAudioFxNonRealtime, h),
+    },
+    CommandDef {
+        id: "tools.burn_disc",
+        label: "Gravar disco (CD de áudio / DVD / VCD)...",
+        menu_path: "Ferramentas/Gravar disco...",
+        default_shortcut: None,
+        needs_ui: true,
+        enabled: ui_enabled,
+        run: |_s, h| ui_action(UiAction::OpenBurnDiscDialog, h),
     },
     CommandDef {
         id: "options.bypass_all_audio_fx",

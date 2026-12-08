@@ -5,7 +5,9 @@
 //!   neoveg --render projeto.neoveg saida.ext  renderiza sem interface (MP4, MOV, 3GP, WMV, AVI, GIF, Y4M, sequências PNG/JPG/TIF/TGA/BMP/WebP/DPX/EXR/PNM/QOI ou áudio WAV/BWF/RF64/W64/AIFF/AU/CAF/QOA/M4A/WMA/MP3)
 //!   neoveg --run-script script.cs             tenta executar um script C# (.NET Host)
 //!   neoveg --command <id> [projeto [saida]]   executa comando da Tabela Única headless
-//!   neoveg --list-commands                    lista todos os comandos e atalhos
+//!   neoveg --list-commands [--json]           lista todos os comandos e atalhos
+//!   neoveg --inspect projeto.neoveg [--json]  inspeciona metadados e resumo do projeto
+//!   neoveg --mcp [--mcp-project p] [--mcp-allow ação]...  servidor MCP JSON-RPC 2.0 sobre stdio
 
 #![deny(
     clippy::unwrap_used,
@@ -17,8 +19,11 @@
 )]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod mcp;
+
 use neoveg_common::{set_active_language, tr, tr_args, Language};
 use neoveg_engine::{media, model, prefs, recovery, render, util};
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -26,6 +31,11 @@ use std::sync::Arc;
 enum Cli {
     Help,
     ListCommands,
+    Inspect(PathBuf),
+    Mcp {
+        proj: Option<PathBuf>,
+        allow: Vec<String>,
+    },
     Gui(Option<PathBuf>),
     Render {
         proj: PathBuf,
@@ -54,11 +64,17 @@ fn is_nologo(arg: &str) -> bool {
     arg.eq_ignore_ascii_case("--nologo") || arg.eq_ignore_ascii_case("/nologo")
 }
 
-/// Linha extra da ajuda: o modo da taxa de vídeo no `--render`.
+/// Linha extra da ajuda: o modo da taxa de vídeo no `--render`, saída `--json` e servidor `--mcp`.
 const HELP_RENDER_RATE: &str = "  neoveg --render projeto.neoveg saida.mp4 <taxa>  taxa de vídeo: constante:KBPS, variavel:MEDIA:MAX (kbps) ou qualidade:1-100";
+const HELP_AUTOMATION: &str = "  neoveg [--json] --inspect projeto.neoveg         inspeciona resumo do projeto (texto ou JSON)\n  neoveg --mcp [--mcp-project p] [--mcp-allow a]   servidor MCP JSON-RPC sobre stdio (somente leitura por padrão)";
 
 fn help_text(lang: Language) -> String {
-    format!("{}\n{}", tr(lang, HELP), tr(lang, HELP_RENDER_RATE))
+    format!(
+        "{}\n{}\n{}",
+        tr(lang, HELP),
+        tr(lang, HELP_RENDER_RATE),
+        HELP_AUTOMATION
+    )
 }
 
 /// Modo, taxa média (kbps), taxa máxima (kbps) e qualidade de `constante:KBPS`,
@@ -91,17 +107,83 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     parse_args_in(args, Language::PtBr).map(|(_, cli)| cli)
 }
 
+#[allow(dead_code)]
 fn parse_args_in(args: &[String], fallback: Language) -> Result<(Option<Language>, Cli), String> {
+    parse_args_full(args, fallback).map(|(lang, _, cli)| (lang, cli))
+}
+
+fn parse_args_full(
+    args: &[String],
+    fallback: Language,
+) -> Result<(Option<Language>, bool, Cli), String> {
     let raw: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
-    if raw.len() > 10 {
+    if raw.len() > 32 {
         return Err(tr(fallback, "argumentos demais na linha de comando").into());
     }
     let mut lang_override: Option<Language> = None;
+    let mut json_output = false;
+    let mut mcp_mode = false;
+    let mut mcp_project: Option<PathBuf> = None;
+    let mut mcp_allow: Vec<String> = Vec::new();
     let mut filtered: Vec<&str> = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
         let arg = raw[i];
         if is_nologo(arg) {
+            i += 1;
+            continue;
+        }
+        if arg == "--json" {
+            json_output = true;
+            i += 1;
+            continue;
+        }
+        if arg == "--mcp" {
+            mcp_mode = true;
+            i += 1;
+            continue;
+        }
+        if arg == "--mcp-project" {
+            let Some(&p) = raw.get(i + 1) else {
+                let l = lang_override.unwrap_or(fallback);
+                return Err(tr_args(
+                    l,
+                    "uso inválido: {msg}\n{help}",
+                    &[("msg", &"--mcp-project"), ("help", &help_text(l))],
+                ));
+            };
+            mcp_project = Some(PathBuf::from(p));
+            i += 2;
+            continue;
+        }
+        if let Some(p) = arg.strip_prefix("--mcp-project=") {
+            if p.is_empty() {
+                let l = lang_override.unwrap_or(fallback);
+                return Err(tr_args(
+                    l,
+                    "uso inválido: {msg}\n{help}",
+                    &[("msg", &"--mcp-project"), ("help", &help_text(l))],
+                ));
+            }
+            mcp_project = Some(PathBuf::from(p));
+            i += 1;
+            continue;
+        }
+        if arg == "--mcp-allow" {
+            let Some(&spec) = raw.get(i + 1) else {
+                let l = lang_override.unwrap_or(fallback);
+                return Err(tr_args(
+                    l,
+                    "uso inválido: {msg}\n{help}",
+                    &[("msg", &"--mcp-allow"), ("help", &help_text(l))],
+                ));
+            };
+            mcp_allow.push(spec.to_string());
+            i += 2;
+            continue;
+        }
+        if let Some(spec) = arg.strip_prefix("--mcp-allow=") {
+            mcp_allow.push(spec.to_string());
             i += 1;
             continue;
         }
@@ -144,6 +226,34 @@ fn parse_args_in(args: &[String], fallback: Language) -> Result<(Option<Language
     }
 
     let err_lang = lang_override.unwrap_or(fallback);
+    if mcp_mode {
+        if !filtered.is_empty() {
+            let joined = filtered.join(" ");
+            return Err(tr_args(
+                err_lang,
+                "uso inválido: {msg}\n{help}",
+                &[("msg", &joined), ("help", &help_text(err_lang))],
+            ));
+        }
+        return Ok((
+            lang_override,
+            true,
+            Cli::Mcp {
+                proj: mcp_project,
+                allow: mcp_allow,
+            },
+        ));
+    }
+    if mcp_project.is_some() || !mcp_allow.is_empty() {
+        return Err(tr_args(
+            err_lang,
+            "uso inválido: {msg}\n{help}",
+            &[
+                ("msg", &"--mcp-allow/--mcp-project exigem --mcp"),
+                ("help", &help_text(err_lang)),
+            ],
+        ));
+    }
     if filtered.len() > 8 {
         return Err(tr(err_lang, "argumentos demais na linha de comando").into());
     }
@@ -151,6 +261,7 @@ fn parse_args_in(args: &[String], fallback: Language) -> Result<(Option<Language
         [] => Cli::Gui(None),
         ["-h"] | ["--help"] | ["/?"] => Cli::Help,
         ["--list-commands"] => Cli::ListCommands,
+        ["--inspect", p] => Cli::Inspect(PathBuf::from(p)),
         ["--probe-integrations"] => Cli::ProbeIntegrations,
         ["--crash-dialog", p] => Cli::CrashDialog(PathBuf::from(p)),
         ["--open", p] | [p] if !p.starts_with('-') => Cli::Gui(Some(PathBuf::from(p))),
@@ -199,7 +310,30 @@ fn parse_args_in(args: &[String], fallback: Language) -> Result<(Option<Language
             ));
         }
     };
-    Ok((lang_override, cmd))
+    Ok((lang_override, json_output, cmd))
+}
+
+fn format_commands_json(
+    shortcuts: &std::collections::HashMap<String, Option<String>>,
+    lang: Language,
+) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = neoveg_scripting::list_commands_in(shortcuts, lang)
+        .into_iter()
+        .map(|(id, menu, label, sc)| {
+            json!({
+                "id": id,
+                "menu": menu,
+                "label": label,
+                "shortcut": sc,
+            })
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "language": lang.code(),
+        "count": rows.len(),
+        "commands": rows,
+    })
 }
 
 fn render_cli(
@@ -413,10 +547,15 @@ fn main() -> anyhow::Result<()> {
         .ok()
         .and_then(|v| Language::from_code(&v));
     let fallback_lang = env_lang.unwrap_or_else(|| boot_prefs.lang());
-    let (cli_lang, cli_cmd) = match parse_args_in(&args, fallback_lang) {
+    let (cli_lang, json_out, cli_cmd) = match parse_args_full(&args, fallback_lang) {
         Ok(parsed) => parsed,
         Err(msg) => {
-            eprintln!("{msg}");
+            if args.iter().skip(1).any(|a| a == "--json") {
+                let payload = json!({ "ok": false, "error": msg });
+                println!("{payload}");
+            } else {
+                eprintln!("{msg}");
+            }
             std::process::exit(1);
         }
     };
@@ -426,35 +565,118 @@ fn main() -> anyhow::Result<()> {
 
     let open = match cli_cmd {
         Cli::Help => {
-            println!("{}", help_text(effective_lang));
+            if json_out {
+                println!(
+                    "{}",
+                    json!({
+                        "ok": true,
+                        "language": effective_lang.code(),
+                        "help": help_text(effective_lang),
+                    })
+                );
+            } else {
+                println!("{}", help_text(effective_lang));
+            }
             return Ok(());
         }
         Cli::ListCommands => {
-            for (id, menu, label, sc) in
-                neoveg_scripting::list_commands_in(&boot_prefs.shortcuts, effective_lang)
-            {
+            if json_out {
                 println!(
-                    "{:<28} {:<36} {} ({})",
-                    id,
-                    menu,
-                    label,
-                    sc.unwrap_or_else(|| "-".into())
+                    "{}",
+                    format_commands_json(&boot_prefs.shortcuts, effective_lang)
                 );
+            } else {
+                for (id, menu, label, sc) in
+                    neoveg_scripting::list_commands_in(&boot_prefs.shortcuts, effective_lang)
+                {
+                    println!(
+                        "{:<28} {:<36} {} ({})",
+                        id,
+                        menu,
+                        label,
+                        sc.unwrap_or_else(|| "-".into())
+                    );
+                }
+            }
+            return Ok(());
+        }
+        Cli::Inspect(proj_path) => match model::Project::load_file(&proj_path) {
+            Ok((p, fixes)) => {
+                if json_out {
+                    println!(
+                        "{}",
+                        mcp::project_summary_json(&p, Some(&proj_path), &fixes)
+                    );
+                } else {
+                    println!(
+                            "{}: {}x{} @ {:.3} fps, {} Hz, trilhas={}, midia={}, marcadores={}, regioes={}",
+                            proj_path.display(),
+                            p.settings.width,
+                            p.settings.height,
+                            p.settings.fps.as_f64(),
+                            p.settings.sample_rate,
+                            p.tracks.len(),
+                            p.media.len(),
+                            p.markers.len(),
+                            p.regions.len()
+                        );
+                }
+                return Ok(());
+            }
+            Err(e) => {
+                if json_out {
+                    println!(
+                        "{}",
+                        json!({ "ok": false, "path": proj_path.display().to_string(), "error": e })
+                    );
+                } else {
+                    eprintln!("Neoveg: {e}");
+                }
+                std::process::exit(1);
+            }
+        },
+        Cli::Mcp { proj, allow } => {
+            if let Err(e) = mcp::run_mcp_stdio(proj.as_deref(), &allow, effective_lang, &boot_prefs)
+            {
+                eprintln!("Neoveg MCP: {e}");
+                std::process::exit(1);
             }
             return Ok(());
         }
         Cli::Render { proj, out, rate } => {
             if let Err(e) = render_cli(&proj, &out, rate.as_deref(), effective_lang) {
                 let err_s = format!("{e:#}");
-                eprintln!(
-                    "{}",
-                    tr_args(
-                        effective_lang,
-                        "erro ao renderizar: {err}",
-                        &[("err", &err_s)]
-                    )
-                );
+                if json_out {
+                    println!(
+                        "{}",
+                        json!({
+                            "ok": false,
+                            "project": proj.display().to_string(),
+                            "output": out.display().to_string(),
+                            "error": err_s,
+                        })
+                    );
+                } else {
+                    eprintln!(
+                        "{}",
+                        tr_args(
+                            effective_lang,
+                            "erro ao renderizar: {err}",
+                            &[("err", &err_s)]
+                        )
+                    );
+                }
                 std::process::exit(1);
+            }
+            if json_out {
+                println!(
+                    "{}",
+                    json!({
+                        "ok": true,
+                        "project": proj.display().to_string(),
+                        "output": out.display().to_string(),
+                    })
+                );
             }
             return Ok(());
         }
@@ -465,15 +687,39 @@ fn main() -> anyhow::Result<()> {
         } => {
             if let Err(e) = encode_cli(&src, &out, preset_id.as_deref(), effective_lang) {
                 let err_s = format!("{e:#}");
-                eprintln!(
-                    "{}",
-                    tr_args(
-                        effective_lang,
-                        "erro no Neoveg Encoder: {err}",
-                        &[("err", &err_s)],
-                    )
-                );
+                if json_out {
+                    println!(
+                        "{}",
+                        json!({
+                            "ok": false,
+                            "source": src.display().to_string(),
+                            "output": out.display().to_string(),
+                            "preset": preset_id,
+                            "error": err_s,
+                        })
+                    );
+                } else {
+                    eprintln!(
+                        "{}",
+                        tr_args(
+                            effective_lang,
+                            "erro no Neoveg Encoder: {err}",
+                            &[("err", &err_s)],
+                        )
+                    );
+                }
                 std::process::exit(1);
+            }
+            if json_out {
+                println!(
+                    "{}",
+                    json!({
+                        "ok": true,
+                        "source": src.display().to_string(),
+                        "output": out.display().to_string(),
+                        "preset": preset_id,
+                    })
+                );
             }
             return Ok(());
         }
@@ -483,8 +729,33 @@ fn main() -> anyhow::Result<()> {
                 effective_lang,
             );
             if let Err(e) = neoveg_scripting::run_cs_script(&s, &mut ctx) {
-                eprintln!("Neoveg: {e}");
+                if json_out {
+                    println!(
+                        "{}",
+                        json!({
+                            "ok": false,
+                            "script": s.display().to_string(),
+                            "error": e.to_string(),
+                        })
+                    );
+                } else {
+                    eprintln!("Neoveg: {e}");
+                }
                 std::process::exit(2);
+            }
+            if json_out {
+                println!(
+                    "{}",
+                    json!({
+                        "ok": true,
+                        "script": s.display().to_string(),
+                        "messages": ctx.messages,
+                        "tracks": ctx.session.project.tracks.len(),
+                        "markers": ctx.session.project.markers.len(),
+                        "buses": ctx.session.project.audio_buses.len(),
+                    })
+                );
+                return Ok(());
             }
             for msg in &ctx.messages {
                 println!("{msg}");
@@ -516,11 +787,35 @@ fn main() -> anyhow::Result<()> {
                 effective_lang,
             ) {
                 Ok(msg) => {
-                    println!("{msg}");
+                    if json_out {
+                        println!(
+                            "{}",
+                            json!({
+                                "ok": true,
+                                "command": id,
+                                "project": proj.as_ref().map(|p| p.display().to_string()),
+                                "output": out.as_ref().map(|p| p.display().to_string()),
+                                "message": msg,
+                            })
+                        );
+                    } else {
+                        println!("{msg}");
+                    }
                     return Ok(());
                 }
                 Err(e) => {
-                    eprintln!("Neoveg: {e}");
+                    if json_out {
+                        println!(
+                            "{}",
+                            json!({
+                                "ok": false,
+                                "command": id,
+                                "error": e,
+                            })
+                        );
+                    } else {
+                        eprintln!("Neoveg: {e}");
+                    }
                     std::process::exit(1);
                 }
             }
@@ -742,5 +1037,55 @@ mod tests {
             let cmds = neoveg_scripting::list_commands_in(&Default::default(), lang);
             assert!(!cmds.is_empty());
         }
+    }
+
+    #[test]
+    fn cli_json_inspect_e_flags_mcp_funcionam_e_rejeitam_uso_invalido() {
+        assert_eq!(
+            parse_args_full(&a(&["neoveg", "--json", "--list-commands"]), Language::PtBr),
+            Ok((None, true, Cli::ListCommands))
+        );
+        assert_eq!(
+            parse_args_full(
+                &a(&["neoveg", "--inspect", "demo.neoveg", "--json"]),
+                Language::PtBr
+            ),
+            Ok((None, true, Cli::Inspect(PathBuf::from("demo.neoveg"))))
+        );
+        assert_eq!(
+            parse_args_full(
+                &a(&[
+                    "neoveg",
+                    "--mcp",
+                    "--mcp-project",
+                    "p.neoveg",
+                    "--mcp-allow",
+                    "command:insert.marker",
+                    "--mcp-allow=save_project",
+                ]),
+                Language::PtBr
+            ),
+            Ok((
+                None,
+                true,
+                Cli::Mcp {
+                    proj: Some(PathBuf::from("p.neoveg")),
+                    allow: vec!["command:insert.marker".into(), "save_project".into()],
+                }
+            ))
+        );
+        assert!(parse_args_full(
+            &a(&["neoveg", "--mcp-allow", "save_project"]),
+            Language::PtBr
+        )
+        .is_err());
+        assert!(
+            parse_args_full(&a(&["neoveg", "--mcp", "--list-commands"]), Language::PtBr).is_err()
+        );
+
+        let cmds_json = format_commands_json(&Default::default(), Language::En);
+        assert_eq!(cmds_json["ok"], true);
+        assert_eq!(cmds_json["language"], "en");
+        assert!(cmds_json["count"].as_u64().unwrap_or(0) > 10);
     }
 }

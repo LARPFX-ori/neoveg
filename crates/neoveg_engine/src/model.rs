@@ -4663,10 +4663,22 @@ pub enum TransitionKind {
     Shuffle3D,
     PageLoop,
     PageRoll,
+    CrossEffect,
+    AdditiveDissolve,
+    NonAdditiveDissolve,
+    FlashBlack,
+    FadeThroughWhite,
+    LinearWipe,
+    BarnDoorVertical,
+    SplitVertical,
+    WhipPanLeft,
+    WhipPanRight,
+    ZoomBlur,
+    PixelateDissolve,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 38] = [
+    pub const ALL: [TransitionKind; 50] = [
         TransitionKind::Dissolve,
         TransitionKind::FadeThroughBlack,
         TransitionKind::WipeLeft,
@@ -4705,6 +4717,18 @@ impl TransitionKind {
         TransitionKind::Shuffle3D,
         TransitionKind::PageLoop,
         TransitionKind::PageRoll,
+        TransitionKind::CrossEffect,
+        TransitionKind::AdditiveDissolve,
+        TransitionKind::NonAdditiveDissolve,
+        TransitionKind::FlashBlack,
+        TransitionKind::FadeThroughWhite,
+        TransitionKind::LinearWipe,
+        TransitionKind::BarnDoorVertical,
+        TransitionKind::SplitVertical,
+        TransitionKind::WhipPanLeft,
+        TransitionKind::WhipPanRight,
+        TransitionKind::ZoomBlur,
+        TransitionKind::PixelateDissolve,
     ];
     pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
         let pt = match self {
@@ -4746,6 +4770,18 @@ impl TransitionKind {
             TransitionKind::Shuffle3D => "Embaralhar 3D",
             TransitionKind::PageLoop => "Loop de página",
             TransitionKind::PageRoll => "Rolo de página",
+            TransitionKind::CrossEffect => "Efeito cruzado",
+            TransitionKind::AdditiveDissolve => "Dissolução aditiva",
+            TransitionKind::NonAdditiveDissolve => "Dissolução não aditiva",
+            TransitionKind::FlashBlack => "Flash preto",
+            TransitionKind::FadeThroughWhite => "Fade pelo branco",
+            TransitionKind::LinearWipe => "Varredura linear",
+            TransitionKind::BarnDoorVertical => "Porta de celeiro vertical",
+            TransitionKind::SplitVertical => "Divisão vertical",
+            TransitionKind::WhipPanLeft => "Panorâmica rápida esquerda",
+            TransitionKind::WhipPanRight => "Panorâmica rápida direita",
+            TransitionKind::ZoomBlur => "Zoom com desfoque",
+            TransitionKind::PixelateDissolve => "Dissolução pixelada",
         };
         neoveg_common::tr(lang, pt)
     }
@@ -5396,6 +5432,18 @@ pub enum FxKind {
     AutoLooks,
     /// Sobreposição de código de tempo SMPTE (`HH:MM:SS:FF` / Drop-Frame).
     Timecode,
+    BlackRestore,
+    BroadcastColors,
+    ColorCurves,
+    LabAdjust,
+    SoftContrast,
+    Starburst,
+    Glint,
+    Defocus,
+    DirectionalBlur,
+    ChromaticAberration,
+    Glitch,
+    Halftone,
     // áudio
     Gain,
     ParametricEq,
@@ -5796,7 +5844,12 @@ impl FxKind {
             | FxKind::GradientMap
             | FxKind::Threshold
             | FxKind::ColorCorrectorSecondary
-            | FxKind::AutoLooks => Some(FxCategory::Color),
+            | FxKind::AutoLooks
+            | FxKind::BlackRestore
+            | FxKind::BroadcastColors
+            | FxKind::ColorCurves
+            | FxKind::LabAdjust
+            | FxKind::SoftContrast => Some(FxCategory::Color),
             FxKind::UnsharpMask
             | FxKind::LinearBlur
             | FxKind::RadialBlur
@@ -5805,7 +5858,9 @@ impl FxKind {
             | FxKind::Denoise
             | FxKind::QuickBlur
             | FxKind::MotionBlur
-            | FxKind::ConvolutionKernel => Some(FxCategory::BlurSharpen),
+            | FxKind::ConvolutionKernel
+            | FxKind::Defocus
+            | FxKind::DirectionalBlur => Some(FxCategory::BlurSharpen),
             FxKind::Wave
             | FxKind::Swirl
             | FxKind::Spherize
@@ -5813,13 +5868,20 @@ impl FxKind {
             | FxKind::OffsetWrap
             | FxKind::LensCorrection
             | FxKind::Deform
-            | FxKind::TinyPlanet => Some(FxCategory::Distort),
-            FxKind::LensFlare | FxKind::LightRays | FxKind::BumpMap => Some(FxCategory::Light),
+            | FxKind::TinyPlanet
+            | FxKind::ChromaticAberration => Some(FxCategory::Distort),
+            FxKind::LensFlare
+            | FxKind::LightRays
+            | FxKind::BumpMap
+            | FxKind::Starburst
+            | FxKind::Glint => Some(FxCategory::Light),
             FxKind::AddNoise
             | FxKind::TvSimulator
             | FxKind::FilmEffects
             | FxKind::Newsprint
-            | FxKind::RadialPixelate => Some(FxCategory::Stylize),
+            | FxKind::RadialPixelate
+            | FxKind::Glitch
+            | FxKind::Halftone => Some(FxCategory::Stylize),
             FxKind::Border
             | FxKind::BlackBarFill
             | FxKind::PictureInPicture
@@ -5843,7 +5905,7 @@ impl FxKind {
         }
     }
 
-    pub const VIDEO: [FxKind; 60] = [
+    pub const VIDEO: [FxKind; 72] = [
         FxKind::BrightnessContrast,
         FxKind::HslAdjust,
         FxKind::ColorCorrector,
@@ -5904,9 +5966,21 @@ impl FxKind {
         FxKind::TinyPlanet,
         FxKind::AutoLooks,
         FxKind::Timecode,
+        FxKind::BlackRestore,
+        FxKind::BroadcastColors,
+        FxKind::ColorCurves,
+        FxKind::LabAdjust,
+        FxKind::SoftContrast,
+        FxKind::Starburst,
+        FxKind::Glint,
+        FxKind::Defocus,
+        FxKind::DirectionalBlur,
+        FxKind::ChromaticAberration,
+        FxKind::Glitch,
+        FxKind::Halftone,
     ];
     /// Efeitos complementares implementados em `engine::vfx_extra`.
-    pub const VIDEO_EXTRA: [FxKind; 40] = [
+    pub const VIDEO_EXTRA: [FxKind; 52] = [
         FxKind::WhiteBalance,
         FxKind::ColorBalance,
         FxKind::SaturationAdjust,
@@ -5947,6 +6021,18 @@ impl FxKind {
         FxKind::TinyPlanet,
         FxKind::AutoLooks,
         FxKind::Timecode,
+        FxKind::BlackRestore,
+        FxKind::BroadcastColors,
+        FxKind::ColorCurves,
+        FxKind::LabAdjust,
+        FxKind::SoftContrast,
+        FxKind::Starburst,
+        FxKind::Glint,
+        FxKind::Defocus,
+        FxKind::DirectionalBlur,
+        FxKind::ChromaticAberration,
+        FxKind::Glitch,
+        FxKind::Halftone,
     ];
     pub const AUDIO: [FxKind; 11] = [
         FxKind::Gain,
@@ -6028,6 +6114,18 @@ impl FxKind {
             FxKind::TinyPlanet => "TinyPlanet",
             FxKind::AutoLooks => "AutoLooks",
             FxKind::Timecode => "Timecode",
+            FxKind::BlackRestore => "BlackRestore",
+            FxKind::BroadcastColors => "BroadcastColors",
+            FxKind::ColorCurves => "ColorCurves",
+            FxKind::LabAdjust => "LabAdjust",
+            FxKind::SoftContrast => "SoftContrast",
+            FxKind::Starburst => "Starburst",
+            FxKind::Glint => "Glint",
+            FxKind::Defocus => "Defocus",
+            FxKind::DirectionalBlur => "DirectionalBlur",
+            FxKind::ChromaticAberration => "ChromaticAberration",
+            FxKind::Glitch => "Glitch",
+            FxKind::Halftone => "Halftone",
             FxKind::Gain => "Gain",
             FxKind::ParametricEq => "ParametricEq",
             FxKind::HighPass => "HighPass",
@@ -6114,6 +6212,18 @@ impl FxKind {
             FxKind::TinyPlanet => "Pequeno Planeta 360°",
             FxKind::AutoLooks => "Looks Automáticos",
             FxKind::Timecode => "Timecode",
+            FxKind::BlackRestore => "Restaurar preto",
+            FxKind::BroadcastColors => "Cores de transmissão",
+            FxKind::ColorCurves => "Curvas de cor",
+            FxKind::LabAdjust => "Ajuste Lab",
+            FxKind::SoftContrast => "Contraste suave",
+            FxKind::Starburst => "Explosão de estrelas",
+            FxKind::Glint => "Cintilação",
+            FxKind::Defocus => "Desfoque de lente",
+            FxKind::DirectionalBlur => "Desfoque direcional",
+            FxKind::ChromaticAberration => "Aberração cromática",
+            FxKind::Glitch => "Glitch",
+            FxKind::Halftone => "Meio-tom",
             FxKind::Gain => "Ganho",
             FxKind::ParametricEq => "EQ Paramétrico",
             FxKind::HighPass => "Passa-Altas",
@@ -6660,6 +6770,109 @@ impl FxKind {
                         p("Escala (%)", 25.0, 400.0, 100.0),
                         p("Fundo (%)", 0.0, 100.0, 70.0),
                         tg("Drop-Frame", 0.0),
+                    ]
+                }
+            }
+            FxKind::BlackRestore => {
+                const { &[p("Limiar", 0.0, 0.5, 0.08), p("Suavidade", 0.01, 0.5, 0.08)] }
+            }
+            FxKind::BroadcastColors => {
+                const {
+                    &[
+                        p("Luma mín.", 0.0, 0.25, 0.0627),
+                        p("Luma máx.", 0.75, 1.0, 0.9216),
+                        p("Chroma máx.", 0.5, 1.2, 1.0),
+                    ]
+                }
+            }
+            FxKind::ColorCurves => {
+                const {
+                    &[
+                        p("Sombras", -0.5, 0.5, 0.0),
+                        p("Meios-tons", -0.5, 0.5, 0.0),
+                        p("Realces", -0.5, 0.5, 0.0),
+                        p("Contraste", -1.0, 1.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::LabAdjust => {
+                const {
+                    &[
+                        p("Luminosidade", -0.5, 0.5, 0.0),
+                        p("Eixo a (Verde-Magenta)", -0.5, 0.5, 0.0),
+                        p("Eixo b (Azul-Amarelo)", -0.5, 0.5, 0.0),
+                    ]
+                }
+            }
+            FxKind::SoftContrast => {
+                const {
+                    &[
+                        p("Contraste", 0.0, 1.0, 0.45),
+                        p("Brilho", -0.5, 0.5, 0.0),
+                        p("Vinheta", 0.0, 1.0, 0.25),
+                    ]
+                }
+            }
+            FxKind::Starburst => {
+                const {
+                    &[
+                        p("Limiar", 0.2, 0.99, 0.78),
+                        p("Intensidade", 0.0, 2.0, 0.8),
+                        p("Pontas", 2.0, 8.0, 4.0),
+                        p("Ângulo (°)", 0.0, 180.0, 30.0),
+                    ]
+                }
+            }
+            FxKind::Glint => {
+                const {
+                    &[
+                        p("Limiar", 0.2, 0.99, 0.8),
+                        p("Intensidade", 0.0, 2.0, 0.7),
+                        p("Espalhamento", 2.0, 40.0, 14.0),
+                    ]
+                }
+            }
+            FxKind::Defocus => {
+                const {
+                    &[
+                        p("Raio", 0.0, 20.0, 5.0),
+                        p("Brilho de bokeh", 0.0, 2.0, 0.5),
+                    ]
+                }
+            }
+            FxKind::DirectionalBlur => {
+                const {
+                    &[
+                        p("Intensidade", 0.0, 40.0, 10.0),
+                        p("Ângulo (°)", 0.0, 360.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::ChromaticAberration => {
+                const {
+                    &[
+                        p("Intensidade", 0.0, 1.0, 0.4),
+                        p("Deslocamento R", -20.0, 20.0, 4.0),
+                        p("Deslocamento B", -20.0, 20.0, -4.0),
+                    ]
+                }
+            }
+            FxKind::Glitch => {
+                const {
+                    &[
+                        p("Intensidade", 0.0, 1.0, 0.45),
+                        p("Blocos", 2.0, 48.0, 14.0),
+                        p("Separação RGB", 0.0, 30.0, 6.0),
+                        p("Semente", 0.0, 1000.0, 1.0),
+                    ]
+                }
+            }
+            FxKind::Halftone => {
+                const {
+                    &[
+                        p("Tamanho do ponto", 2.0, 24.0, 6.0),
+                        p("Ângulo (°)", 0.0, 90.0, 45.0),
+                        p("Mistura", 0.0, 1.0, 1.0),
                     ]
                 }
             }

@@ -264,7 +264,16 @@ pub fn apply(kind: TransitionKind, softness: f32, a: &Frame, b: &Frame, p: f32) 
         | TransitionKind::Cascade3D
         | TransitionKind::Shuffle3D
         | TransitionKind::PageLoop
-        | TransitionKind::PageRoll => geometric(kind, a, b, p, &mut out),
+        | TransitionKind::PageRoll
+        | TransitionKind::CrossEffect
+        | TransitionKind::AdditiveDissolve
+        | TransitionKind::NonAdditiveDissolve
+        | TransitionKind::FlashBlack
+        | TransitionKind::FadeThroughWhite
+        | TransitionKind::WhipPanLeft
+        | TransitionKind::WhipPanRight
+        | TransitionKind::ZoomBlur
+        | TransitionKind::PixelateDissolve => geometric(kind, a, b, p, &mut out),
         _ => {
             // transições por máscara: B aparece onde v(x,y) < progresso
             let s = softness.clamp(0.0, 0.5).max(0.002);
@@ -302,6 +311,9 @@ pub fn apply(kind: TransitionKind, softness: f32, a: &Frame, b: &Frame, p: f32) 
                             (par + (nx * 8.0).fract()) * 0.5
                         }
                         TransitionKind::DiagonalWipe => (nx * aspect + ny) / (aspect + 1.0),
+                        TransitionKind::LinearWipe => (nx * 0.8 + ny * 0.2).clamp(0.0, 1.0),
+                        TransitionKind::BarnDoorVertical => (ny - 0.5).abs() * 2.0,
+                        TransitionKind::SplitVertical => 1.0 - (nx - 0.5).abs() * 2.0,
                         TransitionKind::SplitHorizontal => (ny - 0.5).abs() * 2.0,
                         TransitionKind::VenetianBlinds => (nx * 10.0).fract(),
                         TransitionKind::StarWipe => {
@@ -379,6 +391,17 @@ fn over(top: [f32; 4], bottom: [f32; 4]) -> [f32; 4] {
 #[inline]
 fn scaled(px: [f32; 4], k: f32) -> [f32; 4] {
     [px[0] * k, px[1] * k, px[2] * k, px[3] * k]
+}
+
+#[inline]
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let it = 1.0 - t;
+    [
+        a[0] * it + b[0] * t,
+        a[1] * it + b[1] * t,
+        a[2] * it + b[2] * t,
+        a[3] * it + b[3] * t,
+    ]
 }
 
 /// Amostra `f` em (x, y) somente dentro do quadro; fora devolve transparente.
@@ -600,6 +623,130 @@ fn geometric(kind: TransitionKind, a: &Frame, b: &Frame, p: f32, out: &mut Frame
                     } else {
                         pb
                     }
+                }
+                TransitionKind::CrossEffect => {
+                    // Dissolução cruzada com leve zoom/rotação no ponto médio
+                    let pulse = (p * PI).sin();
+                    let k = 1.0 + 0.12 * pulse;
+                    let sa = a.sample(cx + (fx - cx) / k, cy + (fy - cy) / k);
+                    let sb = b.sample(cx + (fx - cx) * k, cy + (fy - cy) * k);
+                    lerp4(sa, sb, p)
+                }
+                TransitionKind::AdditiveDissolve => {
+                    // Dissolução aditiva luminosa (sobreexposição no meio, começa em A, termina em B)
+                    let wa = (1.0 - (p * 2.0 - 1.0).max(0.0)).clamp(0.0, 1.0);
+                    let wb = (p * 2.0).clamp(0.0, 1.0);
+                    let al = (pa[3] * (1.0 - p) + pb[3] * p).clamp(0.0, 1.0);
+                    [
+                        (pa[0] * wa + pb[0] * wb).clamp(0.0, al),
+                        (pa[1] * wa + pb[1] * wb).clamp(0.0, al),
+                        (pa[2] * wa + pb[2] * wb).clamp(0.0, al),
+                        al,
+                    ]
+                }
+                TransitionKind::NonAdditiveDissolve => {
+                    // Dissolução guiada pela luminância de B (VEGAS Non-Additive Dissolve)
+                    let lb = 0.2126 * pb[0] + 0.7152 * pb[1] + 0.0722 * pb[2];
+                    let w = (p * 1.4 - (1.0 - lb) * 0.4).clamp(0.0, 1.0);
+                    let m = if p <= 0.0 {
+                        0.0
+                    } else if p >= 1.0 {
+                        1.0
+                    } else {
+                        w
+                    };
+                    lerp4(pa, pb, m)
+                }
+                TransitionKind::FlashBlack => {
+                    // Flash rápido pelo preto no ponto médio
+                    let dip = (1.0 - (p * 2.0 - 1.0).abs()).powi(2);
+                    let base = if p < 0.5 { pa } else { pb };
+                    let k = 1.0 - dip;
+                    [base[0] * k, base[1] * k, base[2] * k, base[3]]
+                }
+                TransitionKind::FadeThroughWhite => {
+                    // Fade suave para branco na primeira metade e entrada de B na segunda
+                    let (base, white) = if p < 0.5 {
+                        (pa, p * 2.0)
+                    } else {
+                        (pb, (1.0 - p) * 2.0)
+                    };
+                    let al = base[3];
+                    [
+                        base[0] + (al - base[0]) * white,
+                        base[1] + (al - base[1]) * white,
+                        base[2] + (al - base[2]) * white,
+                        al,
+                    ]
+                }
+                TransitionKind::WhipPanLeft | TransitionKind::WhipPanRight => {
+                    // Panorâmica rápida com desfoque de movimento horizontal
+                    let dir = if kind == TransitionKind::WhipPanLeft {
+                        -1.0_f32
+                    } else {
+                        1.0_f32
+                    };
+                    let blur_span = (p * PI).sin() * wf * 0.08;
+                    let shift = p * wf * dir;
+                    let mut acc = [0.0_f32; 4];
+                    let taps = 5usize;
+                    for t_i in 0..taps {
+                        let u = (t_i as f32 / (taps - 1) as f32) - 0.5;
+                        let sx = fx - shift + u * blur_span;
+                        let q = if sx >= 0.0 && sx < wf {
+                            a.sample(sx, fy)
+                        } else {
+                            let bx = sx - dir * wf;
+                            b.sample(bx.clamp(0.5, wf - 0.5), fy)
+                        };
+                        for c in 0..4 {
+                            acc[c] += q[c];
+                        }
+                    }
+                    let inv = 1.0 / taps as f32;
+                    [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv]
+                }
+                TransitionKind::ZoomBlur => {
+                    // Zoom radial com desfoque no pico do meio
+                    let pulse = (p * PI).sin();
+                    let taps = 5usize;
+                    let mut acc_a = [0.0_f32; 4];
+                    let mut acc_b = [0.0_f32; 4];
+                    for t_i in 0..taps {
+                        let u = t_i as f32 / (taps - 1) as f32;
+                        let sa = 1.0 + pulse * 0.35 * u;
+                        let sb = 1.0 + pulse * 0.35 * (1.0 - u);
+                        let qa = a.sample(cx + (fx - cx) / sa, cy + (fy - cy) / sa);
+                        let qb = b.sample(cx + (fx - cx) / sb, cy + (fy - cy) / sb);
+                        for c in 0..4 {
+                            acc_a[c] += qa[c];
+                            acc_b[c] += qb[c];
+                        }
+                    }
+                    let inv = 1.0 / taps as f32;
+                    let qa = [
+                        acc_a[0] * inv,
+                        acc_a[1] * inv,
+                        acc_a[2] * inv,
+                        acc_a[3] * inv,
+                    ];
+                    let qb = [
+                        acc_b[0] * inv,
+                        acc_b[1] * inv,
+                        acc_b[2] * inv,
+                        acc_b[3] * inv,
+                    ];
+                    lerp4(qa, qb, p)
+                }
+                TransitionKind::PixelateDissolve => {
+                    // Mosaico cresce até o meio e depois se resolve em B
+                    let pulse = (p * PI).sin();
+                    let block = (1.0 + pulse * (wf.min(hf) * 0.14)).max(1.0);
+                    let qx = ((fx / block).floor() * block + block * 0.5).clamp(0.5, wf - 0.5);
+                    let qy = ((fy / block).floor() * block + block * 0.5).clamp(0.5, hf - 0.5);
+                    let qa = a.sample(qx, qy);
+                    let qb = b.sample(qx, qy);
+                    lerp4(qa, qb, p)
                 }
                 _ => pa,
             };

@@ -3829,6 +3829,22 @@ impl App {
             UiAction::OpenFxMasterAudio => self.open_fx_target(FxTarget::MasterAudio),
             UiAction::OpenFxMasterVideo => self.open_fx_target(FxTarget::MasterVideo),
             UiAction::OpenMotionTrackDialog => self.open_motion_track_dialog(),
+            UiAction::OpenBurnDiscDialog => {
+                if self.dlg.burn_disc_volume.is_empty() {
+                    self.dlg.burn_disc_volume = "NEOVEG_DISC".into();
+                }
+                if self.dlg.burn_disc_dir.is_empty() {
+                    self.dlg.burn_disc_dir = self
+                        .project
+                        .work_folders
+                        .effective_render_exports(self.path.as_deref())
+                        .join("disc")
+                        .to_string_lossy()
+                        .to_string();
+                    self.dlg.burn_disc_write_iso = true;
+                }
+                self.dlg.burn_disc_open = true;
+            }
             UiAction::ApplyAudioFxNonRealtime => self.apply_audio_fx_non_realtime(),
             UiAction::OpenCustomizeToolbar => self.open_customize_toolbar(),
             UiAction::OpenCommandMarkerDialog => {
@@ -4889,6 +4905,7 @@ impl App {
                 self.cmd_menu_btn(ui, "tools.build_proxy");
                 self.cmd_menu_btn(ui, "tools.prerender");
                 self.cmd_menu_btn(ui, "track.render_to_new_track");
+                self.cmd_menu_btn(ui, "tools.burn_disc");
                 self.cmd_menu_btn(ui, "track.set_defaults");
                 ui.menu_button(tr(lang, "Multicâmera"), |ui| {
                     self.cmd_menu_btn(ui, "tools.multicam_create");
