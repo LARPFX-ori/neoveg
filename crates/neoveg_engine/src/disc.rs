@@ -387,14 +387,15 @@ pub fn write_iso9660_image(
     }
 
     // Aloca LBA para cada arquivo
-    let mut root_file_lbas: Vec<(String, u32, &[u8])> = Vec::with_capacity(root_files.len());
+    type IsoFileLba<'a> = (String, u32, &'a [u8]);
+    let mut root_file_lbas: Vec<IsoFileLba<'_>> = Vec::with_capacity(root_files.len());
     for (fnm, data) in root_files {
         let lba = cur_lba;
         let secs = (data.len() as u32).div_ceil(SECTOR_SIZE as u32).max(1);
         root_file_lbas.push((fnm, lba, data));
         cur_lba = cur_lba.saturating_add(secs);
     }
-    let mut subdir_file_lbas: BTreeMap<String, Vec<(String, u32, &[u8])>> = BTreeMap::new();
+    let mut subdir_file_lbas: BTreeMap<String, Vec<IsoFileLba<'_>>> = BTreeMap::new();
     for (dn, flist) in &subdirs {
         let mut items = Vec::with_capacity(flist.len());
         for (fnm, data) in flist {
