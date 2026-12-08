@@ -3528,5 +3528,11 @@
   "Não foi possível desligar o computador: {err}": "コンピューターをシャットダウンできませんでした: {err}",
   "Mapa de deslocamento": "ディスプレイスメント マップ",
   "Mapa de altura": "ハイト マップ",
-  "Mapa de relevo": "バンプ マップ"
+  "Mapa de relevo": "バンプ マップ",
+  "Compassos e batidas": "小節と拍",
+  "Pés e quadros 16 mm (40 quadros/pé)": "フィートとフレーム 16mm (40 fpf)",
+  "Pés e quadros 35 mm (16 quadros/pé)": "フィートとフレーム 35mm (16 fpf)",
+  "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
+  "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
 }

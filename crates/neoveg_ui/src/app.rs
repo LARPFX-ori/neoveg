@@ -6457,6 +6457,10 @@ impl App {
     }
 
     pub fn frame_ui(&mut self, ctx: &egui::Context) {
+        neoveg_common::time::set_display_tempo(
+            self.project.settings.bpm,
+            self.project.settings.beats_per_measure,
+        );
         // aba Exibição: cor, estilo dos ícones e destaque dos botões ativos
         crate::icons::set_display_prefs(
             self.prefs.display.icon_strength_pct,
