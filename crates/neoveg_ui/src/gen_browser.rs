@@ -287,7 +287,7 @@ pub(crate) fn composite_over_checkerboard(rgba: &mut [u8], w: usize, h: usize) {
     if w == 0 || h == 0 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
         return;
     }
-    let has_alpha = rgba.chunks_exact(4).any(|px| px[3] < 250);
+    let has_alpha = rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 250);
     if !has_alpha {
         return;
     }
