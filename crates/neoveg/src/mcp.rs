@@ -108,7 +108,7 @@ pub struct McpServer {
     pub project_path: Option<PathBuf>,
     pub permissions: McpPermissions,
     pub lang: Language,
-    shortcuts: std::collections::HashMap<String, String>,
+    shortcuts: std::collections::HashMap<String, Option<String>>,
 }
 
 impl McpServer {
@@ -117,7 +117,7 @@ impl McpServer {
         project_path: Option<PathBuf>,
         permissions: McpPermissions,
         lang: Language,
-        shortcuts: std::collections::HashMap<String, String>,
+        shortcuts: std::collections::HashMap<String, Option<String>>,
     ) -> Self {
         Self {
             session: EditorSession::new_in(project, lang),

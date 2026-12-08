@@ -314,7 +314,7 @@ fn parse_args_full(
 }
 
 fn format_commands_json(
-    shortcuts: &std::collections::HashMap<String, String>,
+    shortcuts: &std::collections::HashMap<String, Option<String>>,
     lang: Language,
 ) -> serde_json::Value {
     let rows: Vec<serde_json::Value> = neoveg_scripting::list_commands_in(shortcuts, lang)
