@@ -7188,6 +7188,7 @@ impl App {
             draft.file_io.hardware_accel_decode,
             draft.file_io.hardware_accel_encode,
         );
+        neoveg_engine::engine::gpu::set_gpu_compositing_enabled(draft.file_io.gpu_compositing);
 
         let opts = &mut self.session.opts;
         if draft.default_snapping != prev.default_snapping {
@@ -9580,6 +9581,13 @@ fn prefs_file_io(ui: &mut egui::Ui, cx: &PrefsFormContext<'_>, draft: &mut Prefe
                     ),
                 );
                 ui.checkbox(
+                    &mut draft.file_io.gpu_compositing,
+                    tr(
+                        cx.lang,
+                        "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)",
+                    ),
+                );
+                ui.checkbox(
                     &mut draft.file_io.prefer_system_demuxer,
                     tr(
                         cx.lang,
@@ -9601,6 +9609,15 @@ fn prefs_file_io(ui: &mut egui::Ui, cx: &PrefsFormContext<'_>, draft: &mut Prefe
                 inner_lw,
                 "GPU / Media:",
                 hw_status.backend,
+                true,
+            );
+            let gpu_compute_label = neoveg_engine::engine::gpu::gpu_status_label();
+            prefs_ro_row(
+                ui,
+                cx.theme,
+                inner_lw,
+                "GPU Compute:",
+                &gpu_compute_label,
                 true,
             );
             prefs_row(

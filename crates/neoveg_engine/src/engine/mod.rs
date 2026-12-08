@@ -4,6 +4,7 @@ pub mod afx;
 pub mod audio;
 pub mod audio_tools;
 pub mod fx_preview;
+pub mod gpu;
 pub mod loudness;
 pub mod motion3d;
 pub mod planar_track;
@@ -105,6 +106,9 @@ impl Frame {
 
     /// Composição "over" (alfa da origem).
     pub fn over(&mut self, top: &Frame) {
+        if gpu::try_over(self, top) {
+            return;
+        }
         self.px
             .par_iter_mut()
             .zip(top.px.par_iter())

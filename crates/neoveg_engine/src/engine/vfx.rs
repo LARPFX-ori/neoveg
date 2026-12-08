@@ -397,6 +397,9 @@ pub fn box_blur(f: &mut Frame, rx: usize, ry: usize) {
 pub fn gaussian(f: &mut Frame, sx: f32, sy: f32) {
     let r = |s: f32| ((s / 3f32.sqrt()).round() as usize).max(if s > 0.3 { 1 } else { 0 });
     let (rx, ry) = (r(sx), r(sy));
+    if super::gpu::try_gaussian_blur(f, rx, ry, 3) {
+        return;
+    }
     for _ in 0..3 {
         box_blur(f, rx, ry);
     }
@@ -501,6 +504,11 @@ pub fn apply_with_aux(
         FxKind::BrightnessContrast => {
             let (b, c) = (v[0], v[1]);
             let k = if c >= 0.0 { 1.0 + c * 3.0 } else { 1.0 + c };
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [b, k, 0.0, 0.0];
+            if super::gpu::try_color_op(f, 0, gp, None) {
+                return;
+            }
             map_color(f, |x| {
                 let g = |y: f32| (y - 0.5) * k + 0.5 + b;
                 [g(x[0]), g(x[1]), g(x[2])]
@@ -509,6 +517,14 @@ pub fn apply_with_aux(
         FxKind::HslAdjust => {
             let m = hue_matrix(v[0]);
             let (s, l) = (v[1], v[2]);
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [m[0][0], m[0][1], m[0][2], 0.0];
+            gp[2] = [m[1][0], m[1][1], m[1][2], 0.0];
+            gp[3] = [m[2][0], m[2][1], m[2][2], 0.0];
+            gp[4] = [if v[0].abs() > 0.01 { 1.0 } else { 0.0 }, s, l, 0.0];
+            if super::gpu::try_color_op(f, 1, gp, None) {
+                return;
+            }
             map_color(f, |x| {
                 let c = if v[0].abs() > 0.01 { mat3(&m, x) } else { x };
                 let c = saturate(c, s);
@@ -527,6 +543,9 @@ pub fn apply_with_aux(
                 .and_then(|g| g.lut_path.as_deref())
                 .filter(|p| !p.starts_with("builtin:"))
                 .and_then(load_cached_cube);
+            if super::gpu::try_color_corrector(f, &v, cg, cube.is_some()) {
+                return;
+            }
             map_color(f, |x| {
                 let mut c = [0.0; 3];
                 for k in 0..3 {
@@ -547,6 +566,12 @@ pub fn apply_with_aux(
             let (il, ih, g, ol, oh) = (v[0], v[1], v[2], v[3], v[4]);
             let span = (ih - il).max(1e-3);
             let ig = 1.0 / g.max(0.01);
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [il, span, ig, ol];
+            gp[2] = [oh, 0.0, 0.0, 0.0];
+            if super::gpu::try_color_op(f, 3, gp, None) {
+                return;
+            }
             map_color(f, |x| {
                 let m = |y: f32| ((y - il) / span).clamp(0.0, 1.0).powf(ig) * (oh - ol) + ol;
                 [m(x[0]), m(x[1]), m(x[2])]
@@ -554,6 +579,11 @@ pub fn apply_with_aux(
         }
         FxKind::BlackWhite => {
             let a = v[0];
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [a, 0.0, 0.0, 0.0];
+            if super::gpu::try_color_op(f, 4, gp, None) {
+                return;
+            }
             map_color(f, |x| {
                 let l = luma(x);
                 mix3(x, [l; 3], a)
@@ -561,6 +591,11 @@ pub fn apply_with_aux(
         }
         FxKind::Sepia => {
             let a = v[0];
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [a, 0.0, 0.0, 0.0];
+            if super::gpu::try_color_op(f, 5, gp, None) {
+                return;
+            }
             map_color(f, |x| {
                 let s = [
                     0.393 * x[0] + 0.769 * x[1] + 0.189 * x[2],
@@ -572,6 +607,11 @@ pub fn apply_with_aux(
         }
         FxKind::Invert => {
             let a = v[0];
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [a, 0.0, 0.0, 0.0];
+            if super::gpu::try_color_op(f, 6, gp, None) {
+                return;
+            }
             map_color(f, |x| mix3(x, [1.0 - x[0], 1.0 - x[1], 1.0 - x[2]], a));
         }
         FxKind::GaussianBlur => {
@@ -581,6 +621,9 @@ pub fn apply_with_aux(
             let amt = v[0];
             let mut blur = f.clone();
             gaussian(&mut blur, (hpx * 0.0015).max(1.0), (hpx * 0.0015).max(1.0));
+            if super::gpu::try_fx_combine(f, &blur, 7, [amt, 0.0, 0.0, 0.0]) {
+                return;
+            }
             f.px.par_iter_mut()
                 .zip(blur.px.par_iter())
                 .for_each(|(p, b)| {
@@ -593,6 +636,9 @@ pub fn apply_with_aux(
             let (amt, rad, soft) = (v[0], v[1], v[2]);
             let (w, h) = (f.w, f.h);
             let aspect = w as f32 / h as f32;
+            if super::gpu::try_fx_single(f, 2, [amt, rad, soft, aspect], [0.0; 4]) {
+                return;
+            }
             f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
                 let ny = (y as f32 + 0.5) / h as f32 - 0.5;
                 for (x, p) in row.iter_mut().enumerate() {
@@ -621,6 +667,14 @@ pub fn apply_with_aux(
             } else {
                 0
             };
+            if super::gpu::try_fx_single(
+                f,
+                3,
+                [kcb, kcr, tol, soft],
+                [spill, dominant as f32, 0.0, 0.0],
+            ) {
+                return;
+            }
             f.px.par_iter_mut().for_each(|p| {
                 let a = p[3];
                 if a <= 1e-6 {
@@ -650,6 +704,11 @@ pub fn apply_with_aux(
         FxKind::Pixelate => {
             let bs = ((v[0] / 100.0 * hpx).round() as usize).max(1);
             if bs > 1 {
+                if bs <= 64
+                    && super::gpu::try_fx_single(f, 11, [bs as f32, 0.0, 0.0, 0.0], [0.0; 4])
+                {
+                    return;
+                }
                 let (w, h) = (f.w, f.h);
                 let src = f.px.clone();
                 f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
@@ -678,8 +737,21 @@ pub fn apply_with_aux(
         }
         FxKind::Mirror => {
             let (w, h) = (f.w, f.h);
-            let src = f.px.clone();
             let (hz, vt) = (v[0] > 0.5, v[1] > 0.5);
+            if super::gpu::try_fx_single(
+                f,
+                4,
+                [
+                    if hz { 1.0 } else { 0.0 },
+                    if vt { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
+                [0.0; 4],
+            ) {
+                return;
+            }
+            let src = f.px.clone();
             f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
                 let sy = if vt { h - 1 - y } else { y };
                 for (x, p) in row.iter_mut().enumerate() {
@@ -691,16 +763,21 @@ pub fn apply_with_aux(
         FxKind::Glow => {
             let (thr, inten, rad) = (v[0], v[1], v[2]);
             let mut bright = f.clone();
-            bright.px.par_iter_mut().for_each(|p| {
-                let a = p[3].max(1e-6);
-                let l = luma([p[0] / a, p[1] / a, p[2] / a]);
-                let k = smoothstep(thr, (thr + 0.1).min(1.0), l);
-                for c in p.iter_mut().take(3) {
-                    *c *= k;
-                }
-            });
+            if !super::gpu::try_fx_single(&mut bright, 8, [thr, 0.0, 0.0, 0.0], [0.0; 4]) {
+                bright.px.par_iter_mut().for_each(|p| {
+                    let a = p[3].max(1e-6);
+                    let l = luma([p[0] / a, p[1] / a, p[2] / a]);
+                    let k = smoothstep(thr, (thr + 0.1).min(1.0), l);
+                    for c in p.iter_mut().take(3) {
+                        *c *= k;
+                    }
+                });
+            }
             let r = rad / 100.0 * hpx;
             gaussian(&mut bright, r, r);
+            if super::gpu::try_fx_combine(f, &bright, 9, [inten, 0.0, 0.0, 0.0]) {
+                return;
+            }
             f.px.par_iter_mut()
                 .zip(bright.px.par_iter())
                 .for_each(|(p, b)| {
@@ -713,6 +790,19 @@ pub fn apply_with_aux(
         FxKind::FilmGrain => {
             let (amt, mono) = (v[0], v[1] > 0.5);
             let seed = t.div_i64(crate::time::TICKS_PER_MS).0 as u32;
+            if super::gpu::try_fx_single(
+                f,
+                6,
+                [
+                    amt,
+                    if mono { 1.0 } else { 0.0 },
+                    (seed & 0xffff) as f32,
+                    (seed >> 16) as f32,
+                ],
+                [0.0; 4],
+            ) {
+                return;
+            }
             let w = f.w;
             f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
                 for (x, p) in row.iter_mut().enumerate() {
@@ -735,6 +825,9 @@ pub fn apply_with_aux(
         }
         FxKind::Emboss => {
             let amt = v[0];
+            if super::gpu::try_fx_single(f, 5, [amt, 0.0, 0.0, 0.0], [0.0; 4]) {
+                return;
+            }
             let (w, h) = (f.w, f.h);
             let src = f.clone();
             f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
@@ -755,6 +848,11 @@ pub fn apply_with_aux(
         }
         FxKind::Posterize => {
             let n = v[0].round().max(2.0);
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [n - 1.0, 0.0, 0.0, 0.0];
+            if super::gpu::try_color_op(f, 7, gp, None) {
+                return;
+            }
             map_color(f, |x| {
                 let q = |y: f32| (y * (n - 1.0)).round() / (n - 1.0);
                 [q(x[0]), q(x[1]), q(x[2])]
@@ -763,6 +861,11 @@ pub fn apply_with_aux(
         FxKind::Colorize => {
             let col = [v[0], v[1], v[2]];
             let a = v[3];
+            let mut gp = [[0.0f32; 4]; 16];
+            gp[1] = [col[0], col[1], col[2], a];
+            if super::gpu::try_color_op(f, 8, gp, None) {
+                return;
+            }
             map_color(f, |x| {
                 let l = luma(x);
                 let tinted = [l * col[0] * 1.5, l * col[1] * 1.5, l * col[2] * 1.5];
@@ -829,11 +932,28 @@ pub fn apply_stabilization_transform(
     if (zoom - 1.0).abs() < 1e-4 && dx.abs() < 1e-4 && dy.abs() < 1e-4 && ang.abs() < 1e-4 {
         return;
     }
-    let src = f.clone();
     let cx = (w as f32) * 0.5;
     let cy = (h as f32) * 0.5;
     let inv_zoom = 1.0 / zoom;
     let (sn, cs) = ang.sin_cos();
+    let h_inv = [
+        [
+            inv_zoom * cs,
+            -inv_zoom * sn,
+            (-cx * cs + cy * sn) * inv_zoom + cx - dx,
+        ],
+        [
+            inv_zoom * sn,
+            inv_zoom * cs,
+            (-cx * sn - cy * cs) * inv_zoom + cy - dy,
+        ],
+        [0.0, 0.0, 1.0],
+    ];
+    if let Some(gpu_out) = super::gpu::try_homography(f, w, h, h_inv, [1.0, 1.0], [0.0, 0.0], 1) {
+        *f = gpu_out;
+        return;
+    }
+    let src = f.clone();
     let max_sx = (w as f32 - 0.5).max(0.5);
     let max_sy = (h as f32 - 0.5).max(0.5);
     f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {

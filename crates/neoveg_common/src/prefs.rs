@@ -1336,6 +1336,8 @@ impl MidiSyncPrefs {
 pub struct FileIoPrefs {
     pub hardware_accel_decode: bool,
     pub hardware_accel_encode: bool,
+    #[serde(default = "default_true")]
+    pub gpu_compositing: bool,
     pub image_sequence_fps: f32,
     pub default_project_dir: String,
     pub default_proxy_dir: String,
@@ -1348,6 +1350,7 @@ impl Default for FileIoPrefs {
         Self {
             hardware_accel_decode: true,
             hardware_accel_encode: true,
+            gpu_compositing: true,
             image_sequence_fps: 29.97,
             default_project_dir: String::new(),
             default_proxy_dir: String::new(),

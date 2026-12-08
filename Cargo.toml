@@ -59,6 +59,10 @@ zip = { version = "2.6", default-features = false, features = ["deflate"] }
 vst3 = "0.3"
 # Verificação prévia de libxkbcommon / libxkbcommon-x11 no Linux (§0, issue #230).
 xkbcommon-dl = { version = "0.4", features = ["x11"] }
+# Motor de computação GPU (compositor, FX, transições, Pan/Crop, 3D e cor) em Rust puro seguro (§0.3).
+wgpu = "24"
+pollster = "0.4"
+bytemuck = "1"
 
 [workspace.lints.rust]
 # AGENTS.md §0.3: unsafe proibido fora de módulos de fronteira FFI nomeados.

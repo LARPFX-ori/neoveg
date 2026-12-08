@@ -33,6 +33,11 @@ pub fn draw_source_ex(
     maintain_aspect: bool,
     stretch_to_fill: bool,
 ) -> Frame {
+    if let Some(gpu_out) =
+        super::gpu::try_draw_source_ex(src, w, h, key, maintain_aspect, stretch_to_fill)
+    {
+        return gpu_out;
+    }
     let (sw, sh) = (src.width() as f32, src.height() as f32);
     let (wf, hf) = (w as f32, h as f32);
     let ratio = key.ratio_safe();
@@ -182,6 +187,18 @@ fn apply_motion(f: &Frame, m: &MotionKey) -> Frame {
     };
     let tx = if m.x.is_finite() { m.x * wf } else { 0.0 };
     let ty = if m.y.is_finite() { m.y * hf } else { 0.0 };
+    let ox = wf / 2.0 + tx + px;
+    let oy = hf / 2.0 + ty + py;
+    let h_inv = [
+        [cs / sx, -sn / sx, (-ox * cs + oy * sn + px) / sx],
+        [sn / sy, cs / sy, (-ox * sn - oy * cs + py) / sy],
+        [0.0, 0.0, 1.0],
+    ];
+    if let Some(gpu_out) =
+        super::gpu::try_homography(f, w, h, h_inv, [1.0, 1.0], [wf / 2.0, hf / 2.0], 0)
+    {
+        return gpu_out;
+    }
     let mut out = Frame::new(w, h);
     out.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for (x, p) in row.iter_mut().enumerate() {
@@ -348,6 +365,9 @@ fn blend_channel(mode: BlendMode, cb: f32, cs: f32) -> f32 {
 pub fn blend(dst: &mut Frame, top: &Frame, mode: BlendMode, opacity: f32) {
     let op = opacity.clamp(0.0, 1.0);
     if op <= 0.0 {
+        return;
+    }
+    if super::gpu::try_blend(dst, top, mode, op) {
         return;
     }
     dst.px
@@ -542,6 +562,9 @@ fn shift_frame_horizontal(src: &Frame, dx_px: f32) -> Frame {
 }
 
 fn apply_track_mask(dst: &mut Frame, mask: &Frame, mode: TrackMaskMode) {
+    if super::gpu::try_track_mask(dst, mask, mode) {
+        return;
+    }
     dst.px
         .par_iter_mut()
         .zip(mask.px.par_iter())
@@ -568,6 +591,9 @@ fn compose_stereo_3d(left: &Frame, right: &Frame, mode: Stereo3dMode) -> Frame {
         Stereo3dMode::Off | Stereo3dMode::LeftOnly => return left.clone(),
         Stereo3dMode::RightOnly => return right.clone(),
         Stereo3dMode::AnaglyphRedCyan => {
+            if let Some(gpu_out) = super::gpu::try_anaglyph(left, right) {
+                return gpu_out;
+            }
             out.px
                 .par_iter_mut()
                 .zip(left.px.par_iter().zip(right.px.par_iter()))
@@ -975,7 +1001,7 @@ fn apply_adjustment_events(track: &Track, out: &mut Frame, t: Ticks, fps: FrameR
         }
         if op >= 1.0 - 1e-4 {
             *out = adj;
-        } else {
+        } else if !super::gpu::try_mix_linear(out, &adj, op) {
             out.px
                 .par_iter_mut()
                 .zip(adj.px.par_iter())
@@ -1003,6 +1029,9 @@ fn apply_adjustment(track: &Track, out: &mut Frame, t: Ticks, fps: FrameRate) {
     }
     if op >= 1.0 {
         *out = adj;
+        return;
+    }
+    if super::gpu::try_mix_linear(out, &adj, op) {
         return;
     }
     out.px
@@ -1085,11 +1114,13 @@ fn render_track_processed(
     if ftc.abs() > 1e-4 {
         let target = if ftc > 0.0 { 1.0 } else { 0.0 };
         let k = ftc.abs().min(1.0);
-        layer.px.par_iter_mut().for_each(|px| {
-            for c in 0..3 {
-                px[c] += (target * px[3] - px[c]) * k;
-            }
-        });
+        if !super::gpu::try_fade_to_color(&mut layer, target, k) {
+            layer.px.par_iter_mut().for_each(|px| {
+                for c in 0..3 {
+                    px[c] += (target * px[3] - px[c]) * k;
+                }
+            });
+        }
     }
     let mk = track.motion.eval(t);
     let (cam_x, conv_z) = stereo_camera_params(p, w, eye);

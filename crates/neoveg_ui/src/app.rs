@@ -1040,6 +1040,7 @@ impl App {
             prefs.file_io.hardware_accel_decode,
             prefs.file_io.hardware_accel_encode,
         );
+        neoveg_engine::engine::gpu::set_gpu_compositing_enabled(prefs.file_io.gpu_compositing);
         let media = Arc::new(MediaCache::default());
         media.configure_limits(prefs.frame_cache_cap, prefs.ram_preview_mb);
         let audio = AudioOut::with_device(

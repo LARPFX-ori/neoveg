@@ -3519,5 +3519,6 @@
   "Direção do texto": "テキストの方向",
   "Automática": "自動",
   "Esquerda para direita (LTR)": "左から右 (LTR)",
-  "Direita para esquerda (RTL)": "右から左 (RTL)"
+  "Direita para esquerda (RTL)": "右から左 (RTL)",
+  "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)"
 }
