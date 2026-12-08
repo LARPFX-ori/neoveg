@@ -670,6 +670,7 @@ pub fn apply_theme(ctx: &egui::Context, id: ThemeId) -> ThemeColors {
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.55 };
     v.panel_fill = c.panel_fill;
     v.window_fill = c.window_fill;
+    v.faint_bg_color = c.tl_header_bg;
     v.extreme_bg_color = c.extreme_bg;
     v.override_text_color = None;
     v.selection.bg_fill = c.selection_bg;
@@ -791,6 +792,15 @@ mod tests {
     #[test]
     fn sete_temas_e_contraste_aaa() {
         assert_eq!(ThemeId::ALL.len(), 11);
+        for id in ThemeId::ALL {
+            let p = palette(id);
+            let bar_fg = contrast_on(p.tl_header_bg);
+            assert!(
+                contrast_ratio(bar_fg, p.tl_header_bg) >= 4.5,
+                "barra de título de {:?} precisa de contraste legível",
+                id
+            );
+        }
         for id in [ThemeId::AltoContrasteEscuro, ThemeId::AltoContrasteClaro] {
             let p = palette(id);
             assert!(p.high_contrast);

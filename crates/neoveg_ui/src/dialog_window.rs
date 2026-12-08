@@ -216,6 +216,22 @@ fn resize_cursor(d: ResizeDirection) -> egui::CursorIcon {
     }
 }
 
+/// Garante que a posição `(x, y)` de uma janela nativa de tamanho `size` mantenha
+/// a barra de título e o botão `×` inteiramente dentro do monitor quando conhecido.
+pub fn clamp_pos_to_monitor(pos: Pos2, size: Vec2, monitor: Option<Vec2>) -> Pos2 {
+    let mut x = if pos.x.is_finite() { pos.x } else { 40.0 };
+    let mut y = if pos.y.is_finite() { pos.y } else { 40.0 };
+    if let Some(m) =
+        monitor.filter(|m| m.x.is_finite() && m.y.is_finite() && m.x > 0.0 && m.y > 0.0)
+    {
+        let max_x = (m.x - size.x).max(0.0);
+        let max_y = (m.y - size.y).max(0.0);
+        x = x.clamp(0.0, max_x);
+        y = y.clamp(0.0, max_y);
+    }
+    pos2(x, y)
+}
+
 /// Posição e tamanho (`[x, y, largura, altura]` da área interna) com que a
 /// janela nativa abre: centrada na janela de origem e cabendo no monitor.
 pub fn initial_geom(parent: Option<Rect>, inner: Vec2, monitor: Option<Vec2>) -> [f32; 4] {
@@ -229,18 +245,21 @@ pub fn initial_geom(parent: Option<Rect>, inner: Vec2, monitor: Option<Vec2>) ->
     } else {
         300.0
     };
-    if let Some(m) = monitor.filter(|m| m.x.is_finite() && m.y.is_finite() && m.x > 0.0) {
+    if let Some(m) =
+        monitor.filter(|m| m.x.is_finite() && m.y.is_finite() && m.x > 0.0 && m.y > 0.0)
+    {
         w = w.min((m.x * 0.95).max(160.0));
         h = h.min((m.y * 0.9).max(80.0));
     }
-    let (x, y) = match parent.filter(|r| r.is_finite()) {
-        Some(r) => (
+    let raw = match parent.filter(|r| r.is_finite()) {
+        Some(r) => pos2(
             r.center().x - w * 0.5,
             (r.center().y - h * 0.5).max(r.top()),
         ),
-        None => (100.0, 100.0),
+        None => pos2(100.0, 100.0),
     };
-    [x, y, w, h]
+    let p = clamp_pos_to_monitor(raw, vec2(w, h), monitor);
+    [p.x, p.y, w, h]
 }
 
 /// Tamanho da área interna que mostra o conteúdo `content` inteiro com a
@@ -377,14 +396,16 @@ fn title_bar(
     has_close: bool,
     lang: Language,
     area_sense: Sense,
+    bar_bg: Color32,
 ) -> BarOut {
+    let fg = crate::theme::contrast_on(bar_bg);
     let mut close = false;
     let inner = ui.horizontal(|ui| {
         ui.set_height(BAR_H - 2.0);
         ui.spacing_mut().item_spacing.x = 4.0;
         let grip = ui
             .add(
-                egui::Label::new(egui::RichText::new(":::").strong().monospace())
+                egui::Label::new(egui::RichText::new(":::").strong().monospace().color(fg))
                     .sense(Sense::click_and_drag())
                     .selectable(false),
             )
@@ -396,13 +417,12 @@ fn title_bar(
         let close_w = if has_close { 20.0 } else { 0.0 };
         let area_w = (ui.available_width() - close_w).max(0.0);
         let (rect, area) = ui.allocate_exact_size(vec2(area_w, BAR_H - 2.0), area_sense);
-        let visuals = ui.visuals().clone();
         ui.painter().with_clip_rect(rect).text(
             rect.left_center(),
             Align2::LEFT_CENTER,
             title,
             egui::TextStyle::Button.resolve(ui.style()),
-            visuals.strong_text_color(),
+            fg,
         );
         if has_close {
             let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
@@ -412,11 +432,7 @@ fn title_bar(
                 ui.painter()
                     .rect_filled(r, 2.0, Color32::from_rgb(196, 43, 28));
             }
-            let c = if hovered {
-                Color32::WHITE
-            } else {
-                visuals.text_color()
-            };
+            let c = if hovered { Color32::WHITE } else { fg };
             let k = r.shrink(6.0);
             let st = Stroke::new(1.5_f32, c);
             ui.painter()
@@ -709,7 +725,8 @@ impl<'open> DialogWindow<'open> {
         let mut close = false;
         let mut grip_resp = None;
         let shown = w.show(ctx, |ui| {
-            let bar = title_bar(ui, &title, has_close, lang, Sense::hover());
+            let bar_bg = ui.visuals().window_fill;
+            let bar = title_bar(ui, &title, has_close, lang, Sense::hover(), bar_bg);
             close = bar.close;
             grip_resp = Some(bar.grip);
             ui.separator();
@@ -909,15 +926,16 @@ impl<'open> DialogWindow<'open> {
                 }
             }
             let visuals = vctx.style().visuals.clone();
+            let bar_bg = visuals.faint_bg_color;
             let bar = egui::TopBottomPanel::top(key.with("bar"))
                 .exact_height(BAR_H)
                 .frame(
                     egui::Frame::NONE
-                        .fill(visuals.faint_bg_color)
+                        .fill(bar_bg)
                         .inner_margin(egui::Margin::symmetric(4, 1)),
                 )
                 .show(vctx, |ui| {
-                    title_bar(ui, &title, has_close, lang, Sense::click_and_drag())
+                    title_bar(ui, &title, has_close, lang, Sense::click_and_drag(), bar_bg)
                 })
                 .inner;
             if bar.close {
@@ -1018,10 +1036,11 @@ impl<'open> DialogWindow<'open> {
                         vctx.send_viewport_cmd(ViewportCommand::InnerSize(want));
                         if frames < 3 {
                             if let Some(r) = parent {
-                                let p = pos2(
+                                let raw_p = pos2(
                                     r.center().x - want.x * 0.5,
                                     (r.center().y - want.y * 0.5).max(r.top()),
                                 );
+                                let p = clamp_pos_to_monitor(raw_p, want, monitor);
                                 vctx.send_viewport_cmd(ViewportCommand::OuterPosition(p));
                             }
                         }
@@ -1209,5 +1228,20 @@ mod tests {
         assert_eq!(k1, k2);
         assert_ne!(k1, k3);
         assert!(k1.starts_with("dlg:"));
+    }
+
+    #[test]
+    fn janela_grande_nunca_abre_fora_da_borda_do_monitor() {
+        let mon = Some(vec2(1920.0, 1080.0));
+        // Janela pai deslocada à direita: o diálogo grande deve ficar inteiro no monitor
+        let shifted_parent = Some(Rect::from_min_size(pos2(1200.0, 50.0), vec2(1200.0, 900.0)));
+        let g = initial_geom(shifted_parent, vec2(1100.0, 720.0), mon);
+        assert!(g[0] >= 0.0);
+        assert!(g[0] + g[2] <= 1920.0);
+        assert!(g[1] >= 0.0);
+        assert!(g[1] + g[3] <= 1080.0);
+
+        let clamped = clamp_pos_to_monitor(pos2(1600.0, 900.0), vec2(800.0, 500.0), mon);
+        assert_eq!(clamped, pos2(1120.0, 580.0));
     }
 }
