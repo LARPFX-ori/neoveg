@@ -1656,6 +1656,10 @@ fn kittest_i18n_preferencias_combo_e_cancelar_reverte() {
     let lang_cy = (lang_label_rect.y0 + lang_label_rect.y1) * 0.5;
     harness
         .get_all_by_role(egui::accesskit::Role::ComboBox)
+        .filter(|n| {
+            n.raw_bounds()
+                .is_some_and(|r| r.x0 >= lang_label_rect.x1 - 2.0)
+        })
         .min_by(|a, b| {
             let da = a
                 .raw_bounds()

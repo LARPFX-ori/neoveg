@@ -8223,6 +8223,7 @@ fn prefs_general(
             let mut cur_lang = draft.lang();
             prefs_row(ui, inner_lw, tr(lang, "Idioma ativo:"), |ui| {
                 egui::ComboBox::from_id_salt("prefs_language_combo")
+                    .height(280.0)
                     .selected_text(cur_lang.display_option(lang))
                     .show_ui(ui, |ui| {
                         for l in Language::ALL {
