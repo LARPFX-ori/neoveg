@@ -3521,6 +3521,11 @@
   "Esquerda para direita (LTR)": "Da sinistra a destra (LTR)",
   "Direita para esquerda (RTL)": "Da destra a sinistra (RTL)",
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accelera compositore, FX, transizioni, Pan/Crop, 3D e colore su GPU (wgpu)",
+  "Desligar o computador ao terminar a renderização": "Spegni il computer al termine del rendering",
+  "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.": "Salva la copia di ripristino del progetto e spegne 60 s dopo un rendering riuscito.",
+  "Desligamento cancelado: a cópia de recuperação falhou ({err}).": "Spegnimento annullato: la copia di ripristino non è riuscita ({err}).",
+  "O computador será desligado em {secs} s. Para cancelar: shutdown /a (Windows) ou shutdown -c (Linux).": "Il computer si spegnerà tra {secs} s. Per annullare: shutdown /a (Windows) o shutdown -c (Linux).",
+  "Não foi possível desligar o computador: {err}": "Impossibile spegnere il computer: {err}",
   "Mapa de deslocamento": "Mappa di spostamento",
   "Mapa de altura": "Mappa di altezza",
   "Mapa de relevo": "Mappa di rilievo"

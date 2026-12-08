@@ -3521,6 +3521,11 @@
   "Esquerda para direita (LTR)": "左から右 (LTR)",
   "Direita para esquerda (RTL)": "右から左 (RTL)",
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "コンポジター、FX、トランジション、パン/クロップ、3D、カラーをGPUで高速化 (wgpu)",
+  "Desligar o computador ao terminar a renderização": "レンダリング終了後にコンピューターをシャットダウン",
+  "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.": "プロジェクトの復元用コピーを保存し、レンダリング成功の 60 秒後にシャットダウンします。",
+  "Desligamento cancelado: a cópia de recuperação falhou ({err}).": "シャットダウンを中止しました: 復元用コピーに失敗しました ({err})。",
+  "O computador será desligado em {secs} s. Para cancelar: shutdown /a (Windows) ou shutdown -c (Linux).": "{secs} 秒後にコンピューターをシャットダウンします。中止: shutdown /a (Windows) または shutdown -c (Linux)。",
+  "Não foi possível desligar o computador: {err}": "コンピューターをシャットダウンできませんでした: {err}",
   "Mapa de deslocamento": "ディスプレイスメント マップ",
   "Mapa de altura": "ハイト マップ",
   "Mapa de relevo": "バンプ マップ"

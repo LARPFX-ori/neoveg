@@ -3521,6 +3521,11 @@
   "Esquerda para direita (LTR)": "Left-to-right (LTR)",
   "Direita para esquerda (RTL)": "Right-to-left (RTL)",
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Accelerate compositor, FX, transitions, Pan/Crop, 3D and color on GPU (wgpu)",
+  "Desligar o computador ao terminar a renderização": "Shut down the computer when rendering finishes",
+  "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.": "Saves the project's recovery copy and shuts down 60 s after a successful render.",
+  "Desligamento cancelado: a cópia de recuperação falhou ({err}).": "Shutdown canceled: the recovery copy failed ({err}).",
+  "O computador será desligado em {secs} s. Para cancelar: shutdown /a (Windows) ou shutdown -c (Linux).": "The computer will shut down in {secs} s. To cancel: shutdown /a (Windows) or shutdown -c (Linux).",
+  "Não foi possível desligar o computador: {err}": "Could not shut down the computer: {err}",
   "Mapa de deslocamento": "Displacement Map",
   "Mapa de altura": "Height Map",
   "Mapa de relevo": "Bump Map"
