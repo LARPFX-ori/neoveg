@@ -3525,5 +3525,8 @@
   "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.": "Enregistre la copie de récupération du projet et éteint 60 s après un rendu réussi.",
   "Desligamento cancelado: a cópia de recuperação falhou ({err}).": "Arrêt annulé : la copie de récupération a échoué ({err}).",
   "O computador será desligado em {secs} s. Para cancelar: shutdown /a (Windows) ou shutdown -c (Linux).": "L'ordinateur s'éteindra dans {secs} s. Pour annuler : shutdown /a (Windows) ou shutdown -c (Linux).",
-  "Não foi possível desligar o computador: {err}": "Impossible d'éteindre l'ordinateur : {err}"
+  "Não foi possível desligar o computador: {err}": "Impossible d'éteindre l'ordinateur : {err}",
+  "Mapa de deslocamento": "Carte de déplacement",
+  "Mapa de altura": "Carte de hauteur",
+  "Mapa de relevo": "Carte de relief"
 }

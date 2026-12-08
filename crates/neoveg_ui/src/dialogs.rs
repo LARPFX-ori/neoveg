@@ -4613,7 +4613,7 @@ impl App {
                 let strip_h = strip_slot
                     .and_then(|s| chain_copy.get(s))
                     .map(|fx| {
-                        let rows = fx_animated_params(fx).len();
+                        let rows = fx_animated_params(fx).len() + fx_animated_ofx_params(fx).len();
                         if rows == 0 {
                             0.0
                         } else {
@@ -4890,14 +4890,18 @@ impl App {
                     });
                 if let Some(fx) = strip_slot.and_then(|s| chain_copy.get_mut(s)) {
                     let idx = fx_animated_params(fx);
-                    if !idx.is_empty() {
+                    // parâmetros OFX animados ganham pista própria, depois dos nativos
+                    let oidx = fx_animated_ofx_params(fx);
+                    let n_rows = idx.len() + oidx.len();
+                    if n_rows > 0 {
                         ui.separator();
                         let specs = fx.kind.params();
                         let row_id = egui::Id::new(("fx_strip_row", fx.id));
                         let active: usize = ui
                             .data(|d| d.get_temp(row_id))
                             .unwrap_or(0usize)
-                            .min(idx.len() - 1);
+                            .min(n_rows - 1);
+                        let ofx_params = fx.ofx.as_ref().map_or(&[][..], |o| &o.params[..]);
                         let names: Vec<String> = idx
                             .iter()
                             .map(|&pi| {
@@ -4906,6 +4910,10 @@ impl App {
                                     .map(|s| s.name_in(lang).to_string())
                                     .unwrap_or_default()
                             })
+                            .chain(
+                                oidx.iter()
+                                    .map(|&oi| ofx_params.get(oi).map_or_else(String::new, |p| p.name.clone())),
+                            )
                             .collect();
                         let rows: Vec<crate::kf_window::KfRow<'_>> = idx
                             .iter()
@@ -4931,11 +4939,28 @@ impl App {
                                     selected: ri == active,
                                 })
                             })
+                            .chain(oidx.iter().enumerate().filter_map(|(oi_row, &oi)| {
+                                let p = ofx_params.get(oi)?;
+                                let ri = idx.len() + oi_row;
+                                Some(crate::kf_window::KfRow {
+                                    label: names.get(ri).map_or("", String::as_str),
+                                    keys: p.keys.iter().map(|k| (k.0, Curve::default())).collect(),
+                                    eases: vec![None; p.keys.len()],
+                                    values: Vec::new(),
+                                    // OFX: interpolação linear (ou segura), sem Bézier nem desativar
+                                    removable: false,
+                                    bypassed: false,
+                                    bezier: false,
+                                    checked: None,
+                                    selected: ri == active,
+                                })
+                            }))
                             .collect();
                         let last_key = fx
                             .params
                             .iter()
                             .flat_map(|p| p.keys.iter().map(|k| k.0))
+                            .chain(ofx_params.iter().flat_map(|p| p.keys.iter().map(|k| k.0)))
                             .max()
                             .unwrap_or(Ticks::ZERO);
                         let len = span.unwrap_or_else(|| {
@@ -4956,12 +4981,22 @@ impl App {
                             &self.theme,
                             lang,
                         );
-                        let active = out.select_row.unwrap_or(active).min(idx.len() - 1);
+                        let active = out.select_row.unwrap_or(active).min(n_rows - 1);
                         ui.data_mut(|d| d.insert_temp(row_id, active));
                         if let Some(s) = out.seek {
                             fx_seek = Some(s);
                         }
                         changed |= apply_fx_strip(fx, &idx, active, &out, local_t, tol, &mut fx_seek);
+                        changed |= apply_ofx_strip(
+                            fx,
+                            &oidx,
+                            idx.len(),
+                            active,
+                            &out,
+                            local_t,
+                            tol,
+                            &mut fx_seek,
+                        );
                     }
                 }
             });
@@ -10048,6 +10083,97 @@ fn fx_animated_params(fx: &FxInstance) -> Vec<usize> {
         .collect()
 }
 
+/// Parâmetros do plug-in OFX com quadros-chave, na ordem (pistas da faixa).
+fn fx_animated_ofx_params(fx: &FxInstance) -> Vec<usize> {
+    fx.ofx.as_ref().map_or_else(Vec::new, |o| {
+        (0..o.params.len())
+            .filter(|&i| o.params.get(i).is_some_and(|p| !p.keys.is_empty()))
+            .collect()
+    })
+}
+
+/// O mesmo que [`apply_fx_strip`] para as pistas dos parâmetros OFX, que
+/// vêm depois das `base` pistas nativas: navegar, adicionar, excluir e
+/// arrastar quadros-chave. Sem curva nem Bézier (o OFX interpola linear).
+#[allow(clippy::too_many_arguments)]
+fn apply_ofx_strip(
+    fx: &mut FxInstance,
+    oidx: &[usize],
+    base: usize,
+    active: usize,
+    out: &crate::kf_window::KfStripOut,
+    local_t: Ticks,
+    tol: Ticks,
+    seek: &mut Option<Ticks>,
+) -> bool {
+    use crate::kf_window::KfNav;
+    let Some(o) = fx.ofx.as_mut() else {
+        return false;
+    };
+    let pick = |ri: usize| ri.checked_sub(base).and_then(|r| oidx.get(r)).copied();
+    let mut changed = false;
+    if let (Some(n), Some(p)) = (out.nav, pick(active).and_then(|i| o.params.get_mut(i))) {
+        match n {
+            KfNav::Add => {
+                let v = p.values_at(local_t);
+                if p.keys.is_empty() && local_t > tol {
+                    p.keys.push((Ticks::ZERO, p.values.clone()));
+                }
+                match p.keys.iter_mut().find(|k| k.0.abs_diff(local_t) <= tol) {
+                    Some(k) => k.1 = v,
+                    None => {
+                        let at = p.keys.partition_point(|k| k.0 < local_t);
+                        p.keys.insert(at, (local_t, v));
+                    }
+                }
+                changed = true;
+            }
+            KfNav::Delete => {
+                if let Some(i) = p.keys.iter().position(|k| k.0.abs_diff(local_t) <= tol) {
+                    let (_, last) = p.keys.remove(i);
+                    if p.keys.is_empty() {
+                        p.values = last;
+                    }
+                    changed = true;
+                }
+            }
+            other => {
+                let times: Vec<Ticks> = p.keys.iter().map(|k| k.0).collect();
+                if let Some(t) = crate::kf_window::nav_target(&times, local_t, other) {
+                    *seek = Some(t);
+                }
+            }
+        }
+    }
+    if let Some((ri, ki, to)) = out.move_key {
+        if let Some(p) = pick(ri).and_then(|i| o.params.get_mut(i)) {
+            let to = to.max(Ticks::ZERO);
+            let free = !p
+                .keys
+                .iter()
+                .enumerate()
+                .any(|(i, k)| i != ki && k.0.abs_diff(to) <= tol);
+            if let Some(k) = p.keys.get_mut(ki).filter(|k| free && k.0 != to) {
+                k.0 = to;
+                p.keys.sort_by_key(|k| k.0);
+                changed = true;
+            }
+        }
+    }
+    if let Some((ri, ki)) = out.delete_key {
+        if let Some(p) = pick(ri).and_then(|i| o.params.get_mut(i)) {
+            if ki < p.keys.len() {
+                let (_, last) = p.keys.remove(ki);
+                if p.keys.is_empty() {
+                    p.values = last;
+                }
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Aplica ao efeito o que foi feito na faixa de quadros-chave. `idx` liga
 /// cada linha da faixa ao parâmetro; `active` é a linha ativa (navegação,
 /// adicionar e excluir). Devolve `true` se algo mudou.
@@ -10205,6 +10331,141 @@ mod fx_strip_tests {
             p.set_key(Ticks::from_raw(t), v, Ticks::ZERO);
         }
         p
+    }
+
+    /// Pistas dos parâmetros OFX na faixa do evento: só os animados, depois
+    /// das pistas nativas; adicionar, arrastar e excluir mexem no parâmetro certo.
+    #[test]
+    fn pistas_dos_parametros_ofx_na_faixa() {
+        use crate::kf_window::{KfNav, KfStripOut};
+        let mut fx = FxInstance::new_ofx("plug.ofx", "org.teste.brilho", "Brilho");
+        let t = Ticks::from_raw;
+        let tol = t(10);
+        if let Some(o) = fx.ofx.as_mut() {
+            o.params = vec![
+                OfxParamValue {
+                    name: "Fixo".into(),
+                    values: vec![1.0],
+                    ..Default::default()
+                },
+                OfxParamValue {
+                    name: "Ganho".into(),
+                    values: vec![0.0],
+                    keys: vec![(t(0), vec![0.0]), (t(1000), vec![1.0])],
+                    ..Default::default()
+                },
+            ];
+        }
+        let oidx = fx_animated_ofx_params(&fx);
+        assert_eq!(oidx, vec![1]);
+        let mut seek = None;
+        let ganho = |fx: &FxInstance| {
+            fx.ofx
+                .as_ref()
+                .map(|o| o.params[1].keys.clone())
+                .unwrap_or_default()
+        };
+        // pista 0 é nativa (base 1): nada acontece no OFX
+        let add = KfStripOut {
+            nav: Some(KfNav::Add),
+            ..Default::default()
+        };
+        assert!(!apply_ofx_strip(
+            &mut fx,
+            &oidx,
+            1,
+            0,
+            &add,
+            t(500),
+            tol,
+            &mut seek
+        ));
+        // adicionar no meio grava o valor interpolado
+        assert!(apply_ofx_strip(
+            &mut fx,
+            &oidx,
+            1,
+            1,
+            &add,
+            t(500),
+            tol,
+            &mut seek
+        ));
+        assert_eq!(
+            ganho(&fx),
+            vec![(t(0), vec![0.0]), (t(500), vec![0.5]), (t(1000), vec![1.0])]
+        );
+        // arrastar não passa por cima de outro quadro-chave
+        let mv = |to| KfStripOut {
+            move_key: Some((1, 1, t(to))),
+            ..Default::default()
+        };
+        assert!(!apply_ofx_strip(
+            &mut fx,
+            &oidx,
+            1,
+            1,
+            &mv(1005),
+            t(0),
+            tol,
+            &mut seek
+        ));
+        assert!(apply_ofx_strip(
+            &mut fx,
+            &oidx,
+            1,
+            1,
+            &mv(700),
+            t(0),
+            tol,
+            &mut seek
+        ));
+        assert_eq!(ganho(&fx)[1].0, t(700));
+        // próximo quadro-chave
+        let next = KfStripOut {
+            nav: Some(KfNav::Next),
+            ..Default::default()
+        };
+        apply_ofx_strip(&mut fx, &oidx, 1, 1, &next, t(100), tol, &mut seek);
+        assert_eq!(seek, Some(t(700)));
+        // excluir todos: o parâmetro fica com o valor do último
+        for _ in 0..3 {
+            let del = KfStripOut {
+                delete_key: Some((1, 0)),
+                ..Default::default()
+            };
+            assert!(apply_ofx_strip(
+                &mut fx,
+                &oidx,
+                1,
+                1,
+                &del,
+                t(0),
+                tol,
+                &mut seek
+            ));
+        }
+        assert!(ganho(&fx).is_empty());
+        assert_eq!(
+            fx.ofx.as_ref().map(|o| o.params[1].values.clone()),
+            Some(vec![1.0])
+        );
+        // índice fora da faixa não entra em pânico
+        let bad = KfStripOut {
+            delete_key: Some((9, 9)),
+            move_key: Some((9, 9, t(0))),
+            ..Default::default()
+        };
+        assert!(!apply_ofx_strip(
+            &mut fx,
+            &oidx,
+            1,
+            9,
+            &bad,
+            t(0),
+            tol,
+            &mut seek
+        ));
     }
 
     #[test]
