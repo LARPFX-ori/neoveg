@@ -52,6 +52,7 @@ pub(crate) const MORE_TOOLS_COMMANDS: &[&[&str]] = &[
         "edit.trim_start",
         "edit.trim_end",
         "edit.delete_range_ripple",
+        "edit.lift_range",
         "edit.insert_time",
         "edit.close_gaps",
     ],
@@ -4663,6 +4664,7 @@ impl App {
                 });
                 self.cmd_menu_btn(ui, "edit.trim_to_selection");
                 self.cmd_menu_btn(ui, "edit.delete_range_ripple");
+                self.cmd_menu_btn(ui, "edit.lift_range");
                 ui.menu_button(tr(lang, "Ripple pós-edição"), |ui| {
                     self.cmd_menu_btn(ui, "edit.post_ripple_tracks");
                     self.cmd_menu_btn(ui, "edit.post_ripple_markers");
