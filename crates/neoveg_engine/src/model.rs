@@ -4211,6 +4211,10 @@ pub struct Track {
     /// sistema sem processamento).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_bus: Option<Id>,
+    /// Vídeo: ignora o envelope de Desfoque de Movimento do barramento de vídeo
+    /// para esta trilha (*Bypass Motion Blur*, manual VEGAS Pro 21, p. 390).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bypass_motion_blur: bool,
 }
 
 fn default_glow_keyframes() -> Keyframes<ShadowGlowKey> {
@@ -4266,6 +4270,15 @@ impl AutomationMode {
 
     pub fn is_write(self) -> bool {
         matches!(self, AutomationMode::Touch | AutomationMode::Latch)
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            AutomationMode::Off => AutomationMode::Read,
+            AutomationMode::Read => AutomationMode::Touch,
+            AutomationMode::Touch => AutomationMode::Latch,
+            AutomationMode::Latch => AutomationMode::Off,
+        }
     }
 }
 
@@ -4478,6 +4491,7 @@ impl Track {
             automation_mode: AutomationMode::Read,
             invert_phase: false,
             input_bus: None,
+            bypass_motion_blur: false,
         }
     }
 
@@ -5017,6 +5031,9 @@ pub struct Event {
     /// Quadros-chave de fixação planar 4 pontos (*Corner Pin* por homografia).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub planar_pin: Vec<crate::engine::planar_track::PlanarTrackKey>,
+    /// Áudio: inverte a polaridade (fase 180°) apenas deste evento (*Invert Phase*).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert_phase: bool,
 }
 
 /// Um take de um evento: a mídia, onde ela começa e o nome do take.
@@ -5076,6 +5093,7 @@ impl Event {
             audio_channels: AudioChannelMode::Both,
             resample_mode: VideoResampleMode::Smart,
             planar_pin: Vec::new(),
+            invert_phase: false,
         }
     }
 
@@ -5123,6 +5141,7 @@ impl Event {
             audio_channels: AudioChannelMode::Both,
             resample_mode: VideoResampleMode::Smart,
             planar_pin: Vec::new(),
+            invert_phase: false,
         }
     }
 
@@ -7248,6 +7267,9 @@ pub struct ColorGradeCurves {
     pub lut_path: Option<String>,
     /// Intensidade de mistura da LUT (`0.0..=1.0`).
     pub lut_strength: f32,
+    /// Interpolação tetraédrica para LUTs 3D (VEGAS Pro 22–2026).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lut_tetrahedral: bool,
     /// Curva Master (luminância), pontos `(x, y)` em `[0..1]`. Vazio = identidade.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub master: Vec<[f32; 2]>,
@@ -7301,6 +7323,7 @@ impl Default for ColorGradeCurves {
         Self {
             lut_path: None,
             lut_strength: 1.0,
+            lut_tetrahedral: false,
             master: Vec::new(),
             red: Vec::new(),
             green: Vec::new(),
@@ -7577,6 +7600,10 @@ pub struct MasterBus {
     pub volume_db: f32,
     #[serde(default)]
     pub mute: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub automation_mode: AutomationMode,
     #[serde(default)]
     pub fx: Vec<FxInstance>,
     /// Efeitos de saída de vídeo (Video Output FX).

@@ -109,36 +109,115 @@ struct ResolvedTarget {
     local_t: Ticks,
 }
 
+/// Seletor explícito de nível do alvo no painel Color Grading (VEGAS Pro 22–2026).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ColorGradingScope {
+    #[default]
+    Auto,
+    Event,
+    Track,
+    Master,
+}
+
+impl ColorGradingScope {
+    const ALL: [Self; 4] = [Self::Auto, Self::Event, Self::Track, Self::Master];
+
+    fn label_in(self, lang: Language) -> &'static str {
+        let key = match self {
+            Self::Auto => "Automático",
+            Self::Event => "Evento",
+            Self::Track => "Trilha",
+            Self::Master => "Saída Master",
+        };
+        tr(lang, key)
+    }
+}
+
+/// Exporta uma LUT 3D padrão `.cube` de 65×65×65 pontos a partir da instância de `ColorCorrector`.
+pub(crate) fn build_cube_lut_65(
+    fx: &FxInstance,
+    local_t: Ticks,
+    fps: crate::model::FrameRate,
+) -> String {
+    const N: usize = 65;
+    let total = N * N * N;
+    let mut frame = neoveg_engine::engine::Frame::filled(N, N * N, [0.0, 0.0, 0.0, 1.0]);
+    let mut idx = 0usize;
+    let denom = (N - 1) as f32;
+    for b in 0..N {
+        let bv = b as f32 / denom;
+        for g in 0..N {
+            let gv = g as f32 / denom;
+            for r in 0..N {
+                let rv = r as f32 / denom;
+                if let Some(px) = frame.px.get_mut(idx) {
+                    *px = [rv, gv, bv, 1.0];
+                }
+                idx += 1;
+            }
+        }
+    }
+    let mut active_fx = fx.clone();
+    active_fx.enabled = true;
+    neoveg_engine::engine::vfx::apply(&active_fx, &mut frame, local_t, fps);
+    let mut out = String::with_capacity(total * 28 + 128);
+    out.push_str("# Exportado pelo Neoveg (LUT 3D 65 pontos)\n");
+    out.push_str("TITLE \"Neoveg Color Grading\"\n");
+    out.push_str("LUT_3D_SIZE 65\n");
+    out.push_str("DOMAIN_MIN 0.0 0.0 0.0\n");
+    out.push_str("DOMAIN_MAX 1.0 1.0 1.0\n");
+    let safe_ch = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    for px in frame.px.iter().take(total) {
+        let rf = safe_ch(px[0]);
+        let gf = safe_ch(px[1]);
+        let bf = safe_ch(px[2]);
+        use std::fmt::Write;
+        let _ = writeln!(out, "{rf:.6} {gf:.6} {bf:.6}");
+    }
+    out
+}
+
 impl App {
-    fn resolve_color_grading_target(&self) -> ResolvedTarget {
+    fn resolve_color_grading_target(&self, scope: ColorGradingScope) -> ResolvedTarget {
         let lang = self.lang();
-        if let Some(ev_id) = self.sel_events.iter().copied().next() {
-            if let Some((ti, _)) = self.project.find_event(ev_id) {
-                if self
-                    .project
-                    .tracks
-                    .get(ti)
-                    .is_some_and(|t| t.kind == TrackKind::Video)
-                {
-                    if let Some(ev) = self.project.event(ev_id) {
-                        let local_t = (self.cursor - ev.start).clamp_safe(Ticks::ZERO, ev.length);
-                        return ResolvedTarget {
-                            target: FxTarget::Event(ev_id),
-                            label: tr_args(lang, "Evento: {name}", &[("name", &ev.name)]),
-                            local_t,
-                        };
+        if matches!(scope, ColorGradingScope::Auto | ColorGradingScope::Event) {
+            if let Some(ev_id) = self.sel_events.iter().copied().next() {
+                if let Some((ti, _)) = self.project.find_event(ev_id) {
+                    if self
+                        .project
+                        .tracks
+                        .get(ti)
+                        .is_some_and(|t| t.kind == TrackKind::Video)
+                    {
+                        if let Some(ev) = self.project.event(ev_id) {
+                            let local_t =
+                                (self.cursor - ev.start).clamp_safe(Ticks::ZERO, ev.length);
+                            return ResolvedTarget {
+                                target: FxTarget::Event(ev_id),
+                                label: tr_args(lang, "Evento: {name}", &[("name", &ev.name)]),
+                                local_t,
+                            };
+                        }
                     }
                 }
             }
         }
-        if let Some(ti) = self.sel_track {
-            if let Some(t) = self.project.tracks.get(ti) {
-                if t.kind == TrackKind::Video {
-                    return ResolvedTarget {
-                        target: FxTarget::Track(t.id),
-                        label: tr_args(lang, "Trilha: {name}", &[("name", &t.name)]),
-                        local_t: self.cursor,
-                    };
+        if matches!(scope, ColorGradingScope::Auto | ColorGradingScope::Track) {
+            if let Some(ti) = self.sel_track {
+                if let Some(t) = self.project.tracks.get(ti) {
+                    if t.kind == TrackKind::Video {
+                        return ResolvedTarget {
+                            target: FxTarget::Track(t.id),
+                            label: tr_args(lang, "Trilha: {name}", &[("name", &t.name)]),
+                            local_t: self.cursor,
+                        };
+                    }
                 }
             }
         }
@@ -152,7 +231,12 @@ impl App {
     /// Conteúdo da aba `Color Grading` no painel acoplável / janela flutuante.
     pub(crate) fn color_grading_tab(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang();
-        let resolved = self.resolve_color_grading_target();
+        let scope_id = egui::Id::new("cg_target_scope");
+        let mut scope = ui.ctx().data_mut(|d| {
+            d.get_temp::<ColorGradingScope>(scope_id)
+                .unwrap_or_default()
+        });
+        let resolved = self.resolve_color_grading_target(scope);
         let target = resolved.target;
         let local_t = resolved.local_t;
         let tol = self.project.settings.frame_dur().div_i64(2);
@@ -191,8 +275,10 @@ impl App {
         let mut remove_fx = false;
         let mut checkpoint_op = false;
 
-        // Barra superior única e enxuta estilo VEGAS Pro 2026: alvo + ativo +
-        // predefinições rápidas à esquerda, ferramentas (Escopos, Cadeia FX, Zerar, Remover) à direita.
+        // Barra superior única e enxuta estilo VEGAS Pro 2026: alvo + escopo +
+        // Bypass + conta-gotas + predefinições rápidas à esquerda, ferramentas
+        // (Escopos, Cadeia FX, Zerar, Remover, Mais) à direita.
+        let mut export_lut_now = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             icons::icon_label(
@@ -203,11 +289,58 @@ impl App {
                 &self.theme,
             );
             ui.separator();
+            egui::ComboBox::from_id_salt("cg_scope_combo")
+                .width(92.0)
+                .selected_text(scope.label_in(lang))
+                .show_ui(ui, |ui| {
+                    for s in ColorGradingScope::ALL {
+                        ui.selectable_value(&mut scope, s, s.label_in(lang));
+                    }
+                })
+                .response
+                .on_hover_text(tr(lang, "Nível do alvo do Color Grading"));
+            ui.ctx().data_mut(|d| d.insert_temp(scope_id, scope));
             ui.label(egui::RichText::new(&resolved.label).strong());
-            if ui
-                .checkbox(&mut fx_work.enabled, tr(lang, "Ativo (Color Corrector)"))
-                .changed()
+            let bypassed = !fx_work.enabled;
+            if icons::small_icon_button(
+                ui,
+                Icon::SplitPreview,
+                Some(tr(lang, "Ignorar")),
+                bypassed,
+                &self.theme,
+            )
+            .on_hover_text(tr(
+                lang,
+                "Ignorar Color Grading (Bypass) para comparar antes e depois",
+            ))
+            .clicked()
             {
+                fx_work.enabled = !fx_work.enabled;
+                checkpoint_op = true;
+                modified = true;
+            }
+            if icons::small_icon_button(
+                ui,
+                Icon::Eyedropper,
+                Some(tr(lang, "WB")),
+                false,
+                &self.theme,
+            )
+            .on_hover_text(tr(
+                lang,
+                "Conta-gotas: equilibrar Balanço de Branco / Neutro automaticamente",
+            ))
+            .clicked()
+            {
+                if let Some(slot) = vals.get_mut(3) {
+                    *slot = 0.0;
+                }
+                if let Some(slot) = vals.get_mut(4) {
+                    *slot = 0.0;
+                }
+                let cg = fx_work.color_grade.get_or_insert_with(Default::default);
+                cg.temperature = 0.0;
+                cg.tint = 0.0;
                 checkpoint_op = true;
                 modified = true;
             }
@@ -225,6 +358,30 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                ui.menu_button("…", |ui| {
+                    if ui
+                        .button(tr(lang, "Exportar LUT (.cube 65 pontos)..."))
+                        .clicked()
+                    {
+                        export_lut_now = true;
+                        ui.close_menu();
+                    }
+                    if ui
+                        .selectable_label(bypassed, tr(lang, "Ignorar Color Grading (Bypass)"))
+                        .clicked()
+                    {
+                        fx_work.enabled = !fx_work.enabled;
+                        checkpoint_op = true;
+                        modified = true;
+                        ui.close_menu();
+                    }
+                    if ui.button(tr(lang, "Restaurar tudo (Zerar)")).clicked() {
+                        reset_all = true;
+                        ui.close_menu();
+                    }
+                })
+                .response
+                .on_hover_text(tr(lang, "Mais opções do Color Grading"));
                 if fx_idx.is_some()
                     && icons::small_icon_button(
                         ui,
@@ -249,6 +406,12 @@ impl App {
                 .clicked()
                 {
                     reset_all = true;
+                }
+                if icons::small_icon_button(ui, Icon::ExportLut, None, false, &self.theme)
+                    .on_hover_text(tr(lang, "Exportar LUT 3D (.cube 65 pontos)"))
+                    .clicked()
+                {
+                    export_lut_now = true;
                 }
                 if icons::small_icon_button(
                     ui,
@@ -276,6 +439,23 @@ impl App {
                 }
             });
         });
+        if export_lut_now {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("LUT Cube", &["cube"])
+                .set_file_name("neoveg_grade_65.cube")
+                .save_file()
+            {
+                let cube = build_cube_lut_65(&fx_work, local_t, self.project.settings.fps);
+                match std::fs::write(&path, cube) {
+                    Ok(()) => self.set_status(format!(
+                        "{}: {}",
+                        tr(lang, "LUT .cube (65 pontos) exportada"),
+                        path.display()
+                    )),
+                    Err(e) => self.set_status(format!("Erro ao exportar LUT: {e}")),
+                }
+            }
+        }
         ui.separator();
 
         if remove_fx {
@@ -1852,6 +2032,20 @@ fn draw_lut_curves_hsl_section_opts(
             {
                 changed = true;
             }
+            if ui
+                .checkbox(
+                    &mut cg.lut_tetrahedral,
+                    tr(lang, "Interpolação tetraédrica"),
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Usa interpolação tetraédrica de maior precisão na aplicação de LUTs 3D (VEGAS Pro 22–2026)",
+                ))
+                .changed()
+            {
+                changed = true;
+                ckpt = true;
+            }
         });
         drew_prev = true;
     }
@@ -2464,5 +2658,24 @@ mod tests {
         assert!(hx.is_finite() && hy.is_finite());
         let h_rgb = wheel_xy_to_rgb(f32::NAN, f32::INFINITY);
         assert_eq!(h_rgb, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn exportar_cube_lut_65_gera_tabela_valida() {
+        let fx = FxInstance::new(FxKind::ColorCorrector);
+        let cube = build_cube_lut_65(&fx, Ticks::ZERO, crate::model::FrameRate::FPS_30);
+        let mut lines = cube.lines();
+        assert!(lines.next().unwrap().starts_with('#'));
+        assert_eq!(lines.next().unwrap(), "TITLE \"Neoveg Color Grading\"");
+        assert_eq!(lines.next().unwrap(), "LUT_3D_SIZE 65");
+        assert_eq!(lines.next().unwrap(), "DOMAIN_MIN 0.0 0.0 0.0");
+        assert_eq!(lines.next().unwrap(), "DOMAIN_MAX 1.0 1.0 1.0");
+        let data_lines: Vec<&str> = lines.collect();
+        assert_eq!(data_lines.len(), 65 * 65 * 65);
+        assert_eq!(data_lines[0], "0.000000 0.000000 0.000000");
+        assert_eq!(
+            data_lines[data_lines.len() - 1],
+            "1.000000 1.000000 1.000000"
+        );
     }
 }

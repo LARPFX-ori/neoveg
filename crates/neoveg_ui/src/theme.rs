@@ -656,9 +656,112 @@ pub fn palette(id: ThemeId) -> ThemeColors {
     }
 }
 
+/// Ajusta o brilho de uma cor RGB em `delta_pct` (-25..=+25).
+fn shift_brightness(c: Color32, delta_pct: i16) -> Color32 {
+    if delta_pct == 0 {
+        return c;
+    }
+    let delta = (f32::from(delta_pct.clamp(-25, 25)) / 100.0) * 255.0;
+    let adj = |v: u8| (f32::from(v) + delta).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(adj(c.r()), adj(c.g()), adj(c.b()), c.a())
+}
+
+fn rgb_c32(rgb: [u8; 3]) -> Color32 {
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
+/// Devolve a paleta do tema `id` com as personalizações de `ov` aplicadas.
+/// Em temas de Alto Contraste AAA, sobrescritas são ignoradas para preservar >= 7:1.
+pub fn palette_with_overrides(id: ThemeId, ov: &neoveg_common::ThemeOverrides) -> ThemeColors {
+    let mut c = palette(id);
+    if c.high_contrast || ov.is_empty() {
+        return c;
+    }
+    let bp = ov.brightness_pct.clamp(
+        neoveg_common::ThemeOverrides::MIN_BRIGHTNESS,
+        neoveg_common::ThemeOverrides::MAX_BRIGHTNESS,
+    );
+    if bp != 0 {
+        c.panel_fill = shift_brightness(c.panel_fill, bp);
+        c.window_fill = shift_brightness(c.window_fill, bp);
+        c.extreme_bg = shift_brightness(c.extreme_bg, bp);
+        c.widget_bg = shift_brightness(c.widget_bg, bp);
+        c.widget_hover_bg = shift_brightness(c.widget_hover_bg, bp);
+        c.tl_bg = shift_brightness(c.tl_bg, bp);
+        c.tl_header_bg = shift_brightness(c.tl_header_bg, bp);
+        c.tl_header_idle = shift_brightness(c.tl_header_idle, bp);
+        c.tl_loop_bar = shift_brightness(c.tl_loop_bar, bp);
+        c.tl_marker_bar = shift_brightness(c.tl_marker_bar, bp);
+        c.tl_ruler_bg = shift_brightness(c.tl_ruler_bg, bp);
+        c.tl_grid_line = shift_brightness(c.tl_grid_line, bp);
+        c.tl_lane_even = shift_brightness(c.tl_lane_even, bp);
+        c.tl_lane_odd = shift_brightness(c.tl_lane_odd, bp);
+    }
+    if let Some(rgb) = ov.panel_fill {
+        let col = rgb_c32(rgb);
+        c.panel_fill = col;
+        c.tl_header_bg = col;
+        c.dark_mode = relative_luminance(col) < 0.35;
+    }
+    if let Some(rgb) = ov.window_fill {
+        c.window_fill = rgb_c32(rgb);
+    }
+    if let Some(rgb) = ov.widget_bg {
+        let col = rgb_c32(rgb);
+        c.widget_bg = col;
+        c.widget_hover_bg = shift_brightness(col, if c.dark_mode { 7 } else { -7 });
+    }
+    if let Some(rgb) = ov.accent {
+        c.accent = rgb_c32(rgb);
+    }
+    if let Some(rgb) = ov.selection_bg {
+        let col = rgb_c32(rgb);
+        c.selection_bg = col;
+        c.tl_loop_active = col;
+        c.tl_sel_band = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 44);
+    }
+    if let Some(rgb) = ov.text_primary {
+        let col = rgb_c32(rgb);
+        c.text_primary = col;
+        c.timecode_fg = col;
+    }
+    if let Some(rgb) = ov.border {
+        c.border = rgb_c32(rgb);
+    }
+    if let Some(rgb) = ov.tl_bg {
+        let col = rgb_c32(rgb);
+        c.tl_bg = col;
+        c.tl_lane_odd = col;
+        c.tl_lane_even = shift_brightness(col, if c.dark_mode { 3 } else { -3 });
+        c.tl_grid_line = shift_brightness(col, if c.dark_mode { 6 } else { -8 });
+    }
+    if let Some(rgb) = ov.tl_ruler_bg {
+        c.tl_ruler_bg = rgb_c32(rgb);
+    }
+    if let Some(rgb) = ov.tl_playhead {
+        c.tl_playhead_edit = rgb_c32(rgb);
+    }
+    if let Some(rgb) = ov.tl_preview_bg {
+        c.tl_preview_bg = rgb_c32(rgb);
+    }
+    if let Some(bevel) = ov.classic_bevel {
+        c.classic_bevel = bevel;
+    }
+    c
+}
+
 /// Aplica o tema escolhido ao contexto `egui` e devolve a paleta semântica.
 pub fn apply_theme(ctx: &egui::Context, id: ThemeId) -> ThemeColors {
-    let c = palette(id);
+    apply_theme_with_overrides(ctx, id, &neoveg_common::ThemeOverrides::default())
+}
+
+/// Aplica o tema `id` com as personalizações `ov` ao contexto `egui`.
+pub fn apply_theme_with_overrides(
+    ctx: &egui::Context,
+    id: ThemeId,
+    ov: &neoveg_common::ThemeOverrides,
+) -> ThemeColors {
+    let c = palette_with_overrides(id, ov);
     let mut v = if c.dark_mode {
         egui::Visuals::dark()
     } else {
@@ -677,7 +780,16 @@ pub fn apply_theme(ctx: &egui::Context, id: ThemeId) -> ThemeColors {
     v.selection.stroke = Stroke::new(if c.high_contrast { 1.5_f32 } else { 1.0_f32 }, sel_fg);
 
     let border_w = if c.high_contrast { 1.5_f32 } else { 1.0_f32 };
-    let cr = if c.high_contrast { 0.into() } else { 1.into() };
+    let radius_px = if c.high_contrast {
+        0u8
+    } else if let Some(r) = ov.corner_radius {
+        r.min(neoveg_common::ThemeOverrides::MAX_CORNER_RADIUS)
+    } else if c.classic_bevel {
+        0u8
+    } else {
+        2u8
+    };
+    let cr = radius_px.into();
 
     v.widgets.noninteractive.bg_fill = c.panel_fill;
     v.widgets.noninteractive.bg_stroke = Stroke::new(border_w, c.border);
@@ -734,8 +846,16 @@ pub fn apply_theme(ctx: &egui::Context, id: ThemeId) -> ThemeColors {
     v.widgets.open.fg_stroke = Stroke::new(1.0_f32, c.text_primary);
     v.widgets.open.corner_radius = cr;
 
-    v.window_corner_radius = if c.high_contrast { 0.into() } else { 2.into() };
-    v.menu_corner_radius = if c.high_contrast { 0.into() } else { 2.into() };
+    v.window_corner_radius = if c.high_contrast || c.classic_bevel {
+        0.into()
+    } else {
+        radius_px.max(2).into()
+    };
+    v.menu_corner_radius = if c.high_contrast || c.classic_bevel {
+        0.into()
+    } else {
+        radius_px.max(2).into()
+    };
     v.window_stroke = Stroke::new(border_w, c.border);
     v.window_highlight_topmost = true;
 
@@ -889,5 +1009,29 @@ mod tests {
                 p.tl_region
             );
         }
+    }
+
+    #[test]
+    fn personalizacao_de_tema_aplica_cores_brilho_e_protege_alto_contraste() {
+        let ov = neoveg_common::ThemeOverrides {
+            brightness_pct: 12,
+            corner_radius: Some(4),
+            classic_bevel: Some(true),
+            accent: Some([250, 120, 40]),
+            tl_bg: Some([20, 26, 34]),
+            ..Default::default()
+        };
+        let base = palette(ThemeId::VegasEscuro);
+        let custom = palette_with_overrides(ThemeId::VegasEscuro, &ov);
+        assert!(custom.panel_fill.r() > base.panel_fill.r());
+        assert_eq!(custom.accent, Color32::from_rgb(250, 120, 40));
+        assert_eq!(custom.tl_bg, Color32::from_rgb(20, 26, 34));
+        assert!(custom.classic_bevel);
+
+        // Alto contraste AAA permanece intacto mesmo com overrides
+        let hc_base = palette(ThemeId::AltoContrasteEscuro);
+        let hc_custom = palette_with_overrides(ThemeId::AltoContrasteEscuro, &ov);
+        assert_eq!(hc_custom.panel_fill, hc_base.panel_fill);
+        assert_eq!(hc_custom.accent, hc_base.accent);
     }
 }

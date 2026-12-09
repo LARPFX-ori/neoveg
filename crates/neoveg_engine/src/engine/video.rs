@@ -1453,23 +1453,54 @@ fn render_frame_eye(
         })
         .collect();
     let ordered = sort_sibling_3d_runs(top_level, t, w, h, None);
-    for track in ordered {
-        compose_subtree(
-            p, media, track, t, w, h, opts, eye, any_solo, &mut out, 0, None,
-        );
-    }
-    if !opts.bypass_fx {
-        for fx in &p.master.video_fx {
-            vfx::apply(fx, &mut out, t, p.settings.fps);
+    let mb = if !opts.bypass_fx {
+        p.master.video_env_value(EnvKind::MotionBlur, t)
+    } else {
+        0.0
+    };
+    let apply_mb = !opts.bypass_fx && mb.is_finite() && mb > 1e-3;
+    let any_mb_bypass = apply_mb && ordered.iter().any(|tr| tr.bypass_motion_blur);
+    if any_mb_bypass {
+        let mut blurred_any = false;
+        for track in ordered.iter().copied().filter(|tr| !tr.bypass_motion_blur) {
+            compose_subtree(
+                p, media, track, t, w, h, opts, eye, any_solo, &mut out, 0, None,
+            );
+            blurred_any = true;
         }
-        // Envelope de Desfoque de Movimento do Barramento de Vídeo (Ctrl+Shift+B)
-        let mb = p.master.video_env_value(EnvKind::MotionBlur, t);
-        if mb.is_finite() && mb > 1e-3 {
+        if blurred_any {
             let mut fx_mb = FxInstance::new(FxKind::MotionBlur);
             if let Some(p1) = fx_mb.params.get_mut(1) {
                 p1.value = (mb.clamp(0.0, 1.0) * 6.0).clamp(0.0, 15.0);
             }
             vfx::apply(&fx_mb, &mut out, t, p.settings.fps);
+        }
+        for track in ordered.iter().copied().filter(|tr| tr.bypass_motion_blur) {
+            compose_subtree(
+                p, media, track, t, w, h, opts, eye, any_solo, &mut out, 0, None,
+            );
+        }
+        for fx in &p.master.video_fx {
+            vfx::apply(fx, &mut out, t, p.settings.fps);
+        }
+    } else {
+        for track in ordered {
+            compose_subtree(
+                p, media, track, t, w, h, opts, eye, any_solo, &mut out, 0, None,
+            );
+        }
+        if !opts.bypass_fx {
+            for fx in &p.master.video_fx {
+                vfx::apply(fx, &mut out, t, p.settings.fps);
+            }
+            // Envelope de Desfoque de Movimento do Barramento de Vídeo (Ctrl+Shift+B)
+            if apply_mb {
+                let mut fx_mb = FxInstance::new(FxKind::MotionBlur);
+                if let Some(p1) = fx_mb.params.get_mut(1) {
+                    p1.value = (mb.clamp(0.0, 1.0) * 6.0).clamp(0.0, 15.0);
+                }
+                vfx::apply(&fx_mb, &mut out, t, p.settings.fps);
+            }
         }
     }
     // Envelopes de Nível de Composição e Fade para Cor da Trilha do Barramento de Vídeo
@@ -2594,5 +2625,37 @@ mod flicker_tests {
         let frame = render_frame(&p, &cache, Ticks::from_secs_i64(1), 64, 48);
         assert!(frame.px[24 * 64 + 32][0] > 0.9, "centro do quad preenchido");
         assert!(frame.px[0][0] < 0.05, "canto fora do quad fica preto");
+    }
+
+    #[test]
+    fn trilha_bypass_motion_blur_preserva_nitidez() {
+        let mut p = Project::new_default();
+        p.tracks.clear();
+        let imp = crate::media::import_generated(GenSpec::SolidColor {
+            color: [1.0, 0.5, 0.2, 1.0],
+        });
+        let media = MediaCache::default();
+        media.insert(imp.item.id, imp.entry);
+        p.media.push(imp.item.clone());
+
+        let mut tr = Track::new(TrackKind::Video, "V1");
+        tr.bypass_motion_blur = true;
+        tr.events
+            .push(Event::new(&imp.item, Ticks::ZERO, Ticks::from_secs_i64(4)));
+        p.tracks.push(tr);
+
+        let mut mb = Envelope::new(EnvKind::MotionBlur);
+        mb.visible = true;
+        if let Some(pt) = mb.points.first_mut() {
+            pt.v = 1.0;
+        }
+        p.master.video_envelopes.push(mb);
+
+        let f = render_frame(&p, &media, Ticks::from_secs_i64(1), 16, 16);
+        let c = f.px[8 * 16 + 8];
+        assert!(
+            (c[0] - 1.0).abs() < 0.05 && (c[1] - 0.5).abs() < 0.05,
+            "trilha com bypass_motion_blur deve renderizar intacta: {c:?}"
+        );
     }
 }

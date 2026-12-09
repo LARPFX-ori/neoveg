@@ -593,21 +593,43 @@ impl App {
 
     /// Modos da tela dividida (seta ao lado do botão Tela dividida).
     fn preview_split_menu(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         for m in PreviewSplitMode::ALL {
             if ui
                 .selectable_label(self.opts.preview_split_mode == m, m.label())
                 .clicked()
             {
                 self.opts.preview_split_mode = m;
+                if self.prefs.preview_retain_split_screen {
+                    self.prefs.preview_saved_split_mode = split_mode_pref_key(m).to_string();
+                    let _ = self.prefs.save();
+                }
                 ui.close_menu();
             }
         }
         ui.separator();
-        let lang = self.lang();
         ui.checkbox(
             &mut self.opts.preview_split_horizontal,
             tr(lang, "Divisão horizontal"),
         );
+        if ui
+            .checkbox(
+                &mut self.prefs.preview_retain_split_screen,
+                tr(lang, "Manter configuração de tela dividida"),
+            )
+            .on_hover_text(tr(
+                lang,
+                "Preserva o modo de tela dividida ativo ao reabrir o projeto ou o aplicativo",
+            ))
+            .changed()
+        {
+            self.prefs.preview_saved_split_mode = if self.prefs.preview_retain_split_screen {
+                split_mode_pref_key(self.opts.preview_split_mode).to_string()
+            } else {
+                String::new()
+            };
+            let _ = self.prefs.save();
+        }
     }
 
     /// Menu do zoom da Prévia.
@@ -653,6 +675,15 @@ impl App {
             self.exec_cmd(Some(ui.ctx()), "preview.zoom_bypass");
             ui.close_menu();
         }
+    }
+}
+
+/// Chave de preferência persistida para o modo de tela dividida da Prévia.
+pub(crate) fn split_mode_pref_key(m: PreviewSplitMode) -> &'static str {
+    match m {
+        PreviewSplitMode::Off => "off",
+        PreviewSplitMode::FxBypass => "fx_bypass",
+        PreviewSplitMode::Clipboard => "clipboard",
     }
 }
 

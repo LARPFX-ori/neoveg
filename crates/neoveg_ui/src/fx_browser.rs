@@ -63,6 +63,10 @@ pub(crate) struct FxBrowser {
     pub(crate) search: String,
     pub(crate) selected: Option<FxKind>,
     pub(crate) selected_preset: Option<usize>,
+    /// Aba *Pacotes de Filtro* (*Filter Packages*, VEGAS Pro 23/2026).
+    pub(crate) show_packages: bool,
+    /// Modo *Listar Todos* (*List All*, VEGAS Pro 23/2026): oculta grade de miniaturas.
+    pub(crate) list_all: bool,
     /// Miniaturas já carregadas (uma textura por efeito, criada uma vez).
     thumbs: HashMap<FxKind, egui::TextureHandle>,
     user_thumbs: HashMap<(String, String), egui::TextureHandle>,
@@ -566,13 +570,57 @@ impl App {
             .iter()
             .map(|c| (*c, c.name_in(lang)))
             .collect();
-        category_row(ui, lang, &mut self.fx_browser.cat, &cats);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.fx_browser.search)
-                .hint_text(tr(lang, "Buscar plug-ins"))
-                .desired_width(220.0),
-        );
+        let before_cat = self.fx_browser.cat;
+        ui.horizontal_wrapped(|ui| {
+            category_row(ui, lang, &mut self.fx_browser.cat, &cats);
+            if self.fx_browser.cat != before_cat {
+                self.fx_browser.show_packages = false;
+            }
+            ui.separator();
+            if crate::icons::small_icon_button(
+                ui,
+                crate::icons::Icon::FilterPackage,
+                Some(tr(lang, "Pacotes de Filtro")),
+                self.fx_browser.show_packages,
+                &self.theme,
+            )
+            .on_hover_text(tr(
+                lang,
+                "Cadeias de efeitos salvas com animação (Filter Packages — VEGAS Pro 23/2026)",
+            ))
+            .clicked()
+            {
+                self.fx_browser.show_packages = !self.fx_browser.show_packages;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.fx_browser.search)
+                    .hint_text(tr(lang, "Buscar plug-ins"))
+                    .desired_width(220.0),
+            );
+            if crate::icons::small_icon_button(
+                ui,
+                crate::icons::Icon::ViewList,
+                Some(tr(lang, "Listar Todos")),
+                self.fx_browser.list_all,
+                &self.theme,
+            )
+            .on_hover_text(tr(
+                lang,
+                "Alternar entre lista compacta (Listar Todos) e grade de miniaturas (VEGAS Pro 23/2026)",
+            ))
+            .clicked()
+            {
+                self.fx_browser.list_all = !self.fx_browser.list_all;
+            }
+        });
         ui.separator();
+
+        if self.fx_browser.show_packages {
+            self.video_fx_packages_view(ui);
+            return;
+        }
 
         if self.fx_browser.cat == BrowserCat::ThirdParty {
             self.third_party_fx(ui);
@@ -613,6 +661,70 @@ impl App {
                 .small()
                 .weak(),
             );
+            return;
+        }
+
+        if self.fx_browser.list_all {
+            let mut toggle_fav: Option<FxKind> = None;
+            let mut apply_kind: Option<FxKind> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("fxb_list_all")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for k in &list {
+                        let fav = self.prefs.fx_favorites.contains(&fav_id(*k));
+                        let sel = self.fx_browser.selected == Some(*k);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            if ui
+                                .selectable_label(fav, if fav { "★" } else { "☆" })
+                                .clicked()
+                            {
+                                toggle_fav = Some(*k);
+                            }
+                            let lbl = ui.selectable_label(sel, k.name_in(lang));
+                            if lbl.clicked() {
+                                self.fx_browser.selected = Some(*k);
+                                self.fx_browser.selected_preset = Some(0);
+                            }
+                            if lbl.double_clicked() {
+                                apply_kind = Some(*k);
+                            }
+                            if let Some(c) = k.category() {
+                                ui.label(
+                                    egui::RichText::new(c.name_in(lang))
+                                        .small()
+                                        .color(self.theme.text_muted),
+                                );
+                            }
+                        });
+                    }
+                });
+            if let Some(k) = toggle_fav {
+                let id = fav_id(k);
+                if let Some(pos) = self.prefs.fx_favorites.iter().position(|x| *x == id) {
+                    self.prefs.fx_favorites.remove(pos);
+                } else {
+                    self.prefs.fx_favorites.push(id);
+                }
+                let _ = self.prefs.save();
+            }
+            if let Some(k) = apply_kind {
+                let ids = self.selected_video_events();
+                if !ids.is_empty() {
+                    self.checkpoint();
+                    for id in ids {
+                        if let Some(ev) = self.project.event_mut(id) {
+                            ev.fx.push(FxInstance::new(k));
+                        }
+                    }
+                    self.changed();
+                }
+            }
+            if let Some(k) = self.fx_browser.selected {
+                ui.separator();
+                self.fx_apply_buttons(ui, k, false);
+            }
             return;
         }
 
@@ -927,6 +1039,156 @@ impl App {
                 self.prefs.fx_favorites.push(id);
             }
             let _ = self.prefs.save();
+        }
+    }
+
+    /// Aba *Pacotes de Filtro* (*Filter Packages*, VEGAS Pro 23/2026):
+    /// lista as cadeias de efeitos de vídeo salvas (inclusive com animação)
+    /// permitindo aplicar em 1 clique a eventos selecionados, trilha ou saída Master.
+    fn video_fx_packages_view(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
+        let q = self.fx_browser.search.trim().to_lowercase();
+        let chains: Vec<(usize, neoveg_common::prefs::SavedFxChainPref)> = self
+            .prefs
+            .fx_chains
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.audio && (q.is_empty() || c.name.to_lowercase().contains(&q)))
+            .map(|(i, c)| (i, c.clone()))
+            .collect();
+        if chains.is_empty() {
+            ui.label(
+                egui::RichText::new(tr(
+                    lang,
+                    "Nenhum pacote de filtro salvo. Salve uma cadeia na janela de Efeitos (FX) para reutilizá-la aqui com suas animações.",
+                ))
+                .small()
+                .weak(),
+            );
+            return;
+        }
+        let sel_ev = self.selected_video_events();
+        let sel_video_track = self.sel_track.and_then(|ti| {
+            self.project
+                .tracks
+                .get(ti)
+                .filter(|t| t.kind == TrackKind::Video)
+                .map(|t| t.id)
+        });
+        let mut apply_events: Option<usize> = None;
+        let mut apply_track: Option<usize> = None;
+        let mut apply_master: Option<usize> = None;
+        let mut remove_idx: Option<usize> = None;
+        egui::ScrollArea::vertical()
+            .id_salt("fxb_packages")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (ci, chain) in &chains {
+                    egui::Frame::new()
+                        .fill(self.theme.widget_bg)
+                        .stroke(egui::Stroke::new(1.0_f32, self.theme.border))
+                        .corner_radius(2.0)
+                        .inner_margin(egui::Margin::same(5))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                crate::icons::icon_label(
+                                    ui,
+                                    crate::icons::Icon::FilterPackage,
+                                    14.0,
+                                    egui::RichText::new(&chain.name).strong(),
+                                    &self.theme,
+                                );
+                                let cnt = chain.items.len().to_string();
+                                ui.label(
+                                    egui::RichText::new(tr_args(lang, "({n} FX)", &[("n", &cnt)]))
+                                        .small()
+                                        .color(self.theme.text_muted),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button("×")
+                                            .on_hover_text(tr(lang, "Excluir pacote de filtro"))
+                                            .clicked()
+                                        {
+                                            remove_idx = Some(*ci);
+                                        }
+                                        if ui.small_button(tr(lang, "Master")).clicked() {
+                                            apply_master = Some(*ci);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                sel_video_track.is_some(),
+                                                egui::Button::new(tr(lang, "Trilha")).small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            apply_track = Some(*ci);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !sel_ev.is_empty(),
+                                                egui::Button::new(tr(lang, "Eventos")).small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            apply_events = Some(*ci);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(3.0);
+                }
+            });
+        let instantiate = |prefs: &neoveg_common::prefs::Preferences, ci: usize| {
+            prefs
+                .fx_chains
+                .get(ci)
+                .map(neoveg_engine::session::EditorSession::instantiate_saved_fx_chain)
+                .unwrap_or_default()
+        };
+        if let Some(ci) = apply_events {
+            let fx_list = instantiate(&self.prefs, ci);
+            if !fx_list.is_empty() && !sel_ev.is_empty() {
+                self.checkpoint();
+                for id in sel_ev {
+                    if let Some(ev) = self.project.event_mut(id) {
+                        for mut inst in fx_list.clone() {
+                            inst.id = neoveg_engine::model::new_id();
+                            ev.fx.push(inst);
+                        }
+                    }
+                }
+                self.changed();
+            }
+        }
+        if let Some(ci) = apply_track {
+            if let Some(tid) = sel_video_track {
+                let fx_list = instantiate(&self.prefs, ci);
+                if !fx_list.is_empty() {
+                    self.checkpoint();
+                    if let Some(tr) = self.project.tracks.iter_mut().find(|t| t.id == tid) {
+                        tr.fx.extend(fx_list);
+                    }
+                    self.changed();
+                }
+            }
+        }
+        if let Some(ci) = apply_master {
+            let fx_list = instantiate(&self.prefs, ci);
+            if !fx_list.is_empty() {
+                self.checkpoint();
+                self.project.master.video_fx.extend(fx_list);
+                self.changed();
+            }
+        }
+        if let Some(ci) = remove_idx {
+            if ci < self.prefs.fx_chains.len() {
+                self.prefs.fx_chains.remove(ci);
+                let _ = self.prefs.save();
+            }
         }
     }
 

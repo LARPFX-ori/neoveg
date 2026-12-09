@@ -1489,6 +1489,7 @@ impl Mixer {
                 // instrumento sintetizar em vez do áudio de prévia embutido.
                 if a.midi.is_none() || (!ev_has_instrument && !track_has_instrument) {
                     self.sample_event_block(e, dur, a, start, n, &mut ev_buf[..n * 2]);
+                    let phase = if e.invert_phase { -1.0_f32 } else { 1.0_f32 };
                     for i in 0..n {
                         let t = timeline_sample_time(start.saturating_add(i as i64), sr);
                         let k = if e.contains(t) {
@@ -1497,7 +1498,7 @@ impl Mixer {
                                 .envelope(EnvKind::Volume)
                                 .map(|env| env.eval(dt))
                                 .unwrap_or(1.0);
-                            g * fade_gain(e, &fi, &fo, t) * ev_vol
+                            g * fade_gain(e, &fi, &fo, t) * ev_vol * phase
                         } else {
                             0.0
                         };
@@ -2698,5 +2699,42 @@ mod tests {
                 out[1]
             );
         }
+    }
+
+    #[test]
+    fn evento_invert_phase_inverte_polaridade_do_audio() {
+        let sr = 48_000;
+        let mut p = Project::new_default();
+        let mid = new_id();
+        let m = test_audio_item(mid, 2);
+        let ev = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(2));
+        p.media.push(m);
+        let mut samples = Vec::with_capacity(sr as usize * 2 * 2);
+        for _ in 0..(sr as usize * 2) {
+            samples.push(0.5_f32);
+            samples.push(-0.25_f32);
+        }
+        let mut audio_map = HashMap::new();
+        audio_map.insert(mid, Arc::new(AudioData::from_stereo(sr, samples)));
+        let at_idx = p
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Audio)
+            .expect("trilha de áudio");
+        p.tracks[at_idx].events.push(ev);
+
+        let mut normal = vec![0.0_f32; 16 * 2];
+        Mixer::new(sr).process(&p, &audio_map, 0, &mut normal);
+        p.tracks[at_idx].events[0].invert_phase = true;
+        let mut inverted = vec![0.0_f32; 16 * 2];
+        Mixer::new(sr).process(&p, &audio_map, 0, &mut inverted);
+        assert!(
+            (normal[0] + inverted[0]).abs() < 1e-4 && (normal[1] + inverted[1]).abs() < 1e-4,
+            "invert_phase deve inverter o sinal: normal=({}, {}) inv=({}, {})",
+            normal[0],
+            normal[1],
+            inverted[0],
+            inverted[1]
+        );
     }
 }

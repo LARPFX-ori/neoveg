@@ -25,6 +25,8 @@ pub const MIME_TYPE: &str = "application/x-neoveg-project";
 pub const MIME_FILE: &str = "neoveg.xml";
 /// Ícone gravado na pasta do programa (desenhado em código pelo Neoveg).
 pub const ICON_FILE: &str = "neoveg.png";
+/// Ícone dos arquivos de projeto `.neoveg` gravado no tema hicolor do Linux.
+pub const PROJECT_MIME_ICON: &str = "application-x-neoveg-project.png";
 
 /// Pastas do sistema usadas por uma instalação.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +50,15 @@ impl Dirs {
 
     pub fn mime_package(&self) -> PathBuf {
         self.mime().join("packages").join(MIME_FILE)
+    }
+
+    pub fn project_mime_icon(&self) -> PathBuf {
+        self.data
+            .join("icons")
+            .join("hicolor")
+            .join("256x256")
+            .join("mimetypes")
+            .join(PROJECT_MIME_ICON)
     }
 }
 
@@ -230,6 +241,7 @@ pub fn mime_xml() -> &'static str {
        <mime-type type=\"application/x-neoveg-project\">\n    \
          <comment>Neoveg project</comment>\n    \
          <comment xml:lang=\"pt_BR\">Projeto do Neoveg</comment>\n    \
+         <icon name=\"application-x-neoveg-project\"/>\n    \
          <generic-icon name=\"video-x-generic\"/>\n    \
          <glob pattern=\"*.neoveg\"/>\n  \
        </mime-type>\n\
@@ -244,6 +256,18 @@ pub fn write_icon(path: &Path) -> Result<(), String> {
     let icon = neoveg_ui::app_icon(ICON_SIDE);
     let img = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)
         .ok_or("ícone do Neoveg com tamanho inválido")?;
+    img.save_with_format(path, image::ImageFormat::Png)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Grava o ícone dos arquivos de projeto `.neoveg` em PNG.
+pub fn write_project_icon(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let icon = neoveg_ui::project_icon(ICON_SIDE);
+    let img = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)
+        .ok_or("ícone de projeto do Neoveg com tamanho inválido")?;
     img.save_with_format(path, image::ImageFormat::Png)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -329,6 +353,9 @@ pub fn integrate(
         let pkg = d.mime_package();
         write_file(&pkg, mime_xml(), 0o644)?;
         created.push(pkg);
+        let proj_icon = d.project_mime_icon();
+        write_project_icon(&proj_icon)?;
+        created.push(proj_icon);
     }
     if desktop_shortcut {
         if let Some(desk) = &d.desktop {
@@ -371,7 +398,10 @@ pub fn integrate(
 pub fn removable(item: &Path, install_dir: &Path) -> bool {
     let name = item.file_name().and_then(|n| n.to_str());
     item.is_absolute()
-        && (matches!(name, Some(DESKTOP_FILE) | Some(MIME_FILE)) || symlink_into(item, install_dir))
+        && (matches!(
+            name,
+            Some(DESKTOP_FILE) | Some(MIME_FILE) | Some(PROJECT_MIME_ICON)
+        ) || symlink_into(item, install_dir))
 }
 
 /// Apaga os itens [`removable`] da lista.
@@ -579,5 +609,11 @@ mod tests {
         let bytes = std::fs::read(&path).expect("lê");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         let _ = std::fs::remove_file(&path);
+        let proj_path =
+            std::env::temp_dir().join(format!("neoveg-proj-icone-{}.png", std::process::id()));
+        write_project_icon(&proj_path).expect("grava projeto");
+        let proj_bytes = std::fs::read(&proj_path).expect("lê projeto");
+        assert!(proj_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let _ = std::fs::remove_file(&proj_path);
     }
 }

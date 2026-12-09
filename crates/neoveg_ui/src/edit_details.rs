@@ -43,11 +43,28 @@ impl DetailsCategory {
     }
 }
 
-#[derive(Default)]
 pub struct EditDetailsState {
     pub category: DetailsCategory,
     pub filter: String,
     pub edit_buf: HashMap<String, String>,
+    pub show_offset_col: bool,
+    pub show_rate_col: bool,
+    pub show_pitch_col: bool,
+    pub show_gain_col: bool,
+}
+
+impl Default for EditDetailsState {
+    fn default() -> Self {
+        Self {
+            category: DetailsCategory::Events,
+            filter: String::new(),
+            edit_buf: HashMap::new(),
+            show_offset_col: true,
+            show_rate_col: true,
+            show_pitch_col: true,
+            show_gain_col: true,
+        }
+    }
 }
 
 /// Editor seguro de timestamp SMPTE/Milissegundos usando buffer temporário até Enter/blur.
@@ -83,7 +100,9 @@ impl App {
     pub(crate) fn edit_details_tab(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang();
         let mut copy_tsv = false;
-        let mut add_marker = false;
+        let mut insert_row = false;
+        let mut delete_row = false;
+        let cat = self.edit_details.category;
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(tr(lang, "Exibir:")).strong().small());
             egui::ComboBox::from_id_salt("edit_details_category")
@@ -111,15 +130,88 @@ impl App {
             {
                 copy_tsv = true;
             }
-            if self.edit_details.category == DetailsCategory::Markers
-                && ui.button(tr(lang, "＋ Marcador no Cursor")).clicked()
+            if cat != DetailsCategory::Events {
+                let add_lbl = if cat == DetailsCategory::Markers {
+                    tr(lang, "＋ Marcador no Cursor")
+                } else {
+                    tr(lang, "＋ Inserir linha")
+                };
+                if ui
+                    .button(add_lbl)
+                    .on_hover_text(tr(
+                        lang,
+                        "Insere um novo item na categoria atual (marcador, região, trilha ou barramento)",
+                    ))
+                    .clicked()
+                {
+                    insert_row = true;
+                }
+            }
+            let can_delete = match cat {
+                DetailsCategory::Events => !self.sel_events.is_empty(),
+                DetailsCategory::Markers => !self.project.markers.is_empty(),
+                DetailsCategory::Regions => !self.project.regions.is_empty(),
+                DetailsCategory::Tracks => self.project.tracks.len() > 1,
+                DetailsCategory::Buses => !self.project.audio_buses.is_empty(),
+            };
+            if ui
+                .add_enabled(can_delete, egui::Button::new(tr(lang, "Excluir linha")))
+                .on_hover_text(tr(
+                    lang,
+                    "Remove os eventos selecionados ou o último item da categoria atual",
+                ))
+                .clicked()
             {
-                add_marker = true;
+                delete_row = true;
+            }
+            if cat == DetailsCategory::Events {
+                ui.menu_button(tr(lang, "Colunas ▾"), |ui| {
+                    ui.checkbox(&mut self.edit_details.show_offset_col, tr(lang, "Offset"));
+                    ui.checkbox(&mut self.edit_details.show_rate_col, tr(lang, "Taxa"));
+                    ui.checkbox(&mut self.edit_details.show_pitch_col, tr(lang, "Tom"));
+                    ui.checkbox(&mut self.edit_details.show_gain_col, tr(lang, "Ganho"));
+                })
+                .response
+                .on_hover_text(tr(lang, "Escolher colunas visíveis na tabela de eventos"));
             }
         });
-        if add_marker {
+        if insert_row {
             let ctx = ui.ctx().clone();
-            self.exec_cmd(Some(&ctx), "insert.marker");
+            match self.edit_details.category {
+                DetailsCategory::Markers => self.exec_cmd(Some(&ctx), "insert.marker"),
+                DetailsCategory::Regions => self.exec_cmd(Some(&ctx), "insert.region"),
+                DetailsCategory::Tracks => self.exec_cmd(Some(&ctx), "insert.track_video"),
+                DetailsCategory::Buses => self.exec_cmd(Some(&ctx), "insert.audio_bus"),
+                DetailsCategory::Events => {}
+            }
+        }
+        if delete_row {
+            let ctx = ui.ctx().clone();
+            match self.edit_details.category {
+                DetailsCategory::Events => self.exec_cmd(Some(&ctx), "edit.delete"),
+                DetailsCategory::Markers => {
+                    self.checkpoint();
+                    self.project.markers.pop();
+                    self.changed();
+                }
+                DetailsCategory::Regions => {
+                    self.checkpoint();
+                    self.project.regions.pop();
+                    self.changed();
+                }
+                DetailsCategory::Tracks => {
+                    if self.project.tracks.len() > 1 {
+                        self.checkpoint();
+                        self.project.tracks.pop();
+                        self.changed();
+                    }
+                }
+                DetailsCategory::Buses => {
+                    self.checkpoint();
+                    self.project.audio_buses.pop();
+                    self.changed();
+                }
+            }
         }
         if copy_tsv {
             let tsv = self.build_details_tsv();
@@ -214,25 +306,32 @@ impl App {
         let mut toggle_mute: Option<(usize, usize)> = None;
         let mut toggle_lock: Option<(usize, usize)> = None;
 
+        let show_offset = self.edit_details.show_offset_col;
+        let show_rate = self.edit_details.show_rate_col;
+        let show_pitch = self.edit_details.show_pitch_col;
+        let show_gain = self.edit_details.show_gain_col;
+
         egui::Grid::new("ed_events_grid")
             .striped(true)
             .min_col_width(52.0)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                for hdr in [
-                    "Trilha",
-                    "Evento",
-                    "Início",
-                    "Fim",
-                    "Duração",
-                    "Offset",
-                    "Taxa",
-                    "Tom",
-                    "Ganho",
-                    "M",
-                    "Bloq",
-                    "Ir",
-                ] {
+                for hdr in ["Trilha", "Evento", "Início", "Fim", "Duração"] {
+                    ui.label(egui::RichText::new(tr(lang, hdr)).strong().small());
+                }
+                if show_offset {
+                    ui.label(egui::RichText::new(tr(lang, "Offset")).strong().small());
+                }
+                if show_rate {
+                    ui.label(egui::RichText::new(tr(lang, "Taxa")).strong().small());
+                }
+                if show_pitch {
+                    ui.label(egui::RichText::new(tr(lang, "Tom")).strong().small());
+                }
+                if show_gain {
+                    ui.label(egui::RichText::new(tr(lang, "Ganho")).strong().small());
+                }
+                for hdr in ["M", "Bloq", "Ir"] {
                     ui.label(egui::RichText::new(tr(lang, hdr)).strong().small());
                 }
                 ui.end_row();
@@ -284,66 +383,77 @@ impl App {
                             new_l.clamp_safe(min_len, Ticks::from_raw(MAX_TICKS)),
                         ));
                     }
-                    if let Some(new_o) = time_cell_editor(
-                        ui,
-                        &mut self.edit_details.edit_buf,
-                        format!("ev_off_{}", row.id),
-                        row.offset,
-                        fps,
-                        sr,
-                        fmt,
-                    ) {
-                        edit_off = Some((
-                            row.ti,
-                            row.ei,
-                            new_o.clamp_safe(Ticks::ZERO, Ticks::from_raw(MAX_TICKS)),
-                        ));
-                    }
-                    let mut rate_val = row.rate;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut rate_val)
-                                .speed(0.01)
-                                .range(0.1..=4.0)
-                                .fixed_decimals(2)
-                                .suffix("×"),
-                        )
-                        .changed()
-                    {
-                        if let Some(r) = Rate::from_f64(rate_val) {
-                            edit_rate = Some((row.ti, row.ei, r));
+                    if show_offset {
+                        if let Some(new_o) = time_cell_editor(
+                            ui,
+                            &mut self.edit_details.edit_buf,
+                            format!("ev_off_{}", row.id),
+                            row.offset,
+                            fps,
+                            sr,
+                            fmt,
+                        ) {
+                            edit_off = Some((
+                                row.ti,
+                                row.ei,
+                                new_o.clamp_safe(Ticks::ZERO, Ticks::from_raw(MAX_TICKS)),
+                            ));
                         }
                     }
-                    if row.kind == TrackKind::Audio {
-                        let mut p_val = row.pitch_semitones;
+                    if show_rate {
+                        let mut rate_val = row.rate;
                         if ui
                             .add(
-                                egui::DragValue::new(&mut p_val)
-                                    .speed(0.25)
-                                    .range(-24.0..=24.0)
-                                    .fixed_decimals(1)
-                                    .suffix(" st"),
+                                egui::DragValue::new(&mut rate_val)
+                                    .speed(0.01)
+                                    .range(0.1..=4.0)
+                                    .fixed_decimals(2)
+                                    .suffix("×"),
                             )
                             .changed()
                         {
-                            edit_pitch = Some((row.ti, row.ei, p_val));
+                            if let Some(r) = Rate::from_f64(rate_val) {
+                                edit_rate = Some((row.ti, row.ei, r));
+                            }
                         }
-                        let mut g = row.gain_db;
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut g)
-                                    .speed(0.1)
-                                    .range(-60.0..=12.0)
-                                    .fixed_decimals(1)
-                                    .suffix(" dB"),
-                            )
-                            .changed()
-                        {
-                            edit_gain = Some((row.ti, row.ei, g));
+                    }
+                    if show_pitch {
+                        if row.kind == TrackKind::Audio {
+                            let mut p_val = row.pitch_semitones;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut p_val)
+                                        .speed(0.25)
+                                        .range(-24.0..=24.0)
+                                        .fixed_decimals(1)
+                                        .suffix(" st"),
+                                )
+                                .changed()
+                            {
+                                edit_pitch = Some((row.ti, row.ei, p_val));
+                            }
+                        } else {
+                            ui.label(egui::RichText::new("—").small().weak());
                         }
-                    } else {
-                        ui.label(egui::RichText::new("—").small().weak());
-                        ui.label(egui::RichText::new("—").small().weak());
+                    }
+                    if show_gain {
+                        if row.kind == TrackKind::Audio {
+                            let mut g = row.gain_db;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut g)
+                                        .speed(0.1)
+                                        .range(-60.0..=12.0)
+                                        .fixed_decimals(1)
+                                        .suffix(" dB"),
+                                )
+                                .changed()
+                            {
+                                edit_gain = Some((row.ti, row.ei, g));
+                            }
+                        } else {
+                            ui.label(egui::RichText::new("—").small().weak());
+                        }
                     }
                     if ui.selectable_label(row.mute, "M").clicked() {
                         toggle_mute = Some((row.ti, row.ei));

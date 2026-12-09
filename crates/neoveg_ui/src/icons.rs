@@ -177,11 +177,39 @@ pub enum Icon {
     TrackMaximize,
     /// Modo de composição da trilha: duas camadas sobrepostas.
     CompositingMode,
+    /// Ignorar desfoque de movimento da trilha: linhas de movimento com barra diagonal.
+    BypassMotionBlur,
+    /// Expandir camadas da trilha (A/B): duas faixas paralelas com seta vertical.
+    ExpandLayers,
+    /// Entrada de gravação de áudio: cápsula de microfone com pedestal.
+    RecordInput,
+    /// Inverter fase (polaridade 180°): círculo com traço diagonal.
+    InvertPhase,
+    /// Conta-gotas para amostragem de cor / balanço de branco.
+    Eyedropper,
+    /// Exportar LUT 3D (.cube): cubo estilizado com seta de saída.
+    ExportLut,
+    /// Pacote de filtro reutilizável (Filter Package): caixa com centelha.
+    FilterPackage,
+    /// Ignorar Hover Scrub nas miniaturas: retângulo de quadro com barra de corte.
+    HoverScrub,
+    /// Etiquetas / Tags de mídia.
+    MediaTags,
+    /// Criar subclip a partir da seleção no Trimmer.
+    CreateSubclip,
+    /// Salvar marcadores e regiões na mídia.
+    SaveMarkers,
+    /// Expandir janela acoplada para ocupar toda a área de encaixe.
+    DockMaximize,
+    /// Restaurar tamanho anterior da janela acoplada.
+    DockRestore,
+    /// Impedir dimensionamento no eixo Z (Track Motion 3D).
+    PreventScaleZ,
 }
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 158] = [
+    pub const ALL: [Icon; 172] = [
         Icon::NewFile,
         Icon::OpenFolder,
         Icon::SaveDisk,
@@ -340,6 +368,20 @@ impl Icon {
         Icon::TrackMinimize,
         Icon::TrackMaximize,
         Icon::CompositingMode,
+        Icon::BypassMotionBlur,
+        Icon::ExpandLayers,
+        Icon::RecordInput,
+        Icon::InvertPhase,
+        Icon::Eyedropper,
+        Icon::ExportLut,
+        Icon::FilterPackage,
+        Icon::HoverScrub,
+        Icon::MediaTags,
+        Icon::CreateSubclip,
+        Icon::SaveMarkers,
+        Icon::DockMaximize,
+        Icon::DockRestore,
+        Icon::PreventScaleZ,
     ];
 }
 
@@ -374,8 +416,8 @@ struct Pal {
 static ICON_STRENGTH_PCT: AtomicU32 = AtomicU32::new(100);
 /// `0` = cor do tema; senão `0x01RRGGBB`.
 static BUTTON_HIGHLIGHT: AtomicU32 = AtomicU32::new(0);
-/// `0` = Colored, `1` = Modern, `2` = Classic, `3` = Monochrome.
-static ICON_STYLE_CODE: AtomicU32 = AtomicU32::new(0);
+/// `0` = Colored, `1` = Modern, `2` = Classic, `3` = Monochrome, `4` = White, `5` = Gray.
+static ICON_STYLE_CODE: AtomicU32 = AtomicU32::new(4);
 
 /// Aplica as opções da aba Exibição aos ícones e botões.
 pub fn set_display_prefs(icon_strength_pct: u16, button_highlight: Option<[u8; 3]>) {
@@ -386,15 +428,27 @@ pub fn set_display_prefs(icon_strength_pct: u16, button_highlight: Option<[u8; 3
     BUTTON_HIGHLIGHT.store(packed, Ordering::Relaxed);
 }
 
-/// Atualiza o estilo visual efetivo dos ícones (já resolvido a partir da geração).
+/// Atualiza o estilo visual efetivo dos ícones e botões (já resolvido a partir de tema/layout).
 pub fn set_icon_style(style: neoveg_common::IconStyle) {
     let code = match style {
-        neoveg_common::IconStyle::Auto | neoveg_common::IconStyle::Colored => 0,
+        neoveg_common::IconStyle::Colored => 0,
         neoveg_common::IconStyle::Modern => 1,
         neoveg_common::IconStyle::Classic => 2,
         neoveg_common::IconStyle::Monochrome => 3,
+        neoveg_common::IconStyle::Auto | neoveg_common::IconStyle::White => 4,
+        neoveg_common::IconStyle::Gray => 5,
     };
     ICON_STYLE_CODE.store(code, Ordering::Relaxed);
+}
+
+/// Lê o código interno atual do estilo de ícones/botões (útil para restauração em prévias).
+pub fn current_icon_style_code() -> u32 {
+    ICON_STYLE_CODE.load(Ordering::Relaxed)
+}
+
+/// Restaura o código interno salvo por [`current_icon_style_code`].
+pub fn restore_icon_style_code(code: u32) {
+    ICON_STYLE_CODE.store(code.min(5), Ordering::Relaxed);
 }
 
 fn button_highlight(theme: &ThemeColors) -> Color32 {
@@ -501,6 +555,57 @@ impl Pal {
                     pal.red = pal.ink;
                     pal.cyan = pal.ink;
                     pal.purple = pal.ink;
+                }
+                // Brancos (VEGAS Pro 14–23 escuro): glifos brancos nítidos em fundos escuros
+                // (e carvão nítido em temas claros para manter leitura confortável)
+                4 => {
+                    let (fg, sec, ppr) = if theme.dark_mode {
+                        (
+                            Color32::from_rgb(245, 247, 250),
+                            Color32::from_rgb(196, 204, 216),
+                            Color32::from_rgb(255, 255, 255),
+                        )
+                    } else {
+                        (
+                            Color32::from_rgb(30, 36, 44),
+                            Color32::from_rgb(76, 86, 98),
+                            Color32::from_rgb(252, 253, 255),
+                        )
+                    };
+                    pal.ink = fg;
+                    pal.muted = sec;
+                    pal.paper = ppr;
+                    pal.blue = fg;
+                    pal.amber = fg;
+                    pal.green = fg;
+                    pal.red = fg;
+                    pal.cyan = fg;
+                    pal.purple = fg;
+                }
+                // Cinzas (VEGAS Pro neutro): glifos cinzas suaves sem distração cromática
+                5 => {
+                    let (fg, sec, ppr) = if theme.dark_mode {
+                        (
+                            Color32::from_rgb(172, 180, 192),
+                            Color32::from_rgb(122, 130, 144),
+                            Color32::from_rgb(198, 205, 214),
+                        )
+                    } else {
+                        (
+                            Color32::from_rgb(92, 100, 112),
+                            Color32::from_rgb(134, 142, 154),
+                            Color32::from_rgb(232, 236, 240),
+                        )
+                    };
+                    pal.ink = fg;
+                    pal.muted = sec;
+                    pal.paper = ppr;
+                    pal.blue = fg;
+                    pal.amber = fg;
+                    pal.green = fg;
+                    pal.red = fg;
+                    pal.cyan = fg;
+                    pal.purple = fg;
                 }
                 _ => {}
             }
@@ -2320,6 +2425,142 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, theme: &ThemeColor
                 Some((0.07, pal.cyan)),
             );
         }
+        Icon::BypassMotionBlur => {
+            c.line(0.16, 0.30, 0.56, 0.30, pal.cyan, 0.08);
+            c.line(0.24, 0.50, 0.74, 0.50, pal.blue, 0.08);
+            c.line(0.16, 0.70, 0.64, 0.70, pal.cyan, 0.08);
+            c.line(0.18, 0.82, 0.82, 0.18, pal.red, 0.09);
+        }
+        Icon::ExpandLayers => {
+            c.p.rect_filled(c.rect(0.14, 0.16, 0.86, 0.36), c.u(0.04), pal.blue);
+            c.p.rect_filled(c.rect(0.14, 0.64, 0.86, 0.84), c.u(0.04), pal.cyan);
+            c.line(0.22, 0.50, 0.78, 0.50, pal.amber, 0.07);
+        }
+        Icon::RecordInput => {
+            c.p.rect_stroke(
+                c.rect(0.36, 0.14, 0.64, 0.54),
+                c.u(0.14),
+                c.stroke(0.08, pal.ink),
+                StrokeKind::Inside,
+            );
+            c.line(0.26, 0.46, 0.26, 0.60, pal.blue, 0.08);
+            c.line(0.74, 0.46, 0.74, 0.60, pal.blue, 0.08);
+            c.line(0.26, 0.60, 0.74, 0.60, pal.blue, 0.08);
+            c.line(0.50, 0.60, 0.50, 0.84, pal.ink, 0.08);
+            c.line(0.32, 0.84, 0.68, 0.84, pal.ink, 0.08);
+        }
+        Icon::InvertPhase => {
+            c.p.circle_stroke(c.pt(0.50, 0.50), c.u(0.28), c.stroke(0.09, pal.ink));
+            c.line(0.22, 0.78, 0.78, 0.22, pal.amber, 0.09);
+        }
+        Icon::Eyedropper => {
+            c.line(0.22, 0.78, 0.62, 0.38, pal.ink, 0.10);
+            c.line(0.52, 0.28, 0.72, 0.48, pal.blue, 0.09);
+            c.poly(
+                &[(0.58, 0.34), (0.74, 0.18), (0.82, 0.26), (0.66, 0.42)],
+                pal.blue,
+                None,
+            );
+            c.p.circle_filled(c.pt(0.20, 0.80), c.u(0.08), pal.cyan);
+        }
+        Icon::ExportLut => {
+            c.p.rect_stroke(
+                c.rect(0.14, 0.24, 0.62, 0.82),
+                c.u(0.04),
+                c.stroke(0.08, pal.blue),
+                StrokeKind::Inside,
+            );
+            c.line(0.38, 0.24, 0.38, 0.82, pal.cyan, 0.06);
+            c.line(0.14, 0.53, 0.62, 0.53, pal.cyan, 0.06);
+            c.line(0.58, 0.42, 0.86, 0.20, pal.green, 0.09);
+            c.poly(&[(0.70, 0.16), (0.90, 0.16), (0.86, 0.36)], pal.green, None);
+        }
+        Icon::FilterPackage => {
+            c.p.rect_stroke(
+                c.rect(0.14, 0.30, 0.86, 0.84),
+                c.u(0.05),
+                c.stroke(0.08, pal.amber),
+                StrokeKind::Inside,
+            );
+            c.line(0.14, 0.48, 0.86, 0.48, pal.amber, 0.07);
+            c.line(0.50, 0.14, 0.50, 0.38, pal.cyan, 0.08);
+            c.line(0.38, 0.26, 0.62, 0.26, pal.cyan, 0.08);
+        }
+        Icon::HoverScrub => {
+            c.p.rect_stroke(
+                c.rect(0.12, 0.22, 0.88, 0.78),
+                c.u(0.05),
+                c.stroke(0.08, pal.ink),
+                StrokeKind::Inside,
+            );
+            c.line(0.50, 0.24, 0.50, 0.76, pal.blue, 0.08);
+            c.line(0.20, 0.84, 0.80, 0.16, pal.red, 0.09);
+        }
+        Icon::MediaTags => {
+            c.poly(
+                &[
+                    (0.16, 0.20),
+                    (0.52, 0.20),
+                    (0.84, 0.52),
+                    (0.52, 0.84),
+                    (0.16, 0.48),
+                ],
+                pal.amber,
+                Some((0.06, pal.ink)),
+            );
+            c.p.circle_filled(c.pt(0.34, 0.36), c.u(0.07), pal.paper);
+        }
+        Icon::CreateSubclip => {
+            c.p.rect_stroke(
+                c.rect(0.14, 0.22, 0.86, 0.78),
+                c.u(0.05),
+                c.stroke(0.08, pal.blue),
+                StrokeKind::Inside,
+            );
+            c.line(0.34, 0.22, 0.34, 0.78, pal.amber, 0.08);
+            c.line(0.66, 0.22, 0.66, 0.78, pal.amber, 0.08);
+            c.p.rect_filled(c.rect(0.38, 0.38, 0.62, 0.62), c.u(0.03), pal.green);
+        }
+        Icon::SaveMarkers => {
+            c.p.rect_stroke(
+                c.rect(0.16, 0.20, 0.84, 0.84),
+                c.u(0.05),
+                c.stroke(0.08, pal.blue),
+                StrokeKind::Inside,
+            );
+            c.poly(&[(0.50, 0.14), (0.64, 0.34), (0.36, 0.34)], pal.amber, None);
+            c.p.rect_filled(c.rect(0.30, 0.54, 0.70, 0.78), c.u(0.03), pal.paper);
+        }
+        Icon::DockMaximize => {
+            c.p.rect_stroke(
+                c.rect(0.16, 0.18, 0.84, 0.82),
+                c.u(0.04),
+                c.stroke(0.08, pal.ink),
+                StrokeKind::Inside,
+            );
+            c.line(0.16, 0.34, 0.84, 0.34, pal.blue, 0.10);
+        }
+        Icon::DockRestore => {
+            c.p.rect_stroke(
+                c.rect(0.28, 0.16, 0.84, 0.68),
+                c.u(0.04),
+                c.stroke(0.07, pal.muted),
+                StrokeKind::Inside,
+            );
+            c.p.rect_filled(c.rect(0.16, 0.32, 0.72, 0.84), c.u(0.04), pal.paper);
+            c.p.rect_stroke(
+                c.rect(0.16, 0.32, 0.72, 0.84),
+                c.u(0.04),
+                c.stroke(0.08, pal.ink),
+                StrokeKind::Inside,
+            );
+        }
+        Icon::PreventScaleZ => {
+            c.line(0.26, 0.24, 0.74, 0.24, pal.blue, 0.09);
+            c.line(0.74, 0.24, 0.26, 0.76, pal.blue, 0.09);
+            c.line(0.26, 0.76, 0.74, 0.76, pal.blue, 0.09);
+            c.line(0.18, 0.18, 0.82, 0.82, pal.red, 0.09);
+        }
     }
 }
 
@@ -2412,18 +2653,45 @@ fn draw_button(ui: &mut egui::Ui, opts: BtnOpts<'_>, theme: &ThemeColors) -> egu
         let p = ui.painter();
         let hovered = enabled && resp.hovered();
         let down = enabled && resp.is_pointer_button_down_on();
+        let style_code = ICON_STYLE_CODE.load(Ordering::Relaxed);
         let fill = if active {
             active_bg
-        } else if down || hovered {
+        } else if down {
             theme.widget_hover_bg
+        } else if hovered {
+            if !theme.high_contrast && style_code == 4 {
+                if theme.dark_mode {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+                }
+            } else {
+                theme.widget_hover_bg
+            }
+        } else if !theme.high_contrast && matches!(style_code, 2 | 5) {
+            // Cinzas (5) e Clássico (2): superfície sutil de tecla na barra de ferramentas
+            theme.widget_bg.gamma_multiply(0.55)
         } else {
             Color32::TRANSPARENT
         };
         if fill != Color32::TRANSPARENT {
             p.rect_filled(rect, 3.0_f32, fill);
         }
-        if active || hovered || theme.high_contrast {
-            let border = if active { theme.accent } else { theme.border };
+        let idle_border = !theme.high_contrast && matches!(style_code, 2 | 5);
+        if active || hovered || idle_border || theme.high_contrast {
+            let border = if active {
+                theme.accent
+            } else if hovered && !theme.high_contrast && style_code == 4 {
+                if theme.dark_mode {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 80)
+                }
+            } else if idle_border && !hovered {
+                theme.border.gamma_multiply(0.55)
+            } else {
+                theme.border
+            };
             p.rect_stroke(
                 rect,
                 3.0_f32,

@@ -30,8 +30,9 @@ pub use i18n::{
     active_language, set_active_language, text_has_rtl, tr, tr_args, tr_menu_path, Language,
 };
 pub use prefs::{
-    recommended_worker_threads, AdvancedSavePrefs, BackupLocation, CutToOverlapAlign,
-    EditLayoutPrefs, IconStyle, LayoutType, Preferences, PreviewQuality, WorkflowMode,
+    recommended_worker_threads, AdvancedSavePrefs, BackupLocation, CustomThemePreset,
+    CutToOverlapAlign, EditLayoutPrefs, IconStyle, LayoutType, Preferences, PreviewQuality,
+    ThemeOverrides, WorkflowMode,
 };
 pub use time::{
     format_ticks, parse_time, smpte_display_frame_to_ticks, smpte_drop_params,
