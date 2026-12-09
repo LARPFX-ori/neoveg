@@ -140,6 +140,16 @@ pub struct ProjectMediaState {
     pub smart_query_buf: String,
     pub renaming_storyboard: Option<Id>,
     pub storyboard_name_buf: String,
+    /// Desativa a prévia ao passar o mouse nas miniaturas (*Bypass Hover Scrub*, manual p. 136).
+    pub bypass_hover_scrub: bool,
+    /// Exibe o painel de etiquetas de mídia (*Media Tags*, manual p. 138).
+    pub show_tags: bool,
+    /// Prévia automática ao selecionar mídia (*Auto Preview*, manual p. 141).
+    pub auto_preview: bool,
+    /// Etiquetas por mídia na sessão.
+    pub media_tags: HashMap<Id, Vec<String>>,
+    /// Campo de digitação de nova etiqueta.
+    pub tag_input: String,
 }
 
 impl Default for ProjectMediaState {
@@ -163,6 +173,11 @@ impl Default for ProjectMediaState {
             smart_query_buf: String::new(),
             renaming_storyboard: None,
             storyboard_name_buf: String::new(),
+            bypass_hover_scrub: false,
+            show_tags: false,
+            auto_preview: false,
+            media_tags: HashMap::new(),
+            tag_input: String::new(),
         }
     }
 }
@@ -792,10 +807,56 @@ impl App {
             {
                 self.remove_unused_media();
             }
+            let wide_toolbar = ui.available_width() >= 860.0;
             let active_mid = self.session.active_media_id;
             let active_is_gen = active_mid
                 .and_then(|mid| self.project.media(mid))
                 .is_some_and(|m| matches!(m.source, MediaSource::Generated(_)));
+            if wide_toolbar {
+                if icons::icon_button_named(
+                    ui,
+                    Icon::CloseX,
+                    tr(lang, "Remover mídia selecionada do projeto"),
+                    false,
+                    active_mid.is_some(),
+                    &self.theme,
+                )
+                .clicked()
+                {
+                    if let Some(mid) = active_mid {
+                        self.checkpoint();
+                        self.session.remove_media_by_id(mid, Some(&self.media));
+                        self.sync_after_session();
+                    }
+                }
+                if icons::icon_button_named(
+                    ui,
+                    Icon::ReplaceMedia,
+                    tr(lang, "Substituir mídia (Swap Video Files)..."),
+                    false,
+                    active_mid.is_some(),
+                    &self.theme,
+                )
+                .clicked()
+                {
+                    if let Some(mid) = active_mid {
+                        self.replace_media_dialog(mid);
+                    }
+                }
+                if icons::icon_button_named(
+                    ui,
+                    Icon::HoverScrub,
+                    tr(lang, "Ignorar Hover Scrub nas miniaturas"),
+                    self.project_media.bypass_hover_scrub,
+                    true,
+                    &self.theme,
+                )
+                .clicked()
+                {
+                    self.project_media.bypass_hover_scrub =
+                        !self.project_media.bypass_hover_scrub;
+                }
+            }
             if icons::icon_button_named(
                 ui,
                 Icon::TrimmerBlade,
@@ -813,16 +874,220 @@ impl App {
             if icons::icon_button_named(
                 ui,
                 Icon::GearProps,
-                tr(lang, "Editar mídia gerada"),
+                if active_is_gen {
+                    tr(lang, "Editar mídia gerada")
+                } else {
+                    tr(lang, "Propriedades da mídia selecionada")
+                },
                 false,
-                active_is_gen,
+                active_mid.is_some(),
                 &self.theme,
             )
             .clicked()
             {
                 if let Some(mid) = active_mid {
-                    self.dlg.gen_editor = Some(mid);
+                    if active_is_gen {
+                        self.dlg.gen_editor = Some(mid);
+                    } else if let Some(m) = self.project.media(mid) {
+                        let res = if m.width > 0 && m.height > 0 {
+                            format!("{}×{}", m.width, m.height)
+                        } else {
+                            tr(lang, "Áudio").to_string()
+                        };
+                        let dur = m
+                            .duration
+                            .map(|d| self.fmt_time(d))
+                            .unwrap_or_else(|| "—".to_string());
+                        self.set_status(format!("{} | {res} | {dur}", m.name));
+                    }
                 }
+            }
+            if wide_toolbar {
+                if icons::icon_button_named(
+                    ui,
+                    Icon::FxSparkle,
+                    tr(lang, "Efeitos da mídia (Media FX)"),
+                    false,
+                    active_mid.is_some(),
+                    &self.theme,
+                )
+                .clicked()
+                {
+                    if let Some(mid) = active_mid {
+                        let ev_id = self
+                            .project
+                            .tracks
+                            .iter()
+                            .flat_map(|t| t.events.iter())
+                            .find(|e| e.media_id == mid)
+                            .map(|e| e.id);
+                        if let Some(eid) = ev_id {
+                            self.open_fx_target(crate::app::FxTarget::Event(eid));
+                        } else {
+                            self.open_window_panel(Some(ui.ctx()), crate::DockTab::VideoFx);
+                            self.set_status(tr(
+                                lang,
+                                "Adicione a mídia à timeline ou arraste um efeito da aba Efeitos de Vídeo.",
+                            ));
+                        }
+                    }
+                }
+                ui.separator();
+                if icons::icon_button_named(
+                    ui,
+                    Icon::Play,
+                    tr(lang, "Iniciar prévia da mídia selecionada"),
+                    self.trimmer.playing && self.trimmer.media_id == active_mid,
+                    active_mid.is_some(),
+                    &self.theme,
+                )
+                .clicked()
+                {
+                    if let Some(mid) = active_mid {
+                        if self.trimmer.media_id != Some(mid) {
+                            let dur = self.media_trimmer_duration(mid);
+                            self.trimmer.load_media(mid, dur);
+                        }
+                        self.trimmer_play_at_speed(1.0);
+                    }
+                }
+                if icons::icon_button_named(
+                    ui,
+                    Icon::Stop,
+                    tr(lang, "Parar prévia da mídia"),
+                    false,
+                    self.trimmer.playing,
+                    &self.theme,
+                )
+                .clicked()
+                {
+                    self.trimmer_pause();
+                }
+                if icons::small_icon_button(
+                    ui,
+                    Icon::LoopPlayback,
+                    Some(tr(lang, "Auto")),
+                    self.project_media.auto_preview,
+                    &self.theme,
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Prévia automática ao selecionar mídia (Auto Preview)",
+                ))
+                .clicked()
+                {
+                    self.project_media.auto_preview = !self.project_media.auto_preview;
+                }
+                if icons::icon_button_named(
+                    ui,
+                    Icon::MediaTags,
+                    tr(lang, "Mostrar/ocultar Tags de Mídia"),
+                    self.project_media.show_tags,
+                    true,
+                    &self.theme,
+                )
+                .clicked()
+                {
+                    self.project_media.show_tags = !self.project_media.show_tags;
+                }
+            } else {
+                ui.menu_button("…", |ui| {
+                    if ui
+                        .add_enabled(
+                            active_mid.is_some(),
+                            egui::Button::new(tr(lang, "Remover mídia selecionada do projeto")),
+                        )
+                        .clicked()
+                    {
+                        if let Some(mid) = active_mid {
+                            self.checkpoint();
+                            self.session.remove_media_by_id(mid, Some(&self.media));
+                            self.sync_after_session();
+                        }
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(
+                            active_mid.is_some(),
+                            egui::Button::new(tr(lang, "Substituir mídia (Swap Video Files)...")),
+                        )
+                        .clicked()
+                    {
+                        if let Some(mid) = active_mid {
+                            self.replace_media_dialog(mid);
+                        }
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(
+                            active_mid.is_some(),
+                            egui::Button::new(tr(lang, "Efeitos da mídia (Media FX)")),
+                        )
+                        .clicked()
+                    {
+                        if let Some(mid) = active_mid {
+                            let ev_id = self
+                                .project
+                                .tracks
+                                .iter()
+                                .flat_map(|t| t.events.iter())
+                                .find(|e| e.media_id == mid)
+                                .map(|e| e.id);
+                            if let Some(eid) = ev_id {
+                                self.open_fx_target(crate::app::FxTarget::Event(eid));
+                            } else {
+                                self.open_window_panel(Some(ui.ctx()), crate::DockTab::VideoFx);
+                                self.set_status(tr(
+                                    lang,
+                                    "Adicione a mídia à timeline ou arraste um efeito da aba Efeitos de Vídeo.",
+                                ));
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            active_mid.is_some(),
+                            egui::Button::new(tr(lang, "Iniciar prévia da mídia selecionada")),
+                        )
+                        .clicked()
+                    {
+                        if let Some(mid) = active_mid {
+                            if self.trimmer.media_id != Some(mid) {
+                                let dur = self.media_trimmer_duration(mid);
+                                self.trimmer.load_media(mid, dur);
+                            }
+                            self.trimmer_play_at_speed(1.0);
+                        }
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.trimmer.playing,
+                            egui::Button::new(tr(lang, "Parar prévia da mídia")),
+                        )
+                        .clicked()
+                    {
+                        self.trimmer_pause();
+                        ui.close_menu();
+                    }
+                    ui.checkbox(
+                        &mut self.project_media.auto_preview,
+                        tr(lang, "Prévia automática (Auto Preview)"),
+                    );
+                    ui.separator();
+                    ui.checkbox(
+                        &mut self.project_media.bypass_hover_scrub,
+                        tr(lang, "Ignorar Hover Scrub nas miniaturas"),
+                    );
+                    ui.checkbox(
+                        &mut self.project_media.show_tags,
+                        tr(lang, "Mostrar/ocultar Tags de Mídia"),
+                    );
+                })
+                .response
+                .on_hover_text(tr(lang, "Mais ações da Mídia do Projeto"));
             }
             ui.separator();
             for mode in MediaViewMode::ALL {
@@ -867,6 +1132,60 @@ impl App {
                 self.project_media.search.clear();
             }
         });
+        if self.project_media.show_tags {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                icons::icon_label(ui, Icon::MediaTags, 13.0, tr(lang, "Tags:"), &self.theme);
+                let active_mid = self.session.active_media_id;
+                if let Some(mid) = active_mid {
+                    let tags = self
+                        .project_media
+                        .media_tags
+                        .get(&mid)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut remove_tag: Option<String> = None;
+                    for tg in &tags {
+                        if ui
+                            .small_button(format!("{tg} ×"))
+                            .on_hover_text(tr(lang, "Remover etiqueta"))
+                            .clicked()
+                        {
+                            remove_tag = Some(tg.clone());
+                        }
+                    }
+                    if let Some(rt) = remove_tag {
+                        if let Some(v) = self.project_media.media_tags.get_mut(&mid) {
+                            v.retain(|x| x != &rt);
+                        }
+                    }
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.project_media.tag_input)
+                            .hint_text(tr(lang, "Adicionar tag..."))
+                            .desired_width(110.0),
+                    );
+                    let add = ui.small_button("+").clicked()
+                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    if add {
+                        let t = self.project_media.tag_input.trim().to_string();
+                        if !t.is_empty() {
+                            let entry = self.project_media.media_tags.entry(mid).or_default();
+                            if !entry.iter().any(|x| x.eq_ignore_ascii_case(&t)) && entry.len() < 32
+                            {
+                                entry.push(t);
+                            }
+                            self.project_media.tag_input.clear();
+                        }
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new(tr(lang, "Selecione uma mídia para gerenciar tags."))
+                            .small()
+                            .color(self.theme.text_muted),
+                    );
+                }
+            });
+        }
     }
 
     fn draw_smart_bin_editor(&mut self, ui: &mut egui::Ui) {
@@ -1414,8 +1733,9 @@ impl App {
                                                 self.theme.extreme_bg,
                                             );
                                         }
-                                        let pointer_hover = thumb_sense
-                                            .hovered()
+                                        let pointer_hover =
+                                            (!self.project_media.bypass_hover_scrub
+                                                && thumb_sense.hovered())
                                             .then(|| ui.input(|i| i.pointer.hover_pos()))
                                             .flatten();
                                         let scrubbing =

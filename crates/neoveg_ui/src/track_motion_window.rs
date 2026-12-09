@@ -41,6 +41,10 @@ pub(crate) struct TrackMotionUi {
     pub prevent_scale_y: bool,
     /// Modo 3D: impedir movimento em Z.
     pub prevent_move_z: bool,
+    /// Modo 3D: impedir escala em Z (VEGAS Pro 21, p. 412).
+    pub prevent_scale_z: bool,
+    /// Exibe ou oculta o painel de propriedades à esquerda (VEGAS Pro 21, p. 412).
+    pub show_props: bool,
     /// Modo 3D: disposição das vistas.
     pub layout: Layout3d,
     /// Modo 3D: área de trabalho de cada vista (Topo, Esquerda, Frente,
@@ -78,6 +82,8 @@ impl Default for TrackMotionUi {
             prevent_scale_x: false,
             prevent_scale_y: false,
             prevent_move_z: false,
+            prevent_scale_z: false,
+            show_props: true,
             layout: Layout3d::FourViews,
             views: [Workspace::default(); 4],
             sync_cursor: true,
@@ -464,35 +470,37 @@ impl App {
                 ui.horizontal_top(|ui| {
                     // coluna das propriedades: layout vertical explícito; herdando o
                     // horizontal do pai, as seções saíam lado a lado e se sobrepunham
-                    ui.allocate_ui_with_layout(
-                        vec2(272.0, top_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(272.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("tm_props")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    if let Some(k) = self.tm_properties(
-                                        ui,
-                                        &motion,
-                                        &cur,
-                                        key_idx,
-                                        frame,
-                                        is_3d,
-                                        shadow_enabled,
-                                        &cur_shadow,
-                                        glow_enabled,
-                                        &cur_glow,
-                                        &mut st,
-                                        &mut actions,
-                                        lang,
-                                    ) {
-                                        new_key = Some(k);
-                                    }
-                                });
-                        },
-                    );
+                    if st.show_props {
+                        ui.allocate_ui_with_layout(
+                            vec2(272.0, top_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(272.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("tm_props")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        if let Some(k) = self.tm_properties(
+                                            ui,
+                                            &motion,
+                                            &cur,
+                                            key_idx,
+                                            frame,
+                                            is_3d,
+                                            shadow_enabled,
+                                            &cur_shadow,
+                                            glow_enabled,
+                                            &cur_glow,
+                                            &mut st,
+                                            &mut actions,
+                                            lang,
+                                        ) {
+                                            new_key = Some(k);
+                                        }
+                                    });
+                            },
+                        );
+                    }
                     let canvas = vec2(ui.available_width().max(64.0), top_h.max(64.0));
                     let edited = if is_3d {
                         self.tm_workspace_3d(ui, canvas, &cur, frame, &mut st, &mut actions, lang)
@@ -637,6 +645,13 @@ impl App {
         let th = &self.theme;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            if icons::icon_button(ui, Icon::GearProps, None, st.show_props, true, th)
+                .on_hover_text(tr(lang, "Mostrar/Ocultar propriedades"))
+                .clicked()
+            {
+                st.show_props = !st.show_props;
+            }
+            ui.separator();
             let label_3d = tr(lang, "Alfa da origem 3D");
             egui::ComboBox::from_id_salt("tm_blend")
                 .selected_text(if is_3d { label_3d } else { blend.name_in(lang) })
@@ -734,6 +749,14 @@ impl App {
                 &mut st.prevent_scale_y,
                 "Impedir dimensionar (Y)",
             );
+            if is_3d {
+                toggle(
+                    ui,
+                    Icon::PreventScaleZ,
+                    &mut st.prevent_scale_z,
+                    "Impedir dimensionar (Z)",
+                );
+            }
             ui.separator();
             toggle(
                 ui,
@@ -2040,8 +2063,7 @@ pub(crate) fn apply_window_key(st: &mut TrackMotionUi, k: WindowKey) {
         WindowKey::PreventMove(Axis::Z) => st.prevent_move_z = !st.prevent_move_z,
         WindowKey::PreventScale(Axis::X) => st.prevent_scale_x = !st.prevent_scale_x,
         WindowKey::PreventScale(Axis::Y) => st.prevent_scale_y = !st.prevent_scale_y,
-        // o Neoveg ainda não tem "impedir escala em Z"
-        WindowKey::PreventScale(Axis::Z) => {}
+        WindowKey::PreventScale(Axis::Z) => st.prevent_scale_z = !st.prevent_scale_z,
         WindowKey::Snap => st.snap = !st.snap,
         WindowKey::Rotation => st.enable_rotation = !st.enable_rotation,
         WindowKey::Layout(n) => {
@@ -2095,6 +2117,10 @@ mod window_key_tests {
     #[test]
     fn aplicar_tecla_alterna_a_opcao_e_ignora_layout_inexistente() {
         let mut st = TrackMotionUi::default();
+        assert!(st.show_props);
+        assert!(!st.prevent_scale_z);
+        apply_window_key(&mut st, WindowKey::PreventScale(Axis::Z));
+        assert!(st.prevent_scale_z);
         let before = st.lock_aspect;
         apply_window_key(&mut st, WindowKey::LockAspect);
         assert_eq!(st.lock_aspect, !before);

@@ -244,7 +244,7 @@ pub fn registry_writes(
         w.push(RegWrite::sz(
             format!(r"{prog}\DefaultIcon"),
             None,
-            format!("{exe_s},0"),
+            format!("{exe_s},1"),
         ));
         w.push(RegWrite::sz(
             format!(r"{prog}\shell\open\command"),
@@ -292,6 +292,8 @@ pub fn apply_registry(writes: &[RegWrite]) -> Result<(), String> {
     for w in writes {
         run_hidden("reg.exe", &w.args())?;
     }
+    // Pede ao Windows Explorer para atualizar os ícones de arquivos associados (best-effort).
+    let _ = run_hidden("ie4uinit.exe", &["-show".into()]);
     Ok(())
 }
 
@@ -463,6 +465,22 @@ mod tests {
         assert_eq!(
             open.value,
             RegValue::Sz(r#""C:\Programas\Neoveg\neoveg.exe" "%1""#.into())
+        );
+        let disp_icon = user
+            .iter()
+            .find(|w| w.name.as_deref() == Some("DisplayIcon"))
+            .expect("DisplayIcon");
+        assert_eq!(
+            disp_icon.value,
+            RegValue::Sz(r"C:\Programas\Neoveg\neoveg.exe,0".into())
+        );
+        let proj_icon = user
+            .iter()
+            .find(|w| w.key.ends_with(r"\DefaultIcon"))
+            .expect("DefaultIcon");
+        assert_eq!(
+            proj_icon.value,
+            RegValue::Sz(r"C:\Programas\Neoveg\neoveg.exe,1".into())
         );
         // tamanho gigante não estoura o DWORD
         let big = registry_writes(Scope::User, &dir, "0.1.0", u64::MAX, false);

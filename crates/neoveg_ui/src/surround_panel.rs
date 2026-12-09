@@ -4,10 +4,20 @@
 //! original desenhada com `egui::Painter`.
 
 use super::App;
+use crate::icons::{self, Icon};
 use crate::model::{ChannelLayout, Id, SurroundPan, TrackKind};
 use eframe::egui;
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind};
 use neoveg_common::{tr, tr_args};
+
+/// Restrição de eixo ao arrastar o ponto no pad Surround (VEGAS Pro 21, p. 62).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum SurroundMoveMode {
+    #[default]
+    Free,
+    XOnly,
+    YOnly,
+}
 
 /// Origem do sinal posicionada no pad.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,7 +129,9 @@ impl App {
         let mut pan = before;
         let mut want_checkpoint = false;
 
-        // Barra superior estilo VEGAS Pro 21 (p. 62): origem, modo LFE e botão Centro
+        // Barra superior estilo VEGAS Pro 21 (p. 62): origem, modo LFE, Centro e restrição de movimento
+        let move_key = egui::Id::new("surround_panner_move_mode");
+        let mut move_mode: SurroundMoveMode = ui.data(|d| d.get_temp(move_key)).unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
             ui.label(tr(lang, "Origem:"));
             egui::ComboBox::from_id_salt("surround_target")
@@ -149,8 +161,36 @@ impl App {
                 want_checkpoint = true;
                 pan.use_center = !pan.use_center;
             }
+            ui.separator();
+            for (mode, icon, tip) in [
+                (
+                    SurroundMoveMode::Free,
+                    Icon::MoveFree,
+                    "Mover livremente (X e Y)",
+                ),
+                (
+                    SurroundMoveMode::XOnly,
+                    Icon::MoveXOnly,
+                    "Mover apenas no eixo X (esquerda/direita)",
+                ),
+                (
+                    SurroundMoveMode::YOnly,
+                    Icon::MoveYOnly,
+                    "Mover apenas no eixo Y (frente/fundo)",
+                ),
+            ] {
+                if icons::small_icon_button(ui, icon, None, move_mode == mode, &self.theme)
+                    .on_hover_text(tr(lang, tip))
+                    .clicked()
+                {
+                    move_mode = mode;
+                }
+            }
         });
-        ui.data_mut(|d| d.insert_temp(key, target));
+        ui.data_mut(|d| {
+            d.insert_temp(key, target);
+            d.insert_temp(move_key, move_mode);
+        });
 
         ui.horizontal_top(|ui| {
             let (resp, painter) =
@@ -164,7 +204,12 @@ impl App {
             }
             if resp.dragged() || resp.clicked() {
                 if let Some(p) = resp.interact_pointer_pos() {
-                    pan = pad_to_pan(p, center, radius, pan);
+                    let next = pad_to_pan(p, center, radius, pan);
+                    pan = match move_mode {
+                        SurroundMoveMode::Free => next,
+                        SurroundMoveMode::XOnly => SurroundPan { x: next.x, ..pan }.sanitized(),
+                        SurroundMoveMode::YOnly => SurroundPan { y: next.y, ..pan }.sanitized(),
+                    };
                 }
             }
             if resp.double_clicked() {

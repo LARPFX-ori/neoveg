@@ -422,6 +422,99 @@ pub(crate) fn icon_data_sized(side: u32) -> egui::IconData {
     }
 }
 
+/// Gera em código Rust puro o ícone de documento dos projetos `.neoveg`
+/// (folha com canto dobrado, emblema Neoveg central e faixa ciano→laranja).
+pub(crate) fn project_icon_data_sized(side: u32) -> egui::IconData {
+    let side = side.clamp(ICON_SIDE_RANGE.0, ICON_SIDE_RANGE.1);
+    let s = side as f32 / 32.0;
+    let ch = |c: [u8; 3]| c.map(f32::from);
+    let (border, fill, white) = (ch(LOGO_BORDER), ch(LOGO_FILL), ch(LOGO_WHITE));
+    let (cyan, orange) = (ch(LOGO_CYAN), ch(LOGO_ORANGE));
+    let page_fill = [22.0_f32, 30.0, 44.0];
+    let page_border = [68.0_f32, 122.0, 184.0];
+    let fold_fill = [42.0_f32, 62.0, 92.0];
+    let strip_bg = [11.0_f32, 16.0, 26.0];
+    let mix = |dst: [f32; 3], src: [f32; 3], cov: f32| {
+        [
+            blend_channel(dst[0], src[0], cov),
+            blend_channel(dst[1], src[1], cov),
+            blend_channel(dst[2], src[2], cov),
+        ]
+    };
+    let sd_rbox = |px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32| {
+        let qx = (px - cx).abs() - (hx - r);
+        let qy = (py - cy).abs() - (hy - r);
+        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+    };
+
+    let (bx, by, bhalf, bcorner) = (15.5_f32, 14.5_f32, 7.6_f32, 2.5_f32);
+    let bu = |frac: f32, base: f32| base - bhalf + frac * bhalf * 2.0;
+    let (xl, xr, yt, yb) = (
+        bu(LOGO_LEFT_X, bx),
+        bu(LOGO_RIGHT_X, bx),
+        bu(LOGO_TOP_Y, by),
+        bu(LOGO_BOTTOM_Y, by),
+    );
+    let bbw = LOGO_BORDER_W * bhalf * 2.0;
+    let brad = LOGO_STROKE_R * bhalf * 2.0;
+    let diag_len2 = ((xr - xl).powi(2) + (yb - yt).powi(2)).max(1e-6);
+
+    let mut rgba = Vec::with_capacity((side as usize) * (side as usize) * 4);
+    for y in 0..side {
+        let py = (y as f32 + 0.5) / s - 0.5;
+        for x in 0..side {
+            let px = (x as f32 + 0.5) / s - 0.5;
+            let sd_page = sd_rbox(px, py, 15.5, 15.5, 11.4, 14.0, 2.2);
+            let fold_cut = ((px - 20.2) - (py - 1.5)) * std::f32::consts::FRAC_1_SQRT_2;
+            let sd_doc = sd_page.max(fold_cut);
+            let outer_cov = (0.75 - sd_doc * s).clamp(0.0, 1.0);
+            if outer_cov <= 0.0 {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let inner_cov = (0.5 - (sd_doc + 1.15) * s).clamp(0.0, 1.0);
+            let mut c = mix(page_border, page_fill, inner_cov);
+            if px >= 20.2 && py <= 8.2 && fold_cut <= 0.0 {
+                c = fold_fill;
+            }
+            if (23.6..=27.2).contains(&py) && (5.6..=25.4).contains(&px) {
+                let tf = ((px - 5.6) / 19.8).clamp(0.0, 1.0);
+                let is_notch = (px - 12.2).abs() < 0.55 || (px - 19.4).abs() < 0.55;
+                c = if is_notch {
+                    strip_bg
+                } else {
+                    mix(cyan, orange, tf)
+                };
+            }
+            let sd_badge = sd_rbox(px, py, bx, by, bhalf, bhalf, bcorner);
+            let badge_cov = (0.75 - sd_badge * s).clamp(0.0, 1.0);
+            if badge_cov > 0.0 {
+                let bf_cov = (0.5 - (sd_badge + bbw) * s).clamp(0.0, 1.0);
+                let mut bc = mix(border, fill, bf_cov);
+                let d_left = dist_to_segment(px, py, xl, yt, xl, yb) - brad;
+                let d_right = dist_to_segment(px, py, xr, yt, xr, yb) - brad;
+                let bar_cov = (0.75 - d_left.min(d_right) * s).clamp(0.0, 1.0);
+                bc = mix(bc, white, bar_cov);
+                let d_diag = dist_to_segment(px, py, xl, yt, xr, yb) - brad;
+                let t =
+                    (((px - xl) * (xr - xl) + (py - yt) * (yb - yt)) / diag_len2).clamp(0.0, 1.0);
+                let diag_cov = (0.75 - d_diag * s).clamp(0.0, 1.0);
+                bc = mix(bc, mix(cyan, orange, t), diag_cov);
+                c = mix(c, bc, badge_cov);
+            }
+            rgba.push(f32_to_u8(c[0]));
+            rgba.push(f32_to_u8(c[1]));
+            rgba.push(f32_to_u8(c[2]));
+            rgba.push(f32_to_u8(outer_cov * 255.0));
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: side,
+        height: side,
+    }
+}
+
 fn draw_splash_hero(painter: &egui::Painter, banner: Rect, snap: &SplashSnapshot<'_>) {
     if banner.width() <= 8.0 || banner.height() <= 8.0 {
         return;
@@ -898,5 +991,15 @@ mod tests {
         );
         assert_eq!(icon_data_sized(0).width, ICON_SIDE_RANGE.0);
         assert_eq!(icon_data_sized(u32::MAX).width, ICON_SIDE_RANGE.1);
+        let proj = project_icon_data_sized(64);
+        assert_eq!((proj.width, proj.height), (64, 64));
+        assert_eq!(proj.rgba.len(), 64 * 64 * 4);
+        assert_eq!(proj.rgba[3], 0, "canto externo da folha é transparente");
+        let center_p = (32 * 64 + 32) * 4;
+        assert_eq!(
+            proj.rgba[center_p + 3],
+            255,
+            "centro do ícone de projeto é opaco"
+        );
     }
 }

@@ -727,16 +727,18 @@ impl NeovegTileBehavior<'_> {
 
         let has_close = matches!(pane, DockPane::Preview | DockPane::MasterBus);
         let detach_txt = neoveg_common::tr(lang, "Destacar");
-        let action_w = if has_close {
-            // [PopOut] + [CloseX]
-            22.0 + item_sp.x + 22.0
-        } else {
-            let g = ui
-                .painter()
-                .layout_no_wrap(detach_txt.to_owned(), font_id, text_fg);
-            btn_h = btn_h.max((4.0 + g.size().y.max(13.0)).max(19.0));
-            (6.0 + 13.0 + g.size().x + 8.0).max(24.0)
-        };
+        let max_btn_w = 22.0 + item_sp.x;
+        let action_w = max_btn_w
+            + if has_close {
+                // [Maximize] + [PopOut] + [CloseX]
+                22.0 + item_sp.x + 22.0
+            } else {
+                let g = ui
+                    .painter()
+                    .layout_no_wrap(detach_txt.to_owned(), font_id, text_fg);
+                btn_h = btn_h.max((4.0 + g.size().y.max(13.0)).max(19.0));
+                (6.0 + 13.0 + g.size().x + 8.0).max(24.0)
+            };
 
         let row_h = btn_h.ceil();
         let avail_tabs_w = (max_w - action_w - item_sp.x - 4.0).max(32.0);
@@ -1064,6 +1066,15 @@ impl NeovegTileBehavior<'_> {
         );
         actions_ui.set_clip_rect(actions_rect);
         actions_ui.horizontal(|ui| {
+            if icons::small_icon_button(ui, Icon::DockMaximize, None, false, &self.app.theme)
+                .on_hover_text(neoveg_common::tr(
+                    lang,
+                    "Expandir painel acoplado (preencher área de janelas)",
+                ))
+                .clicked()
+            {
+                self.pending_maximize = Some(active_sib.1);
+            }
             if icons::small_icon_button(
                 ui,
                 Icon::PopOut,
@@ -1492,6 +1503,15 @@ impl Behavior<DockPane> for NeovegTileBehavior<'_> {
         {
             self.pending_detach.push(pane);
         }
+        if icons::small_icon_button(ui, Icon::DockMaximize, None, false, &self.app.theme)
+            .on_hover_text(neoveg_common::tr(
+                lang,
+                "Expandir painel acoplado (preencher área de janelas)",
+            ))
+            .clicked()
+        {
+            self.pending_maximize = Some(pane);
+        }
     }
 }
 
@@ -1724,16 +1744,28 @@ fn draw_maximized_pane(app: &mut App, ui: &mut Ui, avail: Rect, pane: DockPane) 
         icon_rect.set_height(14.0);
         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
         icons::paint(ui.painter(), r, pane.icon(), &app.theme, true);
+        let lang = app.lang();
         let title = ui
-            .add(egui::Label::new(egui::RichText::new(pane.title()).strong()).sense(Sense::click()))
-            .on_hover_text("Duplo clique para restaurar");
+            .add(
+                egui::Label::new(egui::RichText::new(pane.title_in(lang)).strong())
+                    .sense(Sense::click()),
+            )
+            .on_hover_text(neoveg_common::tr(lang, "Duplo clique para restaurar"));
         if title.double_clicked() {
             restore = true;
         }
-        if ui
-            .button("Restaurar")
-            .on_hover_text("Volta o painel ao tamanho de antes na área de janelas")
-            .clicked()
+        if icons::small_icon_button(
+            ui,
+            Icon::DockRestore,
+            Some(neoveg_common::tr(lang, "Restaurar")),
+            true,
+            &app.theme,
+        )
+        .on_hover_text(neoveg_common::tr(
+            lang,
+            "Volta o painel ao tamanho de antes na área de janelas",
+        ))
+        .clicked()
         {
             restore = true;
         }

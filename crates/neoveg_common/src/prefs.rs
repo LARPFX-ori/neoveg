@@ -362,11 +362,15 @@ pub const TRACK_PALETTE_LEN: usize = 8;
 /// Estilo visual dos ícones da interface (paridade entre gerações do VEGAS Pro).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IconStyle {
-    /// Acompanha a geração do layout: Clássico/Intermediário = cores vivas,
-    /// Recente = colorido balanceado, Moderno (23+) = neutro com acentos.
+    /// Acompanha o tema e a geração do layout: temas escuros/modernos = Brancos,
+    /// temas médios/claros = Cinzas, layouts clássicos = Coloridos.
     #[default]
     Auto,
-    /// Paleta colorida balanceada.
+    /// Botões e ícones brancos limpos (estilo VEGAS Pro 14–23 escuro).
+    White,
+    /// Botões e ícones cinzas neutros (baixo brilho para edição e color grading).
+    Gray,
+    /// Botões e ícones coloridos com codificação semântica do VEGAS Pro.
     Colored,
     /// Visual moderno (23+): glifos principais neutros com acentos semânticos.
     Modern,
@@ -377,18 +381,26 @@ pub enum IconStyle {
 }
 
 impl IconStyle {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Auto,
+        Self::White,
+        Self::Gray,
         Self::Colored,
         Self::Modern,
         Self::Classic,
         Self::Monochrome,
     ];
 
+    /// Os três estilos principais de botões do VEGAS + Automático exibidos com destaque
+    /// em *Preferências > Aparência e Layout*.
+    pub const VEGAS_PRIMARY: [Self; 4] = [Self::Auto, Self::White, Self::Gray, Self::Colored];
+
     pub fn label_in(self, lang: Language) -> &'static str {
         let pt = match self {
-            Self::Auto => "Automático (pela geração)",
-            Self::Colored => "Colorido",
+            Self::Auto => "Automático (por tema e layout)",
+            Self::White => "Brancos (VEGAS Escuro)",
+            Self::Gray => "Cinzas (VEGAS Neutro)",
+            Self::Colored => "Coloridos (VEGAS)",
             Self::Modern => "Moderno (neutro com acentos)",
             Self::Classic => "Clássico (cores vivas)",
             Self::Monochrome => "Monocromático",
@@ -411,7 +423,99 @@ impl IconStyle {
             other => other,
         }
     }
+
+    /// Resolve `Auto` levando em conta o tema ativo e a geração do layout:
+    /// - Layouts clássicos (`SonicFoundry` / `Sony`) ou tema `vegas-classico` -> Coloridos/Clássico;
+    /// - Temas médios, prata, claro e branco -> Cinzas;
+    /// - Temas escuros (`vegas-escuro`, `vegas-profundo`, `vegas-moderno`, `vegas-ardosia`) -> Brancos.
+    pub fn resolve_for(self, layout: LayoutType, theme_id: &str) -> Self {
+        match self {
+            Self::Auto => {
+                let tid = theme_id.trim().to_ascii_lowercase();
+                if matches!(tid.as_str(), "vegas-classico" | "classic" | "classico")
+                    || layout == LayoutType::SonicFoundry
+                    || (layout == LayoutType::Sony
+                        && matches!(tid.as_str(), "vegas-prata" | "silver" | "prata" | ""))
+                {
+                    Self::Colored
+                } else if matches!(
+                    tid.as_str(),
+                    "vegas-medio"
+                        | "medium"
+                        | "medio"
+                        | "vegas-prata"
+                        | "silver"
+                        | "prata"
+                        | "vegas-claro"
+                        | "light"
+                        | "claro"
+                        | "vegas-branco"
+                        | "white"
+                        | "branco"
+                ) {
+                    Self::Gray
+                } else {
+                    Self::White
+                }
+            }
+            other => other,
+        }
+    }
 }
+
+/// Sobrescritas opcionais de cores e acabamento de um tema visual do Neoveg.
+/// Permite personalizar qualquer um dos 11 temas VEGAS e salvar temas próprios.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeOverrides {
+    /// Ajuste geral de brilho da interface (-25% a +25%, 0 = padrão do tema).
+    pub brightness_pct: i16,
+    /// Arredondamento dos botões e painéis em pixels (0..=6; `None` = padrão do tema).
+    pub corner_radius: Option<u8>,
+    /// Chanfros 3D clássicos (`None` = padrão do tema).
+    pub classic_bevel: Option<bool>,
+    pub panel_fill: Option<[u8; 3]>,
+    pub window_fill: Option<[u8; 3]>,
+    pub widget_bg: Option<[u8; 3]>,
+    pub accent: Option<[u8; 3]>,
+    pub selection_bg: Option<[u8; 3]>,
+    pub text_primary: Option<[u8; 3]>,
+    pub border: Option<[u8; 3]>,
+    pub tl_bg: Option<[u8; 3]>,
+    pub tl_ruler_bg: Option<[u8; 3]>,
+    pub tl_playhead: Option<[u8; 3]>,
+    pub tl_preview_bg: Option<[u8; 3]>,
+}
+
+impl ThemeOverrides {
+    pub const MIN_BRIGHTNESS: i16 = -25;
+    pub const MAX_BRIGHTNESS: i16 = 25;
+    pub const MAX_CORNER_RADIUS: u8 = 6;
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn sanitize(&mut self) {
+        self.brightness_pct = self
+            .brightness_pct
+            .clamp(Self::MIN_BRIGHTNESS, Self::MAX_BRIGHTNESS);
+        if let Some(r) = self.corner_radius.as_mut() {
+            *r = (*r).min(Self::MAX_CORNER_RADIUS);
+        }
+    }
+}
+
+/// Tema personalizado salvo pelo usuário a partir de um tema base do VEGAS.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomThemePreset {
+    pub name: String,
+    pub base_theme: String,
+    pub overrides: ThemeOverrides,
+}
+
+pub const MAX_CUSTOM_THEMES: usize = 32;
 
 /// Opções da aba Exibição (manual do VEGAS Pro 21, pp. 1101–1103; ajuda do
 /// VEGAS Pro 2026, *Display Tab*). `None` usa a cor padrão (do tema ou da
@@ -654,20 +758,49 @@ impl TimelineMouseScroll {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HeaderButtons {
+    #[serde(default = "default_true")]
     pub mute: bool,
+    #[serde(default = "default_true")]
     pub solo: bool,
+    #[serde(default = "default_true")]
     pub fx: bool,
     /// Só em faixas de vídeo.
+    #[serde(default = "default_true")]
     pub track_motion: bool,
     /// Minimizar / Maximizar a altura da trilha (manual do VEGAS Pro 21,
     /// p. 388): clicar de novo volta à altura anterior.
+    #[serde(default = "default_true")]
     pub height: bool,
     /// Tornar filha de composição / promover (só vídeo, p. 740).
+    #[serde(default = "default_true")]
     pub compositing_child: bool,
     /// Armar para gravação (só áudio, p. 853).
+    #[serde(default = "default_true")]
     pub record_arm: bool,
     /// Inverter a fase da trilha (só áudio, "Invert Track Phase").
+    #[serde(default = "default_true")]
     pub phase: bool,
+    /// Selo/botão de Automação da trilha (Off / Read / Touch / Latch).
+    #[serde(default = "default_true")]
+    pub automation: bool,
+    /// Botão de Modo de Composição ao lado do Nível (só vídeo).
+    #[serde(default = "default_true")]
+    pub compositing_mode: bool,
+    /// Travar trilha contra edições (*Lock*).
+    #[serde(default)]
+    pub lock: bool,
+    /// Ignorar desfoque de movimento (*Bypass Motion Blur*, só vídeo, p. 390).
+    #[serde(default)]
+    pub bypass_motion_blur: bool,
+    /// Expandir camadas da trilha A/B (*Expand Track Layers*, só vídeo, p. 389).
+    #[serde(default)]
+    pub expand_layers: bool,
+    /// Movimento da trilha pai (*Parent Track Motion*, só vídeo pai).
+    #[serde(default)]
+    pub parent_motion: bool,
+    /// Entrada de gravação / Monitoração de entrada (*Record Input*, só áudio, p. 855).
+    #[serde(default)]
+    pub record_input: bool,
 }
 
 impl HeaderButtons {
@@ -682,13 +815,36 @@ impl HeaderButtons {
             compositing_child: on,
             record_arm: on,
             phase: on,
+            automation: on,
+            compositing_mode: on,
+            lock: on,
+            bypass_motion_blur: on,
+            expand_layers: on,
+            parent_motion: on,
+            record_input: on,
         }
     }
 }
 
 impl Default for HeaderButtons {
     fn default() -> Self {
-        Self::all(true)
+        Self {
+            mute: true,
+            solo: true,
+            fx: true,
+            track_motion: true,
+            height: true,
+            compositing_child: true,
+            record_arm: true,
+            phase: true,
+            automation: true,
+            compositing_mode: true,
+            lock: false,
+            bypass_motion_blur: false,
+            expand_layers: false,
+            parent_motion: false,
+            record_input: false,
+        }
     }
 }
 
@@ -891,6 +1047,12 @@ pub struct Preferences {
     pub language: String,
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Personalizações de cor, brilho e acabamento sobre o tema visual ativo.
+    #[serde(default)]
+    pub theme_overrides: ThemeOverrides,
+    /// Temas personalizados salvos pelo usuário.
+    #[serde(default)]
+    pub custom_themes: Vec<CustomThemePreset>,
     #[serde(default = "default_ram_cache_mb")]
     pub ram_preview_mb: u32,
     #[serde(default = "default_frame_cache")]
@@ -922,6 +1084,21 @@ pub struct Preferences {
     /// Botões ocultos na faixa de botões dos eventos de áudio.
     #[serde(default)]
     pub event_hidden_buttons_audio: Vec<String>,
+    /// Botões extras fixados diretamente nos eventos de vídeo (`mute`, `lock`, `loop`, `freeze_frame`, `velocity`).
+    #[serde(default)]
+    pub event_extra_buttons_video: Vec<String>,
+    /// Botões extras fixados diretamente nos eventos de áudio (`mute`, `lock`, `loop`, `normalize`, `invert_phase`).
+    #[serde(default)]
+    pub event_extra_buttons_audio: Vec<String>,
+    /// Botões ocultos na barra de transporte inferior da Prévia de Vídeo.
+    #[serde(default)]
+    pub preview_transport_hidden_buttons: Vec<String>,
+    /// Manter configuração de tela dividida da Prévia entre sessões (manual p. 205).
+    #[serde(default)]
+    pub preview_retain_split_screen: bool,
+    /// Último modo de tela dividida salvo quando `preview_retain_split_screen` está ativo.
+    #[serde(default)]
+    pub preview_saved_split_mode: String,
     /// Usa os ponteiros vetoriais personalizados de edição (aparo, fade, slip,
     /// stretch, rotação, caneta Bézier etc.). Desligado, usa só os do SO.
     #[serde(default = "default_custom_cursors")]
@@ -1730,6 +1907,8 @@ impl Default for Preferences {
         Self {
             language: default_lang(),
             theme: default_theme(),
+            theme_overrides: ThemeOverrides::default(),
+            custom_themes: Vec::new(),
             ram_preview_mb: default_ram_cache_mb(),
             frame_cache_cap: default_frame_cache(),
             worker_threads: 0,
@@ -1741,6 +1920,11 @@ impl Default for Preferences {
             trimmer_hidden_buttons: Vec::new(),
             event_hidden_buttons_video: Vec::new(),
             event_hidden_buttons_audio: Vec::new(),
+            event_extra_buttons_video: Vec::new(),
+            event_extra_buttons_audio: Vec::new(),
+            preview_transport_hidden_buttons: Vec::new(),
+            preview_retain_split_screen: false,
+            preview_saved_split_mode: String::new(),
             custom_cursors: default_custom_cursors(),
             docked_dialogs: Vec::new(),
             pan_crop_presets: Vec::new(),
@@ -1869,6 +2053,28 @@ impl Preferences {
         // combinações que o tipo de layout salvo não tem (ex.: Moderno com a
         // timeline no topo, gravado à mão ou por uma versão antiga)
         self.edit_layout.normalize();
+        self.theme_overrides.sanitize();
+        self.custom_themes.truncate(MAX_CUSTOM_THEMES);
+        for ct in &mut self.custom_themes {
+            ct.name = ct
+                .name
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(64)
+                .collect::<String>()
+                .trim()
+                .to_string();
+            ct.base_theme = ct
+                .base_theme
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(48)
+                .collect::<String>()
+                .trim()
+                .to_string();
+            ct.overrides.sanitize();
+        }
+        self.custom_themes.retain(|ct| !ct.name.is_empty());
         self.display.sanitize();
         self.language = Language::from_pref(&self.language).code().to_string();
         if self.theme.trim().is_empty() || self.theme.len() > 48 {
@@ -1924,6 +2130,12 @@ impl Preferences {
         sanitize_string_list(&mut self.docked_dialogs, 64, 80, false);
         sanitize_string_list(&mut self.event_hidden_buttons_video, 32, 48, false);
         sanitize_string_list(&mut self.event_hidden_buttons_audio, 32, 48, false);
+        sanitize_string_list(&mut self.event_extra_buttons_video, 32, 48, false);
+        sanitize_string_list(&mut self.event_extra_buttons_audio, 32, 48, false);
+        sanitize_string_list(&mut self.preview_transport_hidden_buttons, 32, 48, false);
+        if self.preview_saved_split_mode.len() > 32 {
+            self.preview_saved_split_mode.clear();
+        }
         self.external_apps.sanitize();
         self.default_track.sanitize();
         self.user_fx_presets.truncate(MAX_USER_FX_PRESETS);
@@ -2276,12 +2488,12 @@ mod tests {
         let p: Preferences =
             serde_json::from_str(r#"{"track_header":{"audio":{"mute":false}}}"#).unwrap();
         assert!(!p.track_header.audio.mute && p.track_header.audio.solo);
-        assert_eq!(p.track_header.video, HeaderButtons::all(true));
+        assert_eq!(p.track_header.video, HeaderButtons::default());
         let mut p = Preferences::default();
         p.track_header.set(true, HeaderButtons::all(false));
         let back: Preferences = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back.track_header.get(true), HeaderButtons::all(false));
-        assert_eq!(back.track_header.get(false), HeaderButtons::all(true));
+        assert_eq!(back.track_header.get(false), HeaderButtons::default());
     }
 
     #[test]
@@ -2343,6 +2555,47 @@ mod tests {
         );
         assert_eq!(
             IconStyle::Auto.resolve(LayoutType::Magix),
+            IconStyle::Colored
+        );
+        // Resolução automática por tema + layout: Brancos, Cinzas e Coloridos do VEGAS
+        assert_eq!(
+            IconStyle::Auto.resolve_for(LayoutType::Magix, "vegas-escuro"),
+            IconStyle::White
+        );
+        assert_eq!(
+            IconStyle::Auto.resolve_for(LayoutType::Moderno, "vegas-moderno"),
+            IconStyle::White
+        );
+        assert_eq!(
+            IconStyle::Auto.resolve_for(LayoutType::Magix, "vegas-medio"),
+            IconStyle::Gray
+        );
+        assert_eq!(
+            IconStyle::Auto.resolve_for(LayoutType::Magix, "vegas-claro"),
+            IconStyle::Gray
+        );
+        assert_eq!(
+            IconStyle::Auto.resolve_for(LayoutType::Magix, "vegas-branco"),
+            IconStyle::Gray
+        );
+        assert_eq!(
+            IconStyle::Auto.resolve_for(LayoutType::SonicFoundry, "vegas-classico"),
+            IconStyle::Colored
+        );
+        assert_eq!(
+            IconStyle::Auto.resolve_for(LayoutType::Sony, "vegas-prata"),
+            IconStyle::Colored
+        );
+        assert_eq!(
+            IconStyle::White.resolve_for(LayoutType::Magix, "vegas-claro"),
+            IconStyle::White
+        );
+        assert_eq!(
+            IconStyle::Gray.resolve_for(LayoutType::Magix, "vegas-escuro"),
+            IconStyle::Gray
+        );
+        assert_eq!(
+            IconStyle::Colored.resolve_for(LayoutType::Moderno, "vegas-moderno"),
             IconStyle::Colored
         );
         let back: LayoutType =
@@ -2450,5 +2703,99 @@ mod tests {
             assert!(!m.label_in(Language::PtBr).is_empty());
             assert!(!m.description_in(Language::PtBr).is_empty());
         }
+    }
+
+    #[test]
+    fn header_buttons_e_botoes_extras_roundtrip() {
+        let def = HeaderButtons::default();
+        assert!(def.automation && def.compositing_mode);
+        assert!(
+            !def.lock
+                && !def.bypass_motion_blur
+                && !def.expand_layers
+                && !def.parent_motion
+                && !def.record_input
+        );
+        let all_on = HeaderButtons::all(true);
+        assert!(
+            all_on.lock
+                && all_on.bypass_motion_blur
+                && all_on.expand_layers
+                && all_on.parent_motion
+                && all_on.record_input
+                && all_on.automation
+                && all_on.compositing_mode
+        );
+        let all_off = HeaderButtons::all(false);
+        assert!(!all_off.automation && !all_off.compositing_mode && !all_off.lock);
+
+        let p = Preferences {
+            event_extra_buttons_video: vec!["mute".into(), "freeze_frame".into()],
+            event_extra_buttons_audio: vec!["invert_phase".into()],
+            preview_transport_hidden_buttons: vec!["record".into()],
+            preview_retain_split_screen: true,
+            preview_saved_split_mode: "fx_bypass".into(),
+            ..Preferences::default()
+        };
+        let json = serde_json::to_string(&p).unwrap();
+        let mut back: Preferences = serde_json::from_str(&json).unwrap();
+        back.sanitize();
+        assert_eq!(back.event_extra_buttons_video, p.event_extra_buttons_video);
+        assert_eq!(back.event_extra_buttons_audio, p.event_extra_buttons_audio);
+        assert_eq!(
+            back.preview_transport_hidden_buttons,
+            p.preview_transport_hidden_buttons
+        );
+        assert!(back.preview_retain_split_screen);
+        assert_eq!(back.preview_saved_split_mode, "fx_bypass");
+    }
+
+    #[test]
+    fn theme_overrides_e_temas_personalizados_roundtrip_e_hostis() {
+        let mut p = Preferences {
+            theme_overrides: ThemeOverrides {
+                brightness_pct: 999,
+                corner_radius: Some(99),
+                classic_bevel: Some(true),
+                accent: Some([255, 128, 32]),
+                ..ThemeOverrides::default()
+            },
+            custom_themes: vec![
+                CustomThemePreset {
+                    name: "  Meu VEGAS Azul\0  ".into(),
+                    base_theme: "vegas-escuro".into(),
+                    overrides: ThemeOverrides {
+                        brightness_pct: -100,
+                        panel_fill: Some([24, 28, 36]),
+                        ..ThemeOverrides::default()
+                    },
+                },
+                CustomThemePreset {
+                    name: "   ".into(),
+                    base_theme: "vegas-escuro".into(),
+                    overrides: ThemeOverrides::default(),
+                },
+            ],
+            ..Preferences::default()
+        };
+        p.sanitize();
+        assert_eq!(
+            p.theme_overrides.brightness_pct,
+            ThemeOverrides::MAX_BRIGHTNESS
+        );
+        assert_eq!(
+            p.theme_overrides.corner_radius,
+            Some(ThemeOverrides::MAX_CORNER_RADIUS)
+        );
+        assert_eq!(p.custom_themes.len(), 1);
+        assert_eq!(p.custom_themes[0].name, "Meu VEGAS Azul");
+        assert_eq!(
+            p.custom_themes[0].overrides.brightness_pct,
+            ThemeOverrides::MIN_BRIGHTNESS
+        );
+        let json = serde_json::to_string(&p).unwrap();
+        let back: Preferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.theme_overrides, p.theme_overrides);
+        assert_eq!(back.custom_themes, p.custom_themes);
     }
 }

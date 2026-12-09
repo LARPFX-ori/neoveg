@@ -46,6 +46,8 @@ pub struct RenderDialogState {
     pub template_notes: String,
     /// Exibe os controles de personalização do modelo selecionado (*Personalizar modelo...*).
     pub customizing: bool,
+    /// Exibe modelos de todos os formatos simultaneamente (*Mostrar todos os formatos*).
+    pub show_all_formats: bool,
 }
 
 /// Um modelo na lista do Renderizar como: de fábrica ou do usuário.
@@ -1730,6 +1732,7 @@ impl Dialogs {
             template_name,
             template_notes,
             customizing: false,
+            show_all_formats: false,
         });
         self.render_custom = crate::render_templates::load();
         self.render_use_loop = p.loop_region.is_some() && self.render_use_loop;
@@ -2068,18 +2071,40 @@ impl App {
             .show(ctx, |ui| {
                 ui.checkbox(&mut draft.mute, tr(lang, "Mudo"));
                 ui.checkbox(&mut draft.solo, tr(lang, "Solo"));
+                ui.checkbox(&mut draft.lock, tr(lang, "Travar trilha (Lock)"));
                 ui.checkbox(&mut draft.fx, tr(lang, "Efeitos da trilha (fx)"));
+                ui.checkbox(
+                    &mut draft.automation,
+                    tr(lang, "Configurações de automação"),
+                );
                 if video {
+                    ui.checkbox(&mut draft.compositing_mode, tr(lang, "Modo de composição"));
                     ui.checkbox(
                         &mut draft.track_motion,
                         tr(lang, "Movimento da trilha (Track Motion)"),
                     );
                     ui.checkbox(
+                        &mut draft.parent_motion,
+                        tr(lang, "Movimento da trilha pai (Parent Motion)"),
+                    );
+                    ui.checkbox(
                         &mut draft.compositing_child,
                         tr(lang, "Tornar filho de composição (Pai/Filho)"),
                     );
+                    ui.checkbox(
+                        &mut draft.bypass_motion_blur,
+                        tr(lang, "Ignorar desfoque de movimento"),
+                    );
+                    ui.checkbox(
+                        &mut draft.expand_layers,
+                        tr(lang, "Expandir camadas da trilha (A/B)"),
+                    );
                 } else {
                     ui.checkbox(&mut draft.record_arm, tr(lang, "Armar para gravação"));
+                    ui.checkbox(
+                        &mut draft.record_input,
+                        tr(lang, "Entrada de gravação (Record Input)"),
+                    );
                     ui.checkbox(&mut draft.phase, tr(lang, "Inverter a fase da trilha"));
                 }
                 ui.checkbox(
@@ -2130,13 +2155,26 @@ impl App {
         let mut open = true;
         let mut close_now = false;
         let list = if is_video {
-            &mut self.prefs.event_hidden_buttons_video
+            &self.prefs.event_hidden_buttons_video
         } else {
-            &mut self.prefs.event_hidden_buttons_audio
+            &self.prefs.event_hidden_buttons_audio
+        };
+        let extra = if is_video {
+            &self.prefs.event_extra_buttons_video
+        } else {
+            &self.prefs.event_extra_buttons_audio
         };
         let mut show_fx = !list.iter().any(|k| k == "fx");
         let mut show_pc = !list.iter().any(|k| k == "pan_crop");
+        let mut show_gen = !list.iter().any(|k| k == "gen_media");
         let mut show_dur = !list.iter().any(|k| k == "duration");
+        let mut show_mute = extra.iter().any(|k| k == "mute");
+        let mut show_lock = extra.iter().any(|k| k == "lock");
+        let mut show_loop = extra.iter().any(|k| k == "loop");
+        let mut show_freeze = extra.iter().any(|k| k == "freeze_frame");
+        let mut show_vel = extra.iter().any(|k| k == "velocity");
+        let mut show_norm = extra.iter().any(|k| k == "normalize");
+        let mut show_phase = extra.iter().any(|k| k == "invert_phase");
         let title = if is_video {
             tr(lang, "Botões visíveis nos eventos de vídeo")
         } else {
@@ -2151,31 +2189,73 @@ impl App {
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.screen_rect().center())
             .show(ctx, |ui| {
-                if ui
+                changed |= ui
                     .checkbox(&mut show_fx, tr(lang, "Efeitos do evento (fx)"))
-                    .changed()
-                {
-                    changed = true;
-                }
-                if is_video
-                    && ui
+                    .changed();
+                if is_video {
+                    changed |= ui
                         .checkbox(&mut show_pc, tr(lang, "Pan/Crop do evento"))
-                        .changed()
-                {
-                    changed = true;
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut show_gen, tr(lang, "Mídia gerada"))
+                        .changed();
                 }
-                if ui
+                changed |= ui
                     .checkbox(&mut show_dur, tr(lang, "Duração no cabeçalho do evento"))
-                    .changed()
-                {
-                    changed = true;
+                    .changed();
+                ui.separator();
+                changed |= ui
+                    .checkbox(&mut show_mute, tr(lang, "Silenciar evento (Mudo)"))
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut show_lock, tr(lang, "Travar evento (Lock)"))
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut show_loop, tr(lang, "Loop do evento"))
+                    .changed();
+                if is_video {
+                    changed |= ui
+                        .checkbox(&mut show_freeze, tr(lang, "Congelar quadro (Freeze Frame)"))
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut show_vel, tr(lang, "Envelope de velocidade"))
+                        .changed();
+                } else {
+                    changed |= ui
+                        .checkbox(&mut show_norm, tr(lang, "Normalizar áudio"))
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut show_phase, tr(lang, "Inverter fase (Ø)"))
+                        .changed();
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button(tr(lang, "Mostrar todos")).clicked() {
                         show_fx = true;
                         show_pc = true;
+                        show_gen = true;
                         show_dur = true;
+                        show_mute = true;
+                        show_lock = true;
+                        show_loop = true;
+                        show_freeze = true;
+                        show_vel = true;
+                        show_norm = true;
+                        show_phase = true;
+                        changed = true;
+                    }
+                    if ui.button(tr(lang, "Ocultar todos")).clicked() {
+                        show_fx = false;
+                        show_pc = false;
+                        show_gen = false;
+                        show_dur = false;
+                        show_mute = false;
+                        show_lock = false;
+                        show_loop = false;
+                        show_freeze = false;
+                        show_vel = false;
+                        show_norm = false;
+                        show_phase = false;
                         changed = true;
                     }
                     if ui.button(tr(lang, "Fechar")).clicked() {
@@ -2184,10 +2264,16 @@ impl App {
                 });
             });
         if changed {
-            let list = if is_video {
-                &mut self.prefs.event_hidden_buttons_video
+            let (list, extra) = if is_video {
+                (
+                    &mut self.prefs.event_hidden_buttons_video,
+                    &mut self.prefs.event_extra_buttons_video,
+                )
             } else {
-                &mut self.prefs.event_hidden_buttons_audio
+                (
+                    &mut self.prefs.event_hidden_buttons_audio,
+                    &mut self.prefs.event_extra_buttons_audio,
+                )
             };
             list.clear();
             if !show_fx {
@@ -2196,8 +2282,36 @@ impl App {
             if is_video && !show_pc {
                 list.push("pan_crop".into());
             }
+            if is_video && !show_gen {
+                list.push("gen_media".into());
+            }
             if !show_dur {
                 list.push("duration".into());
+            }
+            extra.clear();
+            if show_mute {
+                extra.push("mute".into());
+            }
+            if show_lock {
+                extra.push("lock".into());
+            }
+            if show_loop {
+                extra.push("loop".into());
+            }
+            if is_video {
+                if show_freeze {
+                    extra.push("freeze_frame".into());
+                }
+                if show_vel {
+                    extra.push("velocity".into());
+                }
+            } else {
+                if show_norm {
+                    extra.push("normalize".into());
+                }
+                if show_phase {
+                    extra.push("invert_phase".into());
+                }
             }
             self.prefs.sanitize();
             let _ = self.prefs.save();
@@ -5588,6 +5702,7 @@ impl App {
             .map(|d| d.to_string_lossy().to_string());
         let rotated =
             self.project.settings.output_rotation != neoveg_engine::model::OutputRotation::Deg0;
+        let mut open_dest_folder: Option<PathBuf> = None;
         let Some(r) = self.dlg.render.as_mut() else {
             return;
         };
@@ -5656,6 +5771,17 @@ impl App {
                             dest_changed = true;
                         }
                     }
+                    if icons::small_icon_button(ui, Icon::OpenFolder, None, false, &self.theme)
+                        .on_hover_text(tr(lang, "Abrir pasta de destino no gerenciador de arquivos"))
+                        .clicked()
+                    {
+                        let target_dir = if folder.trim().is_empty() {
+                            self.explorer_dir.clone()
+                        } else {
+                            PathBuf::from(folder.trim())
+                        };
+                        open_dest_folder = Some(target_dir);
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr(lang, "Nome"));
@@ -5703,6 +5829,11 @@ impl App {
                         .on_hover_text(tr(
                             lang,
                             "Só modelos com o tamanho e a taxa de quadros do projeto (marcados com =).",
+                        ));
+                    ui.checkbox(&mut r.show_all_formats, tr(lang, "Mostrar todos os formatos"))
+                        .on_hover_text(tr(
+                            lang,
+                            "Lista os modelos de todos os formatos juntos na coluna da direita",
                         ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.toggle_value(&mut r.customizing, tr(lang, "Personalizar modelo..."));
@@ -5797,7 +5928,8 @@ impl App {
                         .id_salt("render_templates_scroll")
                         .max_height(list_h)
                         .show(right, |ui| {
-                            let show_all_fmts = !query.is_empty() || r.only_favorites;
+                            let show_all_fmts =
+                                r.show_all_formats || !query.is_empty() || r.only_favorites;
                             let matching: Vec<&TemplateView> = views
                                 .iter()
                                 .filter(|t| show_all_fmts || t.format == r.format)
@@ -6309,6 +6441,11 @@ impl App {
                 });
             });
 
+        if let Some(dir) = open_dest_folder {
+            if let Err(e) = crate::crash_report::open_folder(&dir) {
+                self.set_status(e);
+            }
+        }
         if cancel_btn {
             open = false;
         }
@@ -7118,7 +7255,7 @@ impl App {
         });
 
         if let Some(tid) = live_theme {
-            self.set_theme(ctx, tid, false);
+            self.preview_theme_overrides(ctx, tid, &draft.theme_overrides);
         }
         if let Some(new_lang) = live_language {
             self.apply_language(Some(ctx), new_lang, false);
@@ -7282,8 +7419,8 @@ impl App {
                 false,
             );
         }
-        if next_theme != self.theme_id {
-            self.set_theme(ctx, next_theme, false);
+        if next_theme != self.theme_id || draft.theme_overrides != prev.theme_overrides {
+            self.preview_theme_overrides(ctx, next_theme, &draft.theme_overrides);
         }
 
         let next_lang = draft.lang();
@@ -8342,6 +8479,281 @@ fn prefs_appearance(
     });
 
     let inner_lw = inner_label_w(cx.label_w);
+    prefs_group_box(ui, cx.theme, tr(lang, "Personalizar tema do VEGAS"), |ui| {
+        let base_pal = crate::theme::palette(active_theme);
+        if active_theme.is_high_contrast() {
+            ui.label(
+                egui::RichText::new(tr(
+                    lang,
+                    "Temas de Alto Contraste AAA mantêm a paleta fixa para garantir contraste >= 7:1.",
+                ))
+                .small()
+                .color(cx.theme.text_muted),
+            );
+        } else {
+            let mut ov_changed = false;
+            prefs_row(ui, inner_lw, tr(lang, "Brilho da interface:"), |ui| {
+                if ui
+                    .add(
+                        egui::Slider::new(
+                            &mut draft.theme_overrides.brightness_pct,
+                            neoveg_common::ThemeOverrides::MIN_BRIGHTNESS
+                                ..=neoveg_common::ThemeOverrides::MAX_BRIGHTNESS,
+                        )
+                        .suffix(" %"),
+                    )
+                    .changed()
+                {
+                    ov_changed = true;
+                }
+            });
+            prefs_row(ui, inner_lw, tr(lang, "Arredondamento:"), |ui| {
+                let mut r_val = draft
+                    .theme_overrides
+                    .corner_radius
+                    .unwrap_or(if base_pal.classic_bevel { 0 } else { 2 });
+                if ui
+                    .add(
+                        egui::Slider::new(
+                            &mut r_val,
+                            0..=neoveg_common::ThemeOverrides::MAX_CORNER_RADIUS,
+                        )
+                        .suffix(" px"),
+                    )
+                    .changed()
+                {
+                    draft.theme_overrides.corner_radius = Some(r_val);
+                    ov_changed = true;
+                }
+                let mut bevel = draft
+                    .theme_overrides
+                    .classic_bevel
+                    .unwrap_or(base_pal.classic_bevel);
+                if ui
+                    .checkbox(&mut bevel, tr(lang, "Chanfros 3D clássicos"))
+                    .changed()
+                {
+                    draft.theme_overrides.classic_bevel = Some(bevel);
+                    ov_changed = true;
+                }
+            });
+
+            egui::CollapsingHeader::new(tr(lang, "Cores personalizadas do tema"))
+                .id_salt("prefs_theme_custom_colors")
+                .default_open(!draft.theme_overrides.is_empty())
+                .show(ui, |ui| {
+                    let mut color_item =
+                        |ui: &mut egui::Ui,
+                         lbl: &str,
+                         slot: &mut Option<[u8; 3]>,
+                         def: egui::Color32| {
+                            let before = *slot;
+                            prefs_row(ui, inner_lw, tr(lang, lbl), |ui| {
+                                display_color_row(ui, lang, slot, rgb_of(def));
+                            });
+                            if *slot != before {
+                                ov_changed = true;
+                            }
+                        };
+                    color_item(
+                        ui,
+                        "Fundo dos painéis:",
+                        &mut draft.theme_overrides.panel_fill,
+                        base_pal.panel_fill,
+                    );
+                    color_item(
+                        ui,
+                        "Fundo das janelas:",
+                        &mut draft.theme_overrides.window_fill,
+                        base_pal.window_fill,
+                    );
+                    color_item(
+                        ui,
+                        "Fundo dos botões/controles:",
+                        &mut draft.theme_overrides.widget_bg,
+                        base_pal.widget_bg,
+                    );
+                    color_item(
+                        ui,
+                        "Cor de destaque (Accent):",
+                        &mut draft.theme_overrides.accent,
+                        base_pal.accent,
+                    );
+                    color_item(
+                        ui,
+                        "Cor de seleção:",
+                        &mut draft.theme_overrides.selection_bg,
+                        base_pal.selection_bg,
+                    );
+                    color_item(
+                        ui,
+                        "Texto principal:",
+                        &mut draft.theme_overrides.text_primary,
+                        base_pal.text_primary,
+                    );
+                    color_item(
+                        ui,
+                        "Bordas:",
+                        &mut draft.theme_overrides.border,
+                        base_pal.border,
+                    );
+                    color_item(
+                        ui,
+                        "Fundo da timeline:",
+                        &mut draft.theme_overrides.tl_bg,
+                        base_pal.tl_bg,
+                    );
+                    color_item(
+                        ui,
+                        "Régua de tempo (SMPTE):",
+                        &mut draft.theme_overrides.tl_ruler_bg,
+                        base_pal.tl_ruler_bg,
+                    );
+                    color_item(
+                        ui,
+                        "Cursor (Playhead):",
+                        &mut draft.theme_overrides.tl_playhead,
+                        base_pal.tl_playhead_edit,
+                    );
+                    color_item(
+                        ui,
+                        "Fundo da Prévia de Vídeo:",
+                        &mut draft.theme_overrides.tl_preview_bg,
+                        base_pal.tl_preview_bg,
+                    );
+                });
+
+            // Salvar e carregar temas personalizados do usuário
+            let name_id = egui::Id::new("prefs_custom_theme_name");
+            let mut preset_name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut preset_name)
+                        .hint_text(tr(lang, "Nome do tema personalizado..."))
+                        .desired_width(180.0),
+                );
+                if ui
+                    .add_enabled(
+                        !preset_name.trim().is_empty(),
+                        egui::Button::new(tr(lang, "Salvar tema")),
+                    )
+                    .clicked()
+                {
+                    let clean = preset_name.trim().to_string();
+                    let entry = neoveg_common::CustomThemePreset {
+                        name: clean.clone(),
+                        base_theme: draft.theme.clone(),
+                        overrides: draft.theme_overrides.clone(),
+                    };
+                    if let Some(pos) = draft
+                        .custom_themes
+                        .iter()
+                        .position(|c| c.name.eq_ignore_ascii_case(&clean))
+                    {
+                        draft.custom_themes[pos] = entry;
+                    } else if draft.custom_themes.len() < neoveg_common::prefs::MAX_CUSTOM_THEMES {
+                        draft.custom_themes.push(entry);
+                    }
+                    preset_name.clear();
+                }
+                if !draft.theme_overrides.is_empty()
+                    && ui.button(tr(lang, "Restaurar tema base")).clicked()
+                {
+                    draft.theme_overrides = neoveg_common::ThemeOverrides::default();
+                    ov_changed = true;
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(name_id, preset_name));
+
+            if !draft.custom_themes.is_empty() {
+                let mut apply_idx: Option<usize> = None;
+                let mut remove_idx: Option<usize> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(tr(lang, "Temas salvos:")).small());
+                    for (ci, ct) in draft.custom_themes.iter().enumerate() {
+                        if ui.small_button(&ct.name).clicked() {
+                            apply_idx = Some(ci);
+                        }
+                        if ui
+                            .small_button("×")
+                            .on_hover_text(tr(lang, "Excluir tema personalizado"))
+                            .clicked()
+                        {
+                            remove_idx = Some(ci);
+                        }
+                    }
+                });
+                if let Some(ci) = apply_idx {
+                    if let Some(ct) = draft.custom_themes.get(ci).cloned() {
+                        draft.theme = ct.base_theme;
+                        draft.theme_overrides = ct.overrides;
+                        active_theme = ThemeId::from_pref(&draft.theme);
+                        ov_changed = true;
+                    }
+                }
+                if let Some(ci) = remove_idx {
+                    if ci < draft.custom_themes.len() {
+                        draft.custom_themes.remove(ci);
+                    }
+                }
+            }
+            if ov_changed {
+                *act.live_theme = Some(active_theme);
+            }
+        }
+    });
+    prefs_group_box(ui, cx.theme, tr(lang, "Botões e ícones (VEGAS)"), |ui| {
+        let cur_style = draft.display.icon_style;
+        let resolved_style = cur_style.resolve_for(draft.edit_layout.layout_type, &draft.theme);
+        ui.horizontal_wrapped(|ui| {
+            for st in neoveg_common::IconStyle::VEGAS_PRIMARY {
+                ui.radio_value(&mut draft.display.icon_style, st, st.label_in(lang));
+            }
+        });
+        if cur_style == neoveg_common::IconStyle::Auto {
+            let resolved_lbl = resolved_style.label_in(lang);
+            ui.label(
+                egui::RichText::new(tr_args(
+                    lang,
+                    "Estilo ativo neste tema e layout: {style}",
+                    &[("style", &resolved_lbl)],
+                ))
+                .small()
+                .color(cx.theme.text_muted),
+            );
+        }
+        // Prévia ao vivo dos botões com o estilo selecionado
+        let prev_code = icons::current_icon_style_code();
+        icons::set_icon_style(resolved_style);
+        let preview_theme = crate::theme::palette_with_overrides(
+            ThemeId::from_pref(&draft.theme),
+            &draft.theme_overrides,
+        );
+        egui::Frame::new()
+            .fill(preview_theme.panel_fill)
+            .stroke(Stroke::new(1.0_f32, preview_theme.border))
+            .corner_radius(3.0)
+            .inner_margin(egui::Margin::symmetric(6, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for (ic, active) in [
+                        (Icon::NewFile, false),
+                        (Icon::OpenFolder, false),
+                        (Icon::SaveDisk, false),
+                        (Icon::Cut, false),
+                        (Icon::Split, false),
+                        (Icon::Play, true),
+                        (Icon::RecordDot, false),
+                        (Icon::FxSparkle, false),
+                        (Icon::ColorWheels, false),
+                    ] {
+                        let _ = icons::icon_button(ui, ic, None, active, true, &preview_theme);
+                    }
+                });
+            });
+        icons::restore_icon_style_code(prev_code);
+    });
     prefs_group_box(ui, cx.theme, tr(lang, "Fluxo de trabalho"), |ui| {
         for mode in neoveg_common::WorkflowMode::ALL {
             ui.radio_value(&mut draft.workflow_mode, mode, mode.label_in(lang));

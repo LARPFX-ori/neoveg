@@ -189,6 +189,75 @@ impl crate::App {
                                             {
                                                 remove_idx = Some(idx);
                                             }
+                                            ui.menu_button("…", |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(tr(lang, "Cor da nota"))
+                                                        .small()
+                                                        .strong(),
+                                                );
+                                                ui.horizontal(|ui| {
+                                                    const NOTE_PALETTE: [[u8; 3]; 6] = [
+                                                        [66, 138, 204],
+                                                        [76, 175, 80],
+                                                        [230, 162, 46],
+                                                        [214, 78, 78],
+                                                        [156, 102, 204],
+                                                        [120, 128, 138],
+                                                    ];
+                                                    for c in NOTE_PALETTE {
+                                                        let col = Color32::from_rgb(c[0], c[1], c[2]);
+                                                        let (r, resp) = ui.allocate_exact_size(
+                                                            egui::vec2(16.0, 16.0),
+                                                            egui::Sense::click(),
+                                                        );
+                                                        ui.painter().rect_filled(r, 2.0, col);
+                                                        if resp.clicked() {
+                                                            self.project.project_notes[idx].color = c;
+                                                            mutated = true;
+                                                            ui.close_menu();
+                                                        }
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label(tr(lang, "Personalizada:"));
+                                                    if ui
+                                                        .color_edit_button_srgb(
+                                                            &mut self.project.project_notes[idx]
+                                                                .color,
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        mutated = true;
+                                                    }
+                                                });
+                                                ui.separator();
+                                                if ui
+                                                    .button(tr(
+                                                        lang,
+                                                        "Atualizar timecode para o cursor",
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    self.project.project_notes[idx].timecode =
+                                                        Some(cursor);
+                                                    mutated = true;
+                                                    ui.close_menu();
+                                                }
+                                                if tc_opt.is_some()
+                                                    && ui
+                                                        .button(tr(lang, "Remover timecode"))
+                                                        .clicked()
+                                                {
+                                                    self.project.project_notes[idx].timecode = None;
+                                                    mutated = true;
+                                                    ui.close_menu();
+                                                }
+                                            })
+                                            .response
+                                            .on_hover_text(tr(
+                                                lang,
+                                                "Mais opções da nota (cor, timecode)",
+                                            ));
                                             let res_tip = if resolved {
                                                 tr(lang, "Marcar nota como não resolvida")
                                             } else {

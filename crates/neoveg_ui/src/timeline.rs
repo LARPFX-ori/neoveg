@@ -99,7 +99,89 @@ enum Zone {
     OpacityHandle,
     FxButton,
     PanCropButton,
+    GenMediaButton,
+    MuteButton,
+    LockButton,
+    LoopButton,
+    FreezeFrameButton,
+    VelocityButton,
+    NormalizeButton,
+    InvertPhaseButton,
     MoreButton,
+}
+
+/// Retângulos dos botões desenhados diretamente no evento (canto inferior direito).
+#[derive(Clone, Copy, Debug, Default)]
+struct EventButtonRects {
+    more: Option<Rect>,
+    fx: Option<Rect>,
+    pan_crop: Option<Rect>,
+    gen_media: Option<Rect>,
+    mute: Option<Rect>,
+    lock: Option<Rect>,
+    looped: Option<Rect>,
+    freeze_frame: Option<Rect>,
+    velocity: Option<Rect>,
+    normalize: Option<Rect>,
+    invert_phase: Option<Rect>,
+}
+
+impl EventButtonRects {
+    fn all_rects(&self) -> [Option<Rect>; 11] {
+        [
+            self.more,
+            self.fx,
+            self.pan_crop,
+            self.gen_media,
+            self.mute,
+            self.lock,
+            self.looped,
+            self.freeze_frame,
+            self.velocity,
+            self.normalize,
+            self.invert_phase,
+        ]
+    }
+
+    fn hit(&self, pos: Pos2) -> Option<Zone> {
+        let checks = [
+            (self.more, Zone::MoreButton),
+            (self.fx, Zone::FxButton),
+            (self.pan_crop, Zone::PanCropButton),
+            (self.gen_media, Zone::GenMediaButton),
+            (self.mute, Zone::MuteButton),
+            (self.lock, Zone::LockButton),
+            (self.looped, Zone::LoopButton),
+            (self.freeze_frame, Zone::FreezeFrameButton),
+            (self.velocity, Zone::VelocityButton),
+            (self.normalize, Zone::NormalizeButton),
+            (self.invert_phase, Zone::InvertPhaseButton),
+        ];
+        checks
+            .into_iter()
+            .find_map(|(r, z)| r.filter(|b| b.contains(pos)).map(|_| z))
+    }
+
+    fn cluster(&self) -> Option<Rect> {
+        self.all_rects().into_iter().flatten().reduce(Rect::union)
+    }
+}
+
+fn is_event_button_zone(z: Zone) -> bool {
+    matches!(
+        z,
+        Zone::FxButton
+            | Zone::PanCropButton
+            | Zone::GenMediaButton
+            | Zone::MuteButton
+            | Zone::LockButton
+            | Zone::LoopButton
+            | Zone::FreezeFrameButton
+            | Zone::VelocityButton
+            | Zone::NormalizeButton
+            | Zone::InvertPhaseButton
+            | Zone::MoreButton
+    )
 }
 
 #[derive(Clone, Debug, Default)]
@@ -293,6 +375,10 @@ pub struct TimelineState {
     drop_hint: Option<(usize, Ticks)>,
     /// Menu de contexto aberto ao soltar mídia com botão direito.
     pub drop_context_menu: Option<DropContextMenuState>,
+    /// Menu rápido aberto pelo botão `…` (*More*) de um evento na timeline.
+    pub event_more_menu: Option<(Id, Pos2)>,
+    /// Menu rápido aberto pelo botão *Propriedades da Transição* no crossfade.
+    pub transition_btn_menu: Option<(usize, Id, Id, Pos2)>,
     /// Trilhas com a área de quadros-chave recolhida (estado de exibição).
     pub kf_collapsed: HashSet<Id>,
     /// Efeitos de trilha com as curvas de parâmetros expandidas na timeline.
@@ -348,6 +434,8 @@ impl Default for TimelineState {
             snap_line: None,
             drop_hint: None,
             drop_context_menu: None,
+            event_more_menu: None,
+            transition_btn_menu: None,
             kf_collapsed: HashSet::new(),
             kf_fx_expanded: HashSet::new(),
             render_bar: None,
@@ -1034,8 +1122,12 @@ impl App {
                 if b.fx {
                     w += 30.0;
                 }
-                // Selo de automação (Off/Read/Touch/Latch)
-                w += 42.0;
+                if b.automation {
+                    w += 42.0;
+                }
+                if b.lock {
+                    w += 24.0;
+                }
                 if is_video {
                     if b.track_motion {
                         w += 24.0;
@@ -1043,8 +1135,20 @@ impl App {
                     if b.compositing_child {
                         w += 24.0;
                     }
+                    if b.bypass_motion_blur {
+                        w += 24.0;
+                    }
+                    if b.expand_layers {
+                        w += 24.0;
+                    }
+                    if b.parent_motion {
+                        w += 24.0;
+                    }
                 } else {
                     if b.record_arm {
+                        w += 24.0;
+                    }
+                    if b.record_input {
                         w += 24.0;
                     }
                     if b.phase {
@@ -1126,13 +1230,25 @@ impl App {
         list.iter().any(|k| k == key)
     }
 
-    fn event_buttons(
-        &self,
-        r: &Rect,
-        is_video: bool,
-    ) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+    fn event_extra_button_shown(&self, is_video: bool, key: &str) -> bool {
+        let list = if is_video {
+            &self.prefs.event_extra_buttons_video
+        } else {
+            &self.prefs.event_extra_buttons_audio
+        };
+        list.iter().any(|k| k == key)
+    }
+
+    fn event_is_generated(&self, e: &Event) -> bool {
+        self.project
+            .media(e.media_id)
+            .is_some_and(|m| matches!(m.source, MediaSource::Generated(_)))
+    }
+
+    fn event_buttons(&self, r: &Rect, is_video: bool, e: &Event) -> EventButtonRects {
+        let mut out = EventButtonRects::default();
         if r.width() < 54.0 {
-            return (None, None, None);
+            return out;
         }
         // No layout VEGAS Pro, os botões do evento ficam no canto inferior direito
         // quando a faixa tem altura confortável, recuando para o topo em faixas mínimas.
@@ -1141,31 +1257,66 @@ impl App {
         } else {
             r.top() + 2.0
         };
+        let min_left = r.left() + 4.0;
         let mut rx = r.right() - 4.0;
-        let more = if r.width() >= 54.0 {
-            rx -= 14.0;
-            let b = Rect::from_min_size(pos2(rx, y), vec2(14.0, 13.0));
+        let mut alloc = |w: f32| -> Option<Rect> {
+            if rx - w < min_left {
+                return None;
+            }
+            rx -= w;
+            let b = Rect::from_min_size(pos2(rx, y), vec2(w, 13.0));
             rx -= 2.0;
             Some(b)
-        } else {
-            None
         };
-        let fx = if !self.event_button_hidden(is_video, "fx") && r.width() >= 70.0 {
-            rx -= 16.0;
-            let b = Rect::from_min_size(pos2(rx, y), vec2(16.0, 13.0));
-            rx -= 2.0;
-            Some(b)
-        } else {
-            None
-        };
-        let pc = if is_video && !self.event_button_hidden(is_video, "pan_crop") && r.width() >= 88.0
+        out.more = alloc(14.0);
+        if !self.event_button_hidden(is_video, "fx") && r.width() >= 70.0 {
+            out.fx = alloc(16.0);
+        }
+        if is_video && !self.event_button_hidden(is_video, "pan_crop") && r.width() >= 88.0 {
+            out.pan_crop = alloc(16.0);
+        }
+        if is_video
+            && self.event_is_generated(e)
+            && !self.event_button_hidden(is_video, "gen_media")
         {
-            rx -= 16.0;
-            Some(Rect::from_min_size(pos2(rx, y), vec2(16.0, 13.0)))
+            out.gen_media = alloc(16.0);
+        }
+        if self.event_extra_button_shown(is_video, "mute") {
+            out.mute = alloc(15.0);
+        }
+        if self.event_extra_button_shown(is_video, "lock") {
+            out.lock = alloc(15.0);
+        }
+        if self.event_extra_button_shown(is_video, "loop") {
+            out.looped = alloc(15.0);
+        }
+        if is_video {
+            if self.event_extra_button_shown(true, "freeze_frame") {
+                out.freeze_frame = alloc(15.0);
+            }
+            if self.event_extra_button_shown(true, "velocity") {
+                out.velocity = alloc(15.0);
+            }
         } else {
-            None
-        };
-        (fx, pc, more)
+            if self.event_extra_button_shown(false, "normalize") {
+                out.normalize = alloc(15.0);
+            }
+            if self.event_extra_button_shown(false, "invert_phase") {
+                out.invert_phase = alloc(15.0);
+            }
+        }
+        out
+    }
+
+    /// Retângulo do botão *Propriedades da Transição* no canto superior direito da zona de crossfade.
+    fn crossfade_transition_btn_rect(&self, xr: Rect) -> Option<Rect> {
+        if xr.width() < 20.0 || xr.height() < 18.0 {
+            return None;
+        }
+        Some(Rect::from_min_size(
+            pos2(xr.right() - 16.0, xr.top() + 2.0),
+            vec2(14.0, 13.0),
+        ))
     }
 
     fn hit_crossfade(
@@ -1214,15 +1365,9 @@ impl App {
                 if !hit_rect.contains(pos) {
                     continue;
                 }
-                let (fxb, pcb, moreb) = self.event_buttons(&r, track.kind == TrackKind::Video);
-                if moreb.map(|b| b.contains(pos)).unwrap_or(false) {
-                    return Some((ti, ei, Zone::MoreButton));
-                }
-                if fxb.map(|b| b.contains(pos)).unwrap_or(false) {
-                    return Some((ti, ei, Zone::FxButton));
-                }
-                if pcb.map(|b| b.contains(pos)).unwrap_or(false) {
-                    return Some((ti, ei, Zone::PanCropButton));
+                let btns = self.event_buttons(&r, track.kind == TrackKind::Video, e);
+                if let Some(z) = btns.hit(pos) {
+                    return Some((ti, ei, z));
                 }
                 let fi_x = r.left() + (e.fade_in.len.as_secs_f64() as f32 * self.tl.px_per_sec);
                 let fo_x = r.right() - (e.fade_out.len.as_secs_f64() as f32 * self.tl.px_per_sec);
@@ -1573,6 +1718,8 @@ impl App {
         self.draw_cursors(ui, top.union(lanes));
         self.rename_popup(ui);
         self.show_drop_context_menu(ui);
+        self.show_event_more_menu(ui);
+        self.show_transition_btn_menu(ui);
     }
 
     fn effective_box_rect(&self, raw: Rect, lanes: Rect) -> Rect {
@@ -3632,6 +3779,189 @@ impl App {
         }
     }
 
+    /// Menu rápido aberto pelo botão `…` (*More*) de um evento na timeline (VEGAS Pro v15–2026):
+    /// lista todos os botões do evento (inclusive ocultos) + *Editar conjunto de botões visíveis...*.
+    fn show_event_more_menu(&mut self, ui: &mut egui::Ui) {
+        let Some((ev_id, pos)) = self.tl.event_more_menu else {
+            return;
+        };
+        let Some((ti, ei)) = self.project.find_event(ev_id) else {
+            self.tl.event_more_menu = None;
+            return;
+        };
+        let is_video = self.project.tracks[ti].kind == TrackKind::Video;
+        let ev = self.project.tracks[ti].events[ei].clone();
+        let is_gen = self.event_is_generated(&ev);
+        let has_vel = ev.velocity_envelope().is_some();
+        let lang = self.lang();
+        let mut close = false;
+        let area_resp = egui::Area::new(egui::Id::new("tl_event_more_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(195.0);
+                    if ui.button(tr(lang, "Efeitos do evento (fx)...")).clicked() {
+                        self.open_fx_target(FxTarget::Event(ev_id));
+                        close = true;
+                    }
+                    if is_video && ui.button(tr(lang, "Pan/Crop do evento...")).clicked() {
+                        self.dlg.pan_crop = Some(ev_id);
+                        close = true;
+                    }
+                    if is_video && is_gen && ui.button(tr(lang, "Editar mídia gerada...")).clicked()
+                    {
+                        self.dlg.gen_editor = Some(ev.media_id);
+                        close = true;
+                    }
+                    ui.separator();
+                    if ui
+                        .selectable_label(ev.mute, tr(lang, "Silenciar evento (Mudo)"))
+                        .clicked()
+                    {
+                        self.checkpoint();
+                        if let Some(e) = self.project.event_mut(ev_id) {
+                            e.mute = !e.mute;
+                        }
+                        self.changed();
+                        close = true;
+                    }
+                    if ui
+                        .selectable_label(ev.locked, tr(lang, "Travar evento (Lock)"))
+                        .clicked()
+                    {
+                        self.checkpoint();
+                        if let Some(e) = self.project.event_mut(ev_id) {
+                            e.locked = !e.locked;
+                        }
+                        self.changed();
+                        close = true;
+                    }
+                    if ui
+                        .selectable_label(ev.looped, tr(lang, "Loop do evento"))
+                        .clicked()
+                    {
+                        self.checkpoint();
+                        if let Some(e) = self.project.event_mut(ev_id) {
+                            e.looped = !e.looped;
+                        }
+                        self.changed();
+                        close = true;
+                    }
+                    if is_video {
+                        if ui
+                            .button(tr(lang, "Congelar quadro no cursor (Freeze Frame)"))
+                            .clicked()
+                        {
+                            self.sel_events.clear();
+                            self.sel_events.insert(ev_id);
+                            self.freeze_frame();
+                            close = true;
+                        }
+                        if ui
+                            .selectable_label(has_vel, tr(lang, "Envelope de velocidade"))
+                            .clicked()
+                        {
+                            self.sel_events.clear();
+                            self.sel_events.insert(ev_id);
+                            self.session.toggle_velocity_envelope_selected();
+                            self.sync_after_session();
+                            close = true;
+                        }
+                    } else {
+                        if ui.button(tr(lang, "Normalizar áudio")).clicked() {
+                            self.sel_events.clear();
+                            self.sel_events.insert(ev_id);
+                            self.exec_cmd(Some(ui.ctx()), "tools.auto_normalize");
+                            close = true;
+                        }
+                        if ui
+                            .selectable_label(ev.invert_phase, tr(lang, "Inverter fase (Ø)"))
+                            .clicked()
+                        {
+                            self.checkpoint();
+                            if let Some(e) = self.project.event_mut(ev_id) {
+                                e.invert_phase = !e.invert_phase;
+                            }
+                            self.changed();
+                            close = true;
+                        }
+                    }
+                    ui.separator();
+                    if ui
+                        .button(tr(lang, "Editar conjunto de botões visíveis..."))
+                        .clicked()
+                    {
+                        self.event_buttons_dlg_video = Some(is_video);
+                        close = true;
+                    }
+                });
+            });
+        let menu_rect = area_resp.response.rect;
+        if close || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.tl.event_more_menu = None;
+        } else if ui.input(|i| i.pointer.any_pressed()) {
+            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                if !menu_rect.contains(p) {
+                    self.tl.event_more_menu = None;
+                }
+            }
+        }
+    }
+
+    /// Menu aberto pelo botão *Propriedades da Transição* no crossfade da timeline.
+    fn show_transition_btn_menu(&mut self, ui: &mut egui::Ui) {
+        let Some((track_idx, left_id, right_id, pos)) = self.tl.transition_btn_menu else {
+            return;
+        };
+        let lang = self.lang();
+        let mut close = false;
+        let area_resp = egui::Area::new(egui::Id::new("tl_transition_btn_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(185.0);
+                    ui.label(egui::RichText::new(tr(lang, "Propriedades da transição")).strong());
+                    ui.separator();
+                    let cur_tr = self
+                        .project
+                        .event(right_id)
+                        .and_then(|e| e.transition.clone());
+                    if ui
+                        .selectable_label(cur_tr.is_none(), tr(lang, "Dissolver (crossfade)"))
+                        .clicked()
+                    {
+                        self.checkpoint();
+                        if let Some(ev) = self.project.event_mut(right_id) {
+                            ev.transition = None;
+                        }
+                        self.changed();
+                        close = true;
+                    }
+                    ui.separator();
+                    for k in TransitionKind::ALL {
+                        let sel = cur_tr.as_ref().is_some_and(|t| t.kind == k);
+                        if ui.selectable_label(sel, k.name_in(lang)).clicked() {
+                            self.apply_transition(right_id, k);
+                            close = true;
+                        }
+                    }
+                    let _ = (track_idx, left_id);
+                });
+            });
+        let menu_rect = area_resp.response.rect;
+        if close || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.tl.transition_btn_menu = None;
+        } else if ui.input(|i| i.pointer.any_pressed()) {
+            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                if !menu_rect.contains(p) {
+                    self.tl.transition_btn_menu = None;
+                }
+            }
+        }
+    }
+
     // -----------------------------------------------------------------
     // Cabeçalhos de trilha
     // -----------------------------------------------------------------
@@ -3809,10 +4139,19 @@ impl App {
             let lang = self.lang();
             let btns = self.prefs.track_header.get(is_video);
             let mut more: Option<HeaderAction> = None;
-            let (cur_mute, cur_solo, cur_auto, cur_armed) = {
+            let (cur_mute, cur_solo, cur_auto, cur_armed, cur_locked, cur_bypass_mb, cur_in_mon) = {
                 let t = &self.project.tracks[ti];
-                (t.mute, t.solo, t.automation_mode, t.record_armed)
+                (
+                    t.mute,
+                    t.solo,
+                    t.automation_mode,
+                    t.record_armed,
+                    t.locked,
+                    t.bypass_motion_blur,
+                    t.input_monitor,
+                )
             };
+            let cur_layers_exp = self.tl.layers_expanded.contains(&tid);
             let adj = self.project.tracks[ti].is_adjustment();
             let track_icon = if is_folder {
                 Icon::TrackFolder
@@ -3836,6 +4175,13 @@ impl App {
                     *more_out = Some(HeaderAction::Solo);
                     ui.close_menu();
                 }
+                if ui
+                    .selectable_label(cur_locked, tr(lang, "Travar trilha (Lock)"))
+                    .clicked()
+                {
+                    *more_out = Some(HeaderAction::Lock);
+                    ui.close_menu();
+                }
                 if ui.button(tr(lang, "Efeitos da trilha...")).clicked() {
                     *more_out = Some(HeaderAction::Fx);
                     ui.close_menu();
@@ -3847,6 +4193,40 @@ impl App {
                         .clicked()
                 {
                     *more_out = Some(HeaderAction::TrackMotion);
+                    ui.close_menu();
+                }
+                if is_video
+                    && !is_folder
+                    && !adj
+                    && has_children
+                    && ui
+                        .button(tr(lang, "Movimento da trilha pai (Parent Motion)..."))
+                        .clicked()
+                {
+                    *more_out = Some(HeaderAction::ParentTrackMotion);
+                    ui.close_menu();
+                }
+                if is_video
+                    && !is_folder
+                    && !adj
+                    && ui
+                        .selectable_label(cur_bypass_mb, tr(lang, "Ignorar desfoque de movimento"))
+                        .clicked()
+                {
+                    *more_out = Some(HeaderAction::BypassMotionBlur);
+                    ui.close_menu();
+                }
+                if is_video
+                    && !is_folder
+                    && !adj
+                    && ui
+                        .selectable_label(
+                            cur_layers_exp,
+                            tr(lang, "Expandir camadas da trilha (A/B)"),
+                        )
+                        .clicked()
+                {
+                    *more_out = Some(HeaderAction::ExpandLayers);
                     ui.close_menu();
                 }
                 if !is_folder {
@@ -3878,14 +4258,24 @@ impl App {
                     *more_out = Some(HeaderAction::ToggleCompositingChild);
                     ui.close_menu();
                 }
-                if !is_video
-                    && !is_folder
-                    && ui
+                if !is_video && !is_folder {
+                    if ui
                         .selectable_label(cur_armed, tr(lang, "Armar para gravação"))
                         .clicked()
-                {
-                    *more_out = Some(HeaderAction::RecordArm);
-                    ui.close_menu();
+                    {
+                        *more_out = Some(HeaderAction::RecordArm);
+                        ui.close_menu();
+                    }
+                    if ui
+                        .selectable_label(
+                            cur_in_mon,
+                            tr(lang, "Monitoração de entrada (Record Input)"),
+                        )
+                        .clicked()
+                    {
+                        *more_out = Some(HeaderAction::ToggleInputMonitor);
+                        ui.close_menu();
+                    }
                 }
                 if !is_folder {
                     ui.menu_button(format!("Automação ({})", cur_auto.short_label()), |ui| {
@@ -4081,6 +4471,7 @@ impl App {
                     ui.label(egui::RichText::new("↳").small().weak())
                         .on_hover_text(tr(lang, "Filha vinculada à trilha/pasta pai"));
                 }
+                let hdr_theme = self.theme.clone();
                 let t = &mut self.project.tracks[ti];
                 if show_name {
                     let mut btns_w = 0.0_f32;
@@ -4094,13 +4485,33 @@ impl App {
                         if btns.fx && !is_folder {
                             btns_w += 28.0;
                         }
-                        if show_auto_badge && !is_folder {
+                        if btns.lock {
+                            btns_w += 22.0;
+                        }
+                        if show_auto_badge && btns.automation && !is_folder {
                             btns_w += 40.0;
                         }
                         if is_video && btns.track_motion && !is_adjustment && !is_folder {
                             btns_w += 22.0;
                         }
+                        if is_video
+                            && btns.parent_motion
+                            && has_children
+                            && !is_adjustment
+                            && !is_folder
+                        {
+                            btns_w += 22.0;
+                        }
+                        if is_video && btns.bypass_motion_blur && !is_adjustment && !is_folder {
+                            btns_w += 22.0;
+                        }
+                        if is_video && btns.expand_layers && !is_adjustment && !is_folder {
+                            btns_w += 22.0;
+                        }
                         if !is_video && !is_folder && btns.record_arm {
+                            btns_w += 22.0;
+                        }
+                        if !is_video && !is_folder && btns.record_input {
                             btns_w += 22.0;
                         }
                         if !is_video && !is_folder && btns.phase {
@@ -4156,13 +4567,21 @@ impl App {
                 {
                     more = Some(HeaderAction::Fx);
                 }
-                if show_auto_badge && !is_folder {
+                if show_btns
+                    && btns.lock
+                    && icons::small_icon_button(ui, Icon::LockClosed, None, t.locked, &hdr_theme)
+                        .on_hover_text(tr(lang, "Travar trilha (Lock)"))
+                        .clicked()
+                {
+                    more = Some(HeaderAction::Lock);
+                }
+                if show_auto_badge && btns.automation && !is_folder {
                     let auto_mode = t.automation_mode;
                     let badge_txt = if auto_mode.is_write() {
                         egui::RichText::new(auto_mode.short_label())
                             .small()
                             .strong()
-                            .color(self.theme.offline_fg)
+                            .color(hdr_theme.offline_fg)
                     } else {
                         egui::RichText::new(auto_mode.short_label()).small()
                     };
@@ -4182,11 +4601,57 @@ impl App {
                     && btns.track_motion
                     && !is_adjustment
                     && !is_folder
-                    && icons::small_icon_button(ui, Icon::TrackMotion, None, false, &self.theme)
+                    && icons::small_icon_button(ui, Icon::TrackMotion, None, false, &hdr_theme)
                         .on_hover_text(tr(lang, "Movimento da trilha (Track Motion)"))
                         .clicked()
                 {
-                    self.dlg.track_motion = Some(tid);
+                    more = Some(HeaderAction::TrackMotion);
+                }
+                if show_btns
+                    && kind == TrackKind::Video
+                    && btns.parent_motion
+                    && has_children
+                    && !is_adjustment
+                    && !is_folder
+                    && icons::small_icon_button(ui, Icon::TrackMotion, Some("P"), false, &hdr_theme)
+                        .on_hover_text(tr(lang, "Movimento da trilha pai (Parent Track Motion)"))
+                        .clicked()
+                {
+                    more = Some(HeaderAction::ParentTrackMotion);
+                }
+                if show_btns
+                    && kind == TrackKind::Video
+                    && btns.bypass_motion_blur
+                    && !is_adjustment
+                    && !is_folder
+                    && icons::small_icon_button(
+                        ui,
+                        Icon::BypassMotionBlur,
+                        None,
+                        t.bypass_motion_blur,
+                        &hdr_theme,
+                    )
+                    .on_hover_text(tr(lang, "Ignorar desfoque de movimento"))
+                    .clicked()
+                {
+                    more = Some(HeaderAction::BypassMotionBlur);
+                }
+                if show_btns
+                    && kind == TrackKind::Video
+                    && btns.expand_layers
+                    && !is_adjustment
+                    && !is_folder
+                    && icons::small_icon_button(
+                        ui,
+                        Icon::ExpandLayers,
+                        None,
+                        cur_layers_exp,
+                        &hdr_theme,
+                    )
+                    .on_hover_text(tr(lang, "Expandir camadas da trilha (A/B)"))
+                    .clicked()
+                {
+                    more = Some(HeaderAction::ExpandLayers);
                 }
                 if show_btns && kind == TrackKind::Audio && !is_folder && btns.record_arm {
                     let (rec_armed, rec_locked) = {
@@ -4208,6 +4673,67 @@ impl App {
                     {
                         more = Some(HeaderAction::RecordArm);
                     }
+                }
+                if show_btns && kind == TrackKind::Audio && !is_folder && btns.record_input {
+                    let in_mon = self.project.tracks[ti].input_monitor;
+                    let ri_btn =
+                        icons::small_icon_button(ui, Icon::RecordInput, None, in_mon, &self.theme);
+                    let ri_tip = if in_mon {
+                        tr(
+                            lang,
+                            "Entrada de gravação: monitoração ligada (clique para configurar)",
+                        )
+                    } else {
+                        tr(lang, "Entrada de gravação e monitoração (Record Input)")
+                    };
+                    let ri_btn = ri_btn.on_hover_text(ri_tip);
+                    let pop_id = ui.make_persistent_id(("rec_in_pop", tid));
+                    if ri_btn.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(pop_id));
+                    }
+                    let in_buses: Vec<(Id, String)> = self
+                        .project
+                        .input_buses
+                        .iter()
+                        .map(|b| (b.id, b.name.clone()))
+                        .collect();
+                    let cur_in_bus = self.project.tracks[ti].input_bus;
+                    egui::popup::popup_below_widget(
+                        ui,
+                        pop_id,
+                        &ri_btn,
+                        egui::PopupCloseBehavior::CloseOnClick,
+                        |ui| {
+                            ui.set_min_width(175.0);
+                            if ui
+                                .selectable_label(in_mon, tr(lang, "Monitoração de entrada"))
+                                .clicked()
+                            {
+                                more = Some(HeaderAction::ToggleInputMonitor);
+                                ui.memory_mut(|m| m.close_popup());
+                            }
+                            ui.separator();
+                            if ui
+                                .selectable_label(
+                                    cur_in_bus.is_none(),
+                                    tr(lang, "Entrada do sistema (padrão)"),
+                                )
+                                .clicked()
+                            {
+                                more = Some(HeaderAction::SetInputBus(None));
+                                ui.memory_mut(|m| m.close_popup());
+                            }
+                            for (bid, bname) in &in_buses {
+                                if ui
+                                    .selectable_label(cur_in_bus == Some(*bid), bname)
+                                    .clicked()
+                                {
+                                    more = Some(HeaderAction::SetInputBus(Some(*bid)));
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                            }
+                        },
+                    );
                 }
                 if show_btns && kind == TrackKind::Audio && !is_folder && btns.phase {
                     let inverted = self.project.tracks[ti].invert_phase;
@@ -4308,7 +4834,47 @@ impl App {
                     changed_track = true;
                 }
                 Some(HeaderAction::Fx) => self.open_fx_target(FxTarget::Track(tid)),
-                Some(HeaderAction::TrackMotion) => self.dlg.track_motion = Some(tid),
+                Some(HeaderAction::TrackMotion) => {
+                    self.dlg.tm.parent_mode = false;
+                    self.dlg.track_motion = Some(tid);
+                }
+                Some(HeaderAction::ParentTrackMotion) => {
+                    self.dlg.tm.parent_mode = true;
+                    self.dlg.track_motion = Some(tid);
+                }
+                Some(HeaderAction::Lock) => {
+                    let t = &mut self.project.tracks[ti];
+                    t.locked = !t.locked;
+                    want_checkpoint = true;
+                    changed_track = true;
+                }
+                Some(HeaderAction::BypassMotionBlur) => {
+                    if self.project.tracks.get(ti).is_some_and(|t| !t.locked) {
+                        self.checkpoint();
+                        if let Some(t) = self.project.tracks.get_mut(ti) {
+                            t.bypass_motion_blur = !t.bypass_motion_blur;
+                        }
+                        self.changed();
+                    }
+                }
+                Some(HeaderAction::ExpandLayers) => {
+                    if !self.tl.layers_expanded.remove(&tid) {
+                        self.tl.layers_expanded.insert(tid);
+                    }
+                }
+                Some(HeaderAction::ToggleInputMonitor) => {
+                    if let Some(t) = self.project.tracks.get_mut(ti) {
+                        t.input_monitor = !t.input_monitor;
+                        changed_track = true;
+                    }
+                }
+                Some(HeaderAction::SetInputBus(bus_id)) => {
+                    self.checkpoint();
+                    if let Some(t) = self.project.tracks.get_mut(ti) {
+                        t.input_bus = bus_id;
+                    }
+                    self.changed();
+                }
                 Some(HeaderAction::Minimize) => self.toggle_track_height(ti, false),
                 Some(HeaderAction::Maximize) => self.toggle_track_height(ti, true),
                 Some(HeaderAction::ToggleCompositingChild) => {
@@ -4435,50 +5001,54 @@ impl App {
                         }
                         // modo de composição: ícone à direita do Nível que abre a
                         // lista de modos (como no VEGAS Pro)
-                        let cm = icons::small_icon_button(
-                            ui,
-                            Icon::CompositingMode,
-                            None,
-                            false,
-                            &theme_hdr,
-                        );
-                        let cm_label = tr_args(
-                            lang,
-                            "Modo de composição: {mode}",
-                            &[("mode", &t.blend.name_in(lang))],
-                        );
-                        cm.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
-                                true,
-                                cm_label.clone(),
-                            )
-                        });
-                        let cm = cm.on_hover_text(cm_label.clone());
-                        let pop_id = ui.make_persistent_id(("blend_pop", tid));
-                        if cm.clicked() {
-                            ui.memory_mut(|m| m.toggle_popup(pop_id));
-                        }
-                        let before = t.blend;
-                        egui::popup::popup_below_widget(
-                            ui,
-                            pop_id,
-                            &cm,
-                            egui::PopupCloseBehavior::CloseOnClick,
-                            |ui| {
-                                ui.set_min_width(150.0);
-                                for b in BlendMode::ALL {
-                                    if ui.selectable_label(t.blend == b, b.name_in(lang)).clicked()
-                                    {
-                                        t.blend = b;
-                                        changed_track = true;
-                                        ui.memory_mut(|m| m.close_popup());
+                        if btns.compositing_mode {
+                            let cm = icons::small_icon_button(
+                                ui,
+                                Icon::CompositingMode,
+                                None,
+                                false,
+                                &theme_hdr,
+                            );
+                            let cm_label = tr_args(
+                                lang,
+                                "Modo de composição: {mode}",
+                                &[("mode", &t.blend.name_in(lang))],
+                            );
+                            cm.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    cm_label.clone(),
+                                )
+                            });
+                            let cm = cm.on_hover_text(cm_label.clone());
+                            let pop_id = ui.make_persistent_id(("blend_pop", tid));
+                            if cm.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(pop_id));
+                            }
+                            let before = t.blend;
+                            egui::popup::popup_below_widget(
+                                ui,
+                                pop_id,
+                                &cm,
+                                egui::PopupCloseBehavior::CloseOnClick,
+                                |ui| {
+                                    ui.set_min_width(150.0);
+                                    for b in BlendMode::ALL {
+                                        if ui
+                                            .selectable_label(t.blend == b, b.name_in(lang))
+                                            .clicked()
+                                        {
+                                            t.blend = b;
+                                            changed_track = true;
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
                                     }
-                                }
-                            },
-                        );
-                        if t.blend != before {
-                            changed_track = true;
+                                },
+                            );
+                            if t.blend != before {
+                                changed_track = true;
+                            }
                         }
                     }
                 });
@@ -5426,7 +5996,17 @@ impl App {
                                             crate::cursors::NeovegCursor::EnvelopeHand,
                                         );
                                     }
-                                    Zone::FxButton | Zone::PanCropButton | Zone::MoreButton => {
+                                    Zone::FxButton
+                                    | Zone::PanCropButton
+                                    | Zone::GenMediaButton
+                                    | Zone::MuteButton
+                                    | Zone::LockButton
+                                    | Zone::LoopButton
+                                    | Zone::FreezeFrameButton
+                                    | Zone::VelocityButton
+                                    | Zone::NormalizeButton
+                                    | Zone::InvertPhaseButton
+                                    | Zone::MoreButton => {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
                                     Zone::Body => {
@@ -5714,14 +6294,8 @@ impl App {
                     }
                 } else if let Some((ti, ei, zone)) = self.hit_event(p, left, layout) {
                     let id = self.project.tracks[ti].events[ei].id;
-                    let on_ctrl = matches!(
-                        zone,
-                        Zone::FxButton
-                            | Zone::PanCropButton
-                            | Zone::MoreButton
-                            | Zone::FadeIn
-                            | Zone::FadeOut
-                    );
+                    let on_ctrl =
+                        is_event_button_zone(zone) || matches!(zone, Zone::FadeIn | Zone::FadeOut);
                     if !on_ctrl {
                         if let Some((xti, xf)) = self.hit_crossfade(p, left, layout) {
                             if !self.sel_events.contains(&xf.left_id)
@@ -6092,7 +6666,17 @@ impl App {
                         orig,
                     };
                 }
-                Zone::FxButton | Zone::PanCropButton | Zone::MoreButton => {}
+                Zone::FxButton
+                | Zone::PanCropButton
+                | Zone::GenMediaButton
+                | Zone::MuteButton
+                | Zone::LockButton
+                | Zone::LoopButton
+                | Zone::FreezeFrameButton
+                | Zone::VelocityButton
+                | Zone::NormalizeButton
+                | Zone::InvertPhaseButton
+                | Zone::MoreButton => {}
                 Zone::Body => {
                     let mode = self.session.edit_mode;
                     if mode == EditMode::SplitTrim || (mods.command && mods.alt && mods.shift) {
@@ -6904,6 +7488,28 @@ impl App {
         if let Some(ti) = self.track_at(p.y, &rows.track_spans) {
             self.sel_track = Some(ti);
         }
+        // Botão *Propriedades da Transição* na zona de crossfade com transição aplicada
+        if let Some((xti, xf)) = self.hit_crossfade(p, left, layout) {
+            if xf.active {
+                let (y0, h) = layout[xti];
+                let xr = Rect::from_min_max(
+                    pos2(self.tl.t2x(xf.start, left), y0 + 1.0),
+                    pos2(self.tl.t2x(xf.end, left), y0 + h - 1.0),
+                );
+                let has_tr = self
+                    .project
+                    .event(xf.right_id)
+                    .is_some_and(|e| e.transition.is_some());
+                if has_tr
+                    && self
+                        .crossfade_transition_btn_rect(xr)
+                        .is_some_and(|b| b.contains(p))
+                {
+                    self.tl.transition_btn_menu = Some((xti, xf.left_id, xf.right_id, p));
+                    return;
+                }
+            }
+        }
         if let Some((ti, ei, zone)) = self.hit_event(p, left, layout) {
             let id = self.project.tracks[ti].events[ei].id;
             if self.session.edit_tool == EditTool::Normal
@@ -6924,9 +7530,64 @@ impl App {
                     self.dlg.pan_crop = Some(id);
                     return;
                 }
+                Zone::GenMediaButton => {
+                    let mid = self.project.tracks[ti].events[ei].media_id;
+                    self.dlg.gen_editor = Some(mid);
+                    return;
+                }
+                Zone::MuteButton => {
+                    self.checkpoint();
+                    if let Some(e) = self.project.event_mut(id) {
+                        e.mute = !e.mute;
+                    }
+                    self.changed();
+                    return;
+                }
+                Zone::LockButton => {
+                    self.checkpoint();
+                    if let Some(e) = self.project.event_mut(id) {
+                        e.locked = !e.locked;
+                    }
+                    self.changed();
+                    return;
+                }
+                Zone::LoopButton => {
+                    self.checkpoint();
+                    if let Some(e) = self.project.event_mut(id) {
+                        e.looped = !e.looped;
+                    }
+                    self.changed();
+                    return;
+                }
+                Zone::FreezeFrameButton => {
+                    self.sel_events.clear();
+                    self.sel_events.insert(id);
+                    self.freeze_frame();
+                    return;
+                }
+                Zone::VelocityButton => {
+                    self.sel_events.clear();
+                    self.sel_events.insert(id);
+                    self.session.toggle_velocity_envelope_selected();
+                    self.sync_after_session();
+                    return;
+                }
+                Zone::NormalizeButton => {
+                    self.sel_events.clear();
+                    self.sel_events.insert(id);
+                    self.exec_cmd(None, "tools.auto_normalize");
+                    return;
+                }
+                Zone::InvertPhaseButton => {
+                    self.checkpoint();
+                    if let Some(e) = self.project.event_mut(id) {
+                        e.invert_phase = !e.invert_phase;
+                    }
+                    self.changed();
+                    return;
+                }
                 Zone::MoreButton => {
-                    self.event_buttons_dlg_video =
-                        Some(self.project.tracks[ti].kind == TrackKind::Video);
+                    self.tl.event_more_menu = Some((id, p));
                     return;
                 }
                 _ => {}
@@ -8574,11 +9235,12 @@ impl App {
                     label = format!("[{}] {}", tr.kind.name(), label);
                 }
                 let is_video_track = track.kind == TrackKind::Video;
-                let (fxb, pcb, moreb) = self.event_buttons(&r, is_video_track);
+                let ev_btns = self.event_buttons(&r, is_video_track, e);
                 let top_btns_w = if r.height() >= 34.0 {
                     4.0
                 } else {
-                    let min_x = [fxb, pcb, moreb]
+                    let min_x = ev_btns
+                        .all_rects()
                         .into_iter()
                         .flatten()
                         .map(|b| b.left())
@@ -8665,7 +9327,7 @@ impl App {
                     Color32::from_rgba_unmultiplied(22, 24, 28, 205)
                 };
                 let btn_muted = crate::theme::contrast_on(btn_bg).gamma_multiply(0.82);
-                if let Some(cluster) = [fxb, pcb, moreb].into_iter().flatten().reduce(Rect::union) {
+                if let Some(cluster) = ev_btns.cluster() {
                     let tray = cluster.expand2(vec2(2.0, 1.5));
                     painter.rect_filled(
                         tray,
@@ -8679,41 +9341,108 @@ impl App {
                         StrokeKind::Inside,
                     );
                 }
-                if let Some(b) = fxb {
-                    let col = if e.fx.is_empty() {
+                let paint_ev_icon_btn = |b: Rect, icon: Icon, active: bool, active_col: Color32| {
+                    let col = if !active {
                         btn_muted
                     } else if self.theme.high_contrast {
                         self.theme.accent
                     } else {
-                        Color32::from_rgb(120, 230, 130)
+                        active_col
+                    };
+                    painter.rect_filled(b, 2.0, btn_bg);
+                    painter.rect_stroke(b, 2.0, Stroke::new(1.0_f32, col), StrokeKind::Inside);
+                    let mut it = ev_icon_theme.clone();
+                    it.text_primary = col;
+                    it.text_muted = col;
+                    icons::paint(&painter, b.shrink(1.5), icon, &it, active);
+                };
+                let paint_ev_text_btn = |b: Rect, txt: &str, active: bool, active_col: Color32| {
+                    let col = if !active {
+                        btn_muted
+                    } else if self.theme.high_contrast {
+                        self.theme.accent
+                    } else {
+                        active_col
                     };
                     painter.rect_filled(b, 2.0, btn_bg);
                     painter.rect_stroke(b, 2.0, Stroke::new(1.0_f32, col), StrokeKind::Inside);
                     painter.text(
                         b.center(),
                         Align2::CENTER_CENTER,
-                        "fx",
+                        txt,
                         FontId::proportional(9.0),
                         col,
                     );
+                };
+                if let Some(b) = ev_btns.fx {
+                    paint_ev_text_btn(b, "fx", !e.fx.is_empty(), Color32::from_rgb(120, 230, 130));
                 }
-                if let Some(b) = pcb {
+                if let Some(b) = ev_btns.pan_crop {
                     let active = !e.pan_crop.is_identity() || e.pan_crop.keys.len() > 1;
-                    let col = if !active {
-                        btn_muted
-                    } else if self.theme.high_contrast {
-                        self.theme.accent
-                    } else {
-                        Color32::from_rgb(115, 200, 255)
-                    };
-                    painter.rect_filled(b, 2.0, btn_bg);
-                    painter.rect_stroke(b, 2.0, Stroke::new(1.0_f32, col), StrokeKind::Inside);
-                    let mut pc_theme = ev_icon_theme.clone();
-                    pc_theme.text_primary = col;
-                    pc_theme.text_muted = col;
-                    icons::paint(&painter, b.shrink(1.5), Icon::PanCrop, &pc_theme, active);
+                    paint_ev_icon_btn(b, Icon::PanCrop, active, Color32::from_rgb(115, 200, 255));
                 }
-                if let Some(b) = moreb {
+                if let Some(b) = ev_btns.gen_media {
+                    paint_ev_icon_btn(
+                        b,
+                        Icon::GeneratorFrame,
+                        true,
+                        Color32::from_rgb(245, 200, 90),
+                    );
+                }
+                if let Some(b) = ev_btns.mute {
+                    paint_ev_text_btn(b, "M", e.mute, Color32::from_rgb(240, 100, 100));
+                }
+                if let Some(b) = ev_btns.lock {
+                    paint_ev_icon_btn(
+                        b,
+                        Icon::LockClosed,
+                        e.locked,
+                        Color32::from_rgb(245, 195, 80),
+                    );
+                }
+                if let Some(b) = ev_btns.looped {
+                    paint_ev_icon_btn(
+                        b,
+                        Icon::LoopPlayback,
+                        e.looped,
+                        Color32::from_rgb(115, 200, 255),
+                    );
+                }
+                if let Some(b) = ev_btns.freeze_frame {
+                    paint_ev_icon_btn(
+                        b,
+                        Icon::FreezeFrame,
+                        false,
+                        Color32::from_rgb(130, 215, 245),
+                    );
+                }
+                if let Some(b) = ev_btns.velocity {
+                    let has_vel = e.velocity_envelope().is_some();
+                    paint_ev_icon_btn(
+                        b,
+                        Icon::VelocityEnvelope,
+                        has_vel,
+                        Color32::from_rgb(100, 230, 130),
+                    );
+                }
+                if let Some(b) = ev_btns.normalize {
+                    let norm_on = e.gain_db.abs() > 0.05;
+                    paint_ev_icon_btn(
+                        b,
+                        Icon::AutoNormalize,
+                        norm_on,
+                        Color32::from_rgb(120, 225, 140),
+                    );
+                }
+                if let Some(b) = ev_btns.invert_phase {
+                    paint_ev_icon_btn(
+                        b,
+                        Icon::InvertPhase,
+                        e.invert_phase,
+                        Color32::from_rgb(245, 185, 80),
+                    );
+                }
+                if let Some(b) = ev_btns.more {
                     painter.rect_filled(b, 2.0, btn_bg);
                     painter.rect_stroke(
                         b,
@@ -9263,6 +9992,27 @@ impl App {
                         tri_fill,
                         tri_stroke,
                     ));
+                }
+                // Botão *Propriedades da Transição* quando há transição no crossfade (VEGAS Pro)
+                let has_tr = self
+                    .project
+                    .event(xf.right_id)
+                    .is_some_and(|e| e.transition.is_some());
+                if has_tr {
+                    if let Some(tb) = self.crossfade_transition_btn_rect(xr) {
+                        let bg = Color32::from_rgba_unmultiplied(20, 22, 28, 215);
+                        let col = if self.theme.high_contrast {
+                            self.theme.accent
+                        } else {
+                            Color32::from_rgb(245, 205, 95)
+                        };
+                        xp.rect_filled(tb, 2.0, bg);
+                        xp.rect_stroke(tb, 2.0, Stroke::new(1.0_f32, col), StrokeKind::Inside);
+                        let mut tt = self.theme.clone();
+                        tt.text_primary = col;
+                        tt.text_muted = col;
+                        icons::paint(&xp, tb.shrink(1.5), Icon::TransitionSplit, &tt, true);
+                    }
                 }
 
                 // As duas curvas cruzadas reais: saída (A) descendo + entrada (B) subindo
@@ -10323,12 +11073,18 @@ fn crossfade_curve_menu_item(
 enum HeaderAction {
     Mute,
     Solo,
+    Lock,
     Fx,
     TrackMotion,
+    ParentTrackMotion,
+    BypassMotionBlur,
+    ExpandLayers,
     Minimize,
     Maximize,
     ToggleCompositingChild,
     RecordArm,
+    ToggleInputMonitor,
+    SetInputBus(Option<Id>),
     InvertPhase,
     SetAutomation(AutomationMode),
     CycleAutomation,

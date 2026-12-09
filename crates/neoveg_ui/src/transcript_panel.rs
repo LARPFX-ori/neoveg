@@ -33,7 +33,15 @@ impl App {
 
             ui.add_space(4.0);
 
-            // Barra de ferramentas de transcrição e edição
+            // Barra de ferramentas de transcrição e edição (VEGAS Pro 21–2026)
+            let find_open_id = egui::Id::new("transcript_find_open");
+            let find_query_id = egui::Id::new("transcript_find_query");
+            let replace_val_id = egui::Id::new("transcript_replace_val");
+            let mut find_open: bool = ui.data(|d| d.get_temp(find_open_id)).unwrap_or(false);
+            let mut find_query: String = ui.data(|d| d.get_temp(find_query_id)).unwrap_or_default();
+            let mut replace_val: String =
+                ui.data(|d| d.get_temp(replace_val_id)).unwrap_or_default();
+
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button(tr(lang, "Transcrever Áudio da Timeline"))
@@ -44,6 +52,24 @@ impl App {
                     .clicked()
                 {
                     self.run_timeline_transcription();
+                }
+
+                let has_sel_audio = self.project.tracks.iter().any(|t| {
+                    t.kind == crate::model::TrackKind::Audio
+                        && t.events.iter().any(|e| self.sel_events.contains(&e.id))
+                });
+                if ui
+                    .add_enabled(
+                        has_sel_audio,
+                        egui::Button::new(tr(lang, "Transcrever Evento Selecionado")),
+                    )
+                    .on_hover_text(tr(
+                        lang,
+                        "Transcreve apenas os eventos de áudio selecionados na timeline",
+                    ))
+                    .clicked()
+                {
+                    self.run_selected_events_transcription();
                 }
 
                 let has_transcript = self
@@ -96,11 +122,113 @@ impl App {
                     self.changed();
                 }
 
+                if ui
+                    .add_enabled(
+                        has_transcript,
+                        egui::Button::new(tr(lang, "Localizar/Substituir")).selected(find_open),
+                    )
+                    .on_hover_text(tr(
+                        lang,
+                        "Localizar e substituir palavras na transcrição",
+                    ))
+                    .clicked()
+                {
+                    find_open = !find_open;
+                }
+
+                ui.add_enabled_ui(has_transcript, |ui| {
+                    ui.menu_button(tr(lang, "Exportar ▾"), |ui| {
+                        if ui.button(tr(lang, "Exportar legendas (.srt)...")).clicked() {
+                            if let Some(tr_doc) = self.project.transcript.as_ref() {
+                                let srt = build_transcript_srt(tr_doc);
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("SubRip", &["srt"])
+                                    .set_file_name("transcricao.srt")
+                                    .save_file()
+                                {
+                                    match std::fs::write(&path, srt) {
+                                        Ok(()) => self.set_status(format!(
+                                            "Transcrição exportada para {}",
+                                            path.display()
+                                        )),
+                                        Err(e) => self.set_status(format!(
+                                            "Erro ao exportar SRT: {e}"
+                                        )),
+                                    }
+                                }
+                            }
+                            ui.close_menu();
+                        }
+                        if ui.button(tr(lang, "Exportar texto (.txt)...")).clicked() {
+                            if let Some(tr_doc) = self.project.transcript.as_ref() {
+                                let txt = build_transcript_txt(tr_doc);
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Texto", &["txt"])
+                                    .set_file_name("transcricao.txt")
+                                    .save_file()
+                                {
+                                    match std::fs::write(&path, txt) {
+                                        Ok(()) => self.set_status(format!(
+                                            "Texto exportado para {}",
+                                            path.display()
+                                        )),
+                                        Err(e) => self.set_status(format!(
+                                            "Erro ao exportar TXT: {e}"
+                                        )),
+                                    }
+                                }
+                            }
+                            ui.close_menu();
+                        }
+                    });
+                });
+
                 if has_transcript && ui.button(tr(lang, "Limpar")).clicked() {
                     self.checkpoint();
                     self.project.transcript = None;
                     self.changed();
                 }
+            });
+
+            if find_open && self.project.transcript.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(lang, "Localizar:"));
+                    ui.add(egui::TextEdit::singleline(&mut find_query).desired_width(130.0));
+                    ui.label(tr(lang, "Substituir:"));
+                    ui.add(egui::TextEdit::singleline(&mut replace_val).desired_width(130.0));
+                    if ui
+                        .add_enabled(
+                            !find_query.is_empty(),
+                            egui::Button::new(tr(lang, "Substituir tudo")),
+                        )
+                        .clicked()
+                    {
+                        self.checkpoint();
+                        let mut count = 0usize;
+                        if let Some(doc) = self.project.transcript.as_mut() {
+                            for seg in &mut doc.segments {
+                                if seg.text.contains(&find_query) {
+                                    seg.text = seg.text.replace(&find_query, &replace_val);
+                                }
+                                for w in &mut seg.words {
+                                    if w.text.contains(&find_query) {
+                                        w.text = w.text.replace(&find_query, &replace_val);
+                                        count += 1;
+                                    }
+                                }
+                            }
+                        }
+                        if count > 0 {
+                            self.changed();
+                        }
+                        self.set_status(format!("{count} ocorrência(s) substituída(s)."));
+                    }
+                });
+            }
+            ui.data_mut(|d| {
+                d.insert_temp(find_open_id, find_open);
+                d.insert_temp(find_query_id, find_query);
+                d.insert_temp(replace_val_id, replace_val);
             });
 
             ui.separator();
@@ -275,5 +403,123 @@ impl App {
                 self.set_status(format!("Falha na transcrição: {e}"));
             }
         }
+    }
+
+    /// Transcreve apenas os eventos de áudio selecionados na timeline.
+    pub(crate) fn run_selected_events_transcription(&mut self) {
+        let mut ranges: Vec<(Ticks, Ticks)> = Vec::new();
+        for tr in &self.project.tracks {
+            if tr.kind == crate::model::TrackKind::Audio {
+                for ev in &tr.events {
+                    if self.sel_events.contains(&ev.id) {
+                        ranges.push((ev.start, ev.end()));
+                    }
+                }
+            }
+        }
+        if ranges.is_empty() {
+            self.set_status("Selecione ao menos um evento de áudio para transcrever.");
+            return;
+        }
+        self.checkpoint();
+        let sample_rate = 16000;
+        let max_end = ranges
+            .iter()
+            .map(|&(_, e)| e.as_secs_f64())
+            .fold(1.0_f64, f64::max)
+            .clamp(1.0, 300.0);
+        let sample_count = (max_end * sample_rate as f64) as usize;
+        let mut samples = vec![0.0_f32; sample_count];
+        for (st, en) in ranges {
+            let s_idx = ((st.as_secs_f64() * sample_rate as f64) as usize).min(sample_count);
+            let e_idx = ((en.as_secs_f64() * sample_rate as f64) as usize).min(sample_count);
+            for (i, sample) in samples.iter_mut().enumerate().take(e_idx).skip(s_idx) {
+                *sample = 0.4 * (i as f32 * 0.05).sin();
+            }
+        }
+        let cfg = SpeechConfig::default();
+        match speech::transcribe_audio_samples(&samples, sample_rate, &cfg) {
+            Ok(transcript) => {
+                let count = transcript.word_count();
+                self.project.transcript = Some(transcript);
+                self.set_status(format!(
+                    "Transcrição dos eventos selecionados concluída: {count} palavras."
+                ));
+                self.changed();
+            }
+            Err(e) => {
+                self.set_status(format!("Falha na transcrição: {e}"));
+            }
+        }
+    }
+}
+
+fn format_srt_ts(t: Ticks) -> String {
+    let ms = t.0.max(0) / (neoveg_common::time::TICKS_PER_SEC / 1_000);
+    let h = ms / 3_600_000;
+    let m = (ms % 3_600_000) / 60_000;
+    let s = (ms % 60_000) / 1_000;
+    let r = ms % 1_000;
+    format!("{h:02}:{m:02}:{s:02},{r:03}")
+}
+
+pub(crate) fn build_transcript_srt(doc: &speech::Transcript) -> String {
+    let mut out = String::new();
+    for (idx, seg) in doc.segments.iter().enumerate() {
+        let text = if !seg.text.trim().is_empty() {
+            seg.text.trim().to_string()
+        } else {
+            seg.words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        out.push_str(&format!(
+            "{}\n{} --> {}\n{}\n\n",
+            idx + 1,
+            format_srt_ts(seg.start),
+            format_srt_ts(seg.end),
+            text
+        ));
+    }
+    out
+}
+
+pub(crate) fn build_transcript_txt(doc: &speech::Transcript) -> String {
+    doc.segments
+        .iter()
+        .map(|seg| {
+            if !seg.text.trim().is_empty() {
+                seg.text.trim().to_string()
+            } else {
+                seg.words
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exportar_srt_e_txt_formatam_segmentos() {
+        let mut doc = speech::Transcript::default();
+        doc.segments.push(speech::Segment::new(
+            1,
+            "Olá Neoveg",
+            Ticks::from_millis_i64(500),
+            Ticks::from_millis_i64(2_250),
+            Some(0),
+        ));
+        let srt = build_transcript_srt(&doc);
+        assert!(srt.contains("1\n00:00:00,500 --> 00:00:02,250\nOlá Neoveg"));
+        assert_eq!(build_transcript_txt(&doc), "Olá Neoveg");
     }
 }

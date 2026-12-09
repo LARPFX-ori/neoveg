@@ -287,6 +287,10 @@ pub struct ExplorerState {
     pub sort_col: ExplorerSortCol,
     pub sort_asc: bool,
     pub selected: Option<PathBuf>,
+    pub auto_preview: bool,
+    pub show_all_files: bool,
+    pub show_summary: bool,
+    pub show_regions: bool,
 }
 
 impl Default for ExplorerState {
@@ -303,6 +307,10 @@ impl Default for ExplorerState {
             sort_col: ExplorerSortCol::Name,
             sort_asc: true,
             selected: None,
+            auto_preview: false,
+            show_all_files: false,
+            show_summary: false,
+            show_regions: false,
         }
     }
 }
@@ -1316,71 +1324,165 @@ impl App {
                     // p. 201-202), na ordem da barra principal: Gravar, Loop,
                     // Reproduzir do início, Reproduzir, Pausar, Parar, Início,
                     // Fim e quadros; estreita, fica só o essencial
+                    let hidden = self.prefs.preview_transport_hidden_buttons.clone();
+                    let vis = |id: &str| !hidden.iter().any(|h| h == id);
                     let full = ui.available_width() >= 316.0;
                     let pad_x =
-                        ((ui.available_width() - if full { 314.0 } else { 116.0 }) * 0.5).max(0.0);
+                        ((ui.available_width() - if full { 338.0 } else { 140.0 }) * 0.5).max(0.0);
                     ui.add_space(pad_x);
                     if full {
-                        self.cmd_tool_toggle(
+                        if vis("record") {
+                            self.cmd_tool_toggle(
+                                ui,
+                                self.recorder.is_some(),
+                                Icon::RecordDot,
+                                None,
+                                "transport.record",
+                            );
+                        }
+                        if vis("loop") {
+                            let looping = self.opts.loop_playback;
+                            self.cmd_tool_toggle(
+                                ui,
+                                looping,
+                                Icon::LoopPlayback,
+                                None,
+                                "options.loop_playback",
+                            );
+                        }
+                    }
+                    if vis("play_from_start") {
+                        self.cmd_tool_btn(
                             ui,
-                            self.recorder.is_some(),
-                            Icon::RecordDot,
+                            Icon::PlayFromStart,
                             None,
-                            "transport.record",
-                        );
-                        let looping = self.opts.loop_playback;
-                        self.cmd_tool_toggle(
-                            ui,
-                            looping,
-                            Icon::LoopPlayback,
-                            None,
-                            "options.loop_playback",
+                            "transport.play_from_start",
                         );
                     }
-                    self.cmd_tool_btn(ui, Icon::PlayFromStart, None, "transport.play_from_start");
-                    self.play_pause_buttons(ui, playing);
-                    self.cmd_tool_btn(ui, Icon::Stop, None, "transport.stop");
+                    if vis("play_pause") {
+                        self.play_pause_buttons(ui, playing);
+                    }
+                    if vis("stop") {
+                        self.cmd_tool_btn(ui, Icon::Stop, None, "transport.stop");
+                    }
                     if full {
-                        self.cmd_tool_btn(ui, Icon::GoStart, None, "transport.project_start");
-                        self.cmd_tool_btn(ui, Icon::GoEnd, None, "transport.project_end");
-                        self.cmd_tool_btn(ui, Icon::PrevFrame, None, "transport.frame_back");
-                        self.cmd_tool_btn(ui, Icon::NextFrame, None, "transport.frame_fwd");
-                        let ram_busy =
-                            self.ram_preview_job.is_some() || !self.ram_preview.frames.is_empty();
-                        if icons::small_icon_button(ui, Icon::RamCache, None, ram_busy, &self.theme)
+                        if vis("go_start") {
+                            self.cmd_tool_btn(ui, Icon::GoStart, None, "transport.project_start");
+                        }
+                        if vis("go_end") {
+                            self.cmd_tool_btn(ui, Icon::GoEnd, None, "transport.project_end");
+                        }
+                        if vis("prev_frame") {
+                            self.cmd_tool_btn(ui, Icon::PrevFrame, None, "transport.frame_back");
+                        }
+                        if vis("next_frame") {
+                            self.cmd_tool_btn(ui, Icon::NextFrame, None, "transport.frame_fwd");
+                        }
+                        if vis("ram_preview") {
+                            let ram_busy = self.ram_preview_job.is_some()
+                                || !self.ram_preview.frames.is_empty();
+                            if icons::small_icon_button(
+                                ui,
+                                Icon::RamCache,
+                                None,
+                                ram_busy,
+                                &self.theme,
+                            )
                             .on_hover_text(tr(
                                 lang,
                                 "Prévia dinâmica em RAM na seleção de tempo (Shift+B)",
                             ))
                             .clicked()
-                        {
-                            self.start_ram_preview();
+                            {
+                                self.start_ram_preview();
+                            }
                         }
-                        let sp_tip = if self.prefs.spacebar_play_pause {
-                            tr(
-                                lang,
-                                "Barra de espaço: Reproduzir/Pausar (clique para alternar para Reproduzir/Parar)",
+                        if vis("spacebar_mode") {
+                            let sp_tip = if self.prefs.spacebar_play_pause {
+                                tr(
+                                    lang,
+                                    "Barra de espaço: Reproduzir/Pausar (clique para alternar para Reproduzir/Parar)",
+                                )
+                            } else {
+                                tr(
+                                    lang,
+                                    "Barra de espaço: Reproduzir/Parar retornando ao cursor (clique para alternar para Reproduzir/Pausar)",
+                                )
+                            };
+                            if icons::small_icon_button(
+                                ui,
+                                Icon::SpacebarMode,
+                                None,
+                                !self.prefs.spacebar_play_pause,
+                                &self.theme,
                             )
-                        } else {
-                            tr(
-                                lang,
-                                "Barra de espaço: Reproduzir/Parar retornando ao cursor (clique para alternar para Reproduzir/Pausar)",
-                            )
-                        };
-                        if icons::small_icon_button(
-                            ui,
-                            Icon::SpacebarMode,
-                            None,
-                            !self.prefs.spacebar_play_pause,
-                            &self.theme,
-                        )
-                        .on_hover_text(sp_tip)
-                        .clicked()
-                        {
-                            self.prefs.spacebar_play_pause = !self.prefs.spacebar_play_pause;
-                            let _ = self.prefs.save();
+                            .on_hover_text(sp_tip)
+                            .clicked()
+                            {
+                                self.prefs.spacebar_play_pause = !self.prefs.spacebar_play_pause;
+                                let _ = self.prefs.save();
+                            }
                         }
                     }
+                    ui.menu_button("…", |ui| {
+                        ui.label(
+                            egui::RichText::new(tr(lang, "Botões visíveis do transporte"))
+                                .strong()
+                                .small(),
+                        );
+                        ui.separator();
+                        let items = [
+                            ("record", "Gravar"),
+                            ("loop", "Reprodução em loop"),
+                            ("play_from_start", "Reproduzir do início"),
+                            ("play_pause", "Reproduzir / Pausar"),
+                            ("stop", "Parar"),
+                            ("go_start", "Ir para o início"),
+                            ("go_end", "Ir para o fim"),
+                            ("prev_frame", "Quadro anterior"),
+                            ("next_frame", "Próximo quadro"),
+                            ("ram_preview", "Prévia dinâmica em RAM"),
+                            ("spacebar_mode", "Modo da barra de espaço"),
+                        ];
+                        let mut pref_changed = false;
+                        for (id, lbl) in items {
+                            let mut shown =
+                                !self.prefs.preview_transport_hidden_buttons.iter().any(|h| h == id);
+                            if ui.checkbox(&mut shown, tr(lang, lbl)).changed() {
+                                if shown {
+                                    self.prefs
+                                        .preview_transport_hidden_buttons
+                                        .retain(|h| h != id);
+                                } else if !self
+                                    .prefs
+                                    .preview_transport_hidden_buttons
+                                    .iter()
+                                    .any(|h| h == id)
+                                {
+                                    self.prefs
+                                        .preview_transport_hidden_buttons
+                                        .push(id.to_string());
+                                }
+                                pref_changed = true;
+                            }
+                        }
+                        if !self.prefs.preview_transport_hidden_buttons.is_empty() {
+                            ui.separator();
+                            if ui.button(tr(lang, "Mostrar todos")).clicked() {
+                                self.prefs.preview_transport_hidden_buttons.clear();
+                                pref_changed = true;
+                                ui.close_menu();
+                            }
+                        }
+                        if pref_changed {
+                            let _ = self.prefs.save();
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr(
+                        lang,
+                        "Mais (editar conjunto de botões visíveis do transporte da Prévia)",
+                    ));
                 },
             );
         }
@@ -2243,18 +2345,33 @@ impl App {
         let mut monitor_changed = false;
 
         // Barra superior de ícones do Master Bus no formato VEGAS Pro:
-        // Propriedades do projeto, Mono, Dim (-20 dB) e Barramento Preview.
+        // Propriedades do projeto, Downmix Output (5.1/Estéreo/Mono), Dim (-20 dB),
+        // Abrir Console de Mixagem e Barramento Preview.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if icons::small_icon_button(ui, Icon::GearProps, None, false, &theme)
-                .on_hover_text(tr(lang, "Propriedades do projeto..."))
+                .on_hover_text(tr(lang, "Propriedades de áudio do projeto..."))
                 .clicked()
             {
                 self.exec_cmd(None, "file.project_props");
             }
+            let is_51 = self.project.settings.channel_layout
+                == neoveg_engine::model::ChannelLayout::Surround51;
+            let downmix_lbl = if is_51 {
+                if self.master_mono {
+                    "5.1→2.0"
+                } else {
+                    "5.1"
+                }
+            } else {
+                "Mono"
+            };
             let mono_btn = ui
-                .selectable_label(self.master_mono, "Mono")
-                .on_hover_text(tr(lang, "Downmix Stereo -> Mono na monitoração"));
+                .selectable_label(self.master_mono, downmix_lbl)
+                .on_hover_text(tr(
+                    lang,
+                    "Downmix Output: alternar saída (5.1 / Estéreo / Mono)",
+                ));
             if mono_btn.clicked() {
                 self.master_mono = !self.master_mono;
                 monitor_changed = true;
@@ -2268,6 +2385,18 @@ impl App {
             if dim_btn.clicked() {
                 self.master_dim = !self.master_dim;
                 monitor_changed = true;
+            }
+            if icons::small_icon_button(
+                ui,
+                Icon::MixerFaders,
+                None,
+                self.is_panel_open(DockTab::Mixer),
+                &theme,
+            )
+            .on_hover_text(tr(lang, "Abrir Console de Mixagem (Ctrl+Alt+5)"))
+            .clicked()
+            {
+                self.exec_cmd(Some(ui.ctx()), "view.tab.mixer");
             }
             if tall_dock {
                 let pv_btn = icons::small_icon_button(
@@ -2358,6 +2487,32 @@ impl App {
                     {
                         self.checkpoint();
                         self.project.master.mute = !self.project.master.mute;
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(self.project.master.solo, "S")
+                        .on_hover_text(tr(lang, "Solo do Master Bus"))
+                        .clicked()
+                    {
+                        self.checkpoint();
+                        self.project.master.solo = !self.project.master.solo;
+                        changed = true;
+                    }
+                    let auto_m = self.project.master.automation_mode;
+                    if ui
+                        .selectable_label(
+                            auto_m.is_write(),
+                            egui::RichText::new(auto_m.short_label()).small(),
+                        )
+                        .on_hover_text(format!(
+                            "{}: {} (clique para alternar)",
+                            tr(lang, "Configurações de automação"),
+                            auto_m.label()
+                        ))
+                        .clicked()
+                    {
+                        self.checkpoint();
+                        self.project.master.automation_mode = auto_m.next();
                         changed = true;
                     }
                 });
@@ -2673,6 +2828,74 @@ impl App {
                     self.explorer_ui.details_view = mode == ExplorerViewMode::Details;
                 }
             }
+            let sel_file = self.explorer_ui.selected.clone();
+            let sel_is_file = sel_file.as_ref().is_some_and(|p| p.is_file());
+            ui.separator();
+            if icons::small_icon_button(ui, Icon::Play, None, false, &self.theme)
+                .on_hover_text(tr(lang, "Iniciar prévia do arquivo selecionado"))
+                .clicked()
+            {
+                if let Some(p) = sel_file.as_ref().filter(|p| p.is_file()) {
+                    pending_trimmer.push(p.clone());
+                }
+            }
+            if icons::small_icon_button(ui, Icon::Stop, None, false, &self.theme)
+                .on_hover_text(tr(lang, "Parar prévia"))
+                .clicked()
+            {
+                self.trimmer_pause();
+            }
+            if ui
+                .selectable_label(self.explorer_ui.auto_preview, tr(lang, "Auto"))
+                .on_hover_text(tr(
+                    lang,
+                    "Prévia automática ao selecionar arquivo (Auto Preview)",
+                ))
+                .clicked()
+            {
+                self.explorer_ui.auto_preview = !self.explorer_ui.auto_preview;
+            }
+            if icons::small_icon_button(ui, Icon::ImportMedia, None, false, &self.theme)
+                .on_hover_text(tr(lang, "Adicionar arquivo selecionado à Mídia do Projeto"))
+                .clicked()
+                && sel_is_file
+            {
+                if let Some(p) = sel_file.clone() {
+                    pending_import_only.push(p);
+                }
+            }
+            if icons::small_icon_button(ui, Icon::AddFromCursor, None, false, &self.theme)
+                .on_hover_text(tr(
+                    lang,
+                    "Adicionar arquivo selecionado à Timeline no cursor",
+                ))
+                .clicked()
+                && sel_is_file
+            {
+                if let Some(p) = sel_file.clone() {
+                    pending_import_at_cursor.push(p);
+                }
+            }
+            ui.menu_button(tr(lang, "Exibir ▾"), |ui| {
+                ui.checkbox(
+                    &mut self.explorer_ui.show_tree,
+                    tr(lang, "Árvore de pastas"),
+                );
+                ui.checkbox(
+                    &mut self.explorer_ui.show_regions,
+                    tr(lang, "Regiões da mídia"),
+                );
+                ui.checkbox(
+                    &mut self.explorer_ui.show_summary,
+                    tr(lang, "Resumo do arquivo"),
+                );
+                ui.checkbox(
+                    &mut self.explorer_ui.show_all_files,
+                    tr(lang, "Todos os arquivos"),
+                );
+            })
+            .response
+            .on_hover_text(tr(lang, "Opções de exibição do Explorer (Views)"));
             ui.separator();
             ui.label(tr(lang, "Filtro:"));
             ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).desired_width(96.0));
@@ -2906,11 +3129,16 @@ impl App {
                     .id_salt("explorer_files_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        let show_all_files = self.explorer_ui.show_all_files;
                         let visible: Vec<(bool, PathBuf, String, u64, bool)> = entries
                             .into_iter()
                             .filter_map(|(is_dir, p, name, size)| {
                                 let is_proj = crate::model::is_project_file(&p);
-                                if !is_dir && !crate::media::is_supported(&p) && !is_proj {
+                                if !show_all_files
+                                    && !is_dir
+                                    && !crate::media::is_supported(&p)
+                                    && !is_proj
+                                {
                                     return None;
                                 }
                                 if !filter.is_empty() && !name.to_lowercase().contains(&filter) {
@@ -3347,6 +3575,82 @@ impl App {
                             }
                         }
                     });
+                if self.explorer_ui.show_summary || self.explorer_ui.show_regions {
+                    if let Some(sel_path) = self.explorer_ui.selected.clone() {
+                        ui.separator();
+                        if self.explorer_ui.show_summary {
+                            let fname = sel_path
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| sel_path.to_string_lossy().to_string());
+                            let meta_txt = std::fs::metadata(&sel_path)
+                                .map(|m| {
+                                    if m.is_dir() {
+                                        tr(lang, "Pasta").to_string()
+                                    } else {
+                                        format_file_size(m.len())
+                                    }
+                                })
+                                .unwrap_or_default();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(fname).strong().small());
+                                if !meta_txt.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(meta_txt)
+                                            .small()
+                                            .color(self.theme.text_muted),
+                                    );
+                                }
+                            });
+                        }
+                        if self.explorer_ui.show_regions {
+                            let proj_media = self.project.media.iter().find(|m| {
+                                matches!(
+                                    &m.source,
+                                    crate::model::MediaSource::File { path }
+                                        if std::path::Path::new(path) == sel_path.as_path()
+                                )
+                            });
+                            if let Some(pm) = proj_media {
+                                let regs = self
+                                    .trimmer
+                                    .media_regions
+                                    .get(&pm.id)
+                                    .map(Vec::as_slice)
+                                    .unwrap_or(&[]);
+                                if regs.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Sem regiões/subclipes salvos para esta mídia.",
+                                        ))
+                                        .small()
+                                        .color(self.theme.text_muted),
+                                    );
+                                } else {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(tr(lang, "Regiões:"))
+                                                .strong()
+                                                .small(),
+                                        );
+                                        for r in regs {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} ({}–{})",
+                                                    r.label,
+                                                    self.fmt_time(r.start),
+                                                    self.fmt_time(r.end)
+                                                ))
+                                                .small(),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
             });
         });
 
@@ -3412,6 +3716,22 @@ impl App {
                 st.cat = None;
                 st.favorites_only = true;
             }
+            ui.separator();
+            if icons::small_icon_button(
+                ui,
+                Icon::ViewList,
+                Some(tr(lang, "Listar Todos")),
+                st.list_all,
+                &self.theme,
+            )
+            .on_hover_text(tr(
+                lang,
+                "Alternar entre lista compacta (Listar Todos) e grade de miniaturas (VEGAS Pro 23/2026)",
+            ))
+            .clicked()
+            {
+                st.list_all = !st.list_all;
+            }
         });
         ui.separator();
 
@@ -3476,6 +3796,60 @@ impl App {
         let mut select: Option<TransitionKind> = None;
         let mut apply: Option<TransitionKind> = None;
         let (accent, bg) = (self.theme.accent, self.theme.extreme_bg);
+
+        if self.transitions_ui.list_all {
+            let mut toggle_fav: Option<TransitionKind> = None;
+            let mut select: Option<TransitionKind> = None;
+            let mut apply: Option<TransitionKind> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("tr_list_all")
+                .max_height(body_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (_, k) in &list {
+                        let fav = favs.contains(&transition_fav_id(*k));
+                        let sel = self.transitions_ui.selected == Some(*k);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(fav, if fav { "★" } else { "☆" })
+                                .clicked()
+                            {
+                                toggle_fav = Some(*k);
+                            }
+                            let resp = ui.selectable_label(sel, k.name_in(lang));
+                            if resp.clicked() {
+                                select = Some(*k);
+                            }
+                            if resp.double_clicked() {
+                                apply = Some(*k);
+                            }
+                            ui.label(
+                                egui::RichText::new(TransitionCategory::of(*k).name_in(lang))
+                                    .small()
+                                    .color(self.theme.text_muted),
+                            );
+                        });
+                    }
+                });
+            if let Some(k) = toggle_fav {
+                let id = transition_fav_id(k);
+                if let Some(pos) = self.prefs.fx_favorites.iter().position(|x| *x == id) {
+                    self.prefs.fx_favorites.remove(pos);
+                } else {
+                    self.prefs.fx_favorites.push(id);
+                }
+                let _ = self.prefs.save();
+            }
+            if let Some(k) = select {
+                self.transitions_ui.selected = Some(k);
+            }
+            if let Some(k) = apply {
+                for id in &sel_events {
+                    self.apply_transition(*id, k);
+                }
+            }
+            return;
+        }
 
         ui.horizontal_top(|ui| {
             // esquerda: a lista com a estrela de favorito
@@ -4503,12 +4877,45 @@ impl App {
                 .color(self.theme.text_muted),
             );
             ui.separator();
+            ui.menu_button(tr(lang, "Exibir ▾"), |ui| {
+                ui.checkbox(&mut self.mixer_ui.sidebar_open, tr(lang, "Lista de canais e controles"));
+                ui.separator();
+                ui.checkbox(&mut self.mixer_ui.show_insert_fx, tr(lang, "Região de FX inseridos"));
+                ui.checkbox(&mut self.mixer_ui.show_sends, tr(lang, "Região de envios (Sends)"));
+                ui.checkbox(&mut self.mixer_ui.show_io, tr(lang, "Região de E/S (I/O)"));
+                ui.checkbox(&mut self.mixer_ui.show_vu, tr(lang, "Medidores VU"));
+                ui.checkbox(&mut self.mixer_ui.show_meters, tr(lang, "Medidores de pico"));
+                ui.checkbox(&mut self.mixer_ui.show_faders, tr(lang, "Faders"));
+                ui.separator();
+                if ui.button(tr(lang, "Propriedades de áudio...")).clicked() {
+                    self.exec_cmd(None, "file.project_props");
+                    ui.close_menu();
+                }
+            })
+            .response
+            .on_hover_text(tr(lang, "Propriedades e Layout do Console de Mixagem"));
             if ui
                 .selectable_label(self.mixer_ui.sidebar_open, tr(lang, "Canais"))
                 .on_hover_text(tr(lang, "Mostrar/ocultar barra lateral de canais e seções"))
                 .clicked()
             {
                 self.mixer_ui.sidebar_open = !self.mixer_ui.sidebar_open;
+            }
+            if ui
+                .selectable_label(self.master_mono, "Mono")
+                .on_hover_text(tr(lang, "Downmix Output (Estéreo -> Mono)"))
+                .clicked()
+            {
+                self.master_mono = !self.master_mono;
+                self.sync_master_monitor_audio();
+            }
+            if ui
+                .selectable_label(self.master_dim, "Dim")
+                .on_hover_text(tr(lang, "Atenuar saída em -20 dB (Dim Output)"))
+                .clicked()
+            {
+                self.master_dim = !self.master_dim;
+                self.sync_master_monitor_audio();
             }
             if ui
                 .button(tr(lang, "Inserir trilha de áudio"))
@@ -6328,6 +6735,60 @@ impl App {
                         }
                     }
                 });
+
+            ui.separator();
+            if icons::small_icon_button(
+                ui,
+                Icon::Play,
+                Some(tr(lang, "Atualizar na reprodução")),
+                self.scopes_update_while_playing,
+                &self.theme,
+            )
+            .on_hover_text(tr(
+                lang,
+                "Atualizar os Escopos de Vídeo continuamente durante a reprodução (VEGAS Pro)",
+            ))
+            .clicked()
+            {
+                self.scopes_update_while_playing = !self.scopes_update_while_playing;
+                if self.scopes_update_while_playing {
+                    changed = true;
+                }
+            }
+            ui.menu_button(tr(lang, "Configurações ▾"), |ui| {
+                ui.checkbox(
+                    &mut self.scopes_update_while_playing,
+                    tr(lang, "Atualizar escopos durante a reprodução"),
+                );
+                if ui
+                    .checkbox(
+                        &mut self.scopes_config.vectorscope_skin_line,
+                        tr(lang, "Linha de tom de pele (I) no Vectorscope"),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(tr(lang, "Alvos do Vectorscope"))
+                        .small()
+                        .strong(),
+                );
+                for (tgt, lbl) in [
+                    (neoveg_engine::scopes::VectorscopeTarget::Percent75, "75%"),
+                    (neoveg_engine::scopes::VectorscopeTarget::Percent100, "100%"),
+                ] {
+                    if ui
+                        .selectable_value(&mut self.scopes_config.vectorscope_targets, tgt, lbl)
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+            })
+            .response
+            .on_hover_text(tr(lang, "Configurações dos Escopos de Vídeo"));
         });
 
         ui.separator();
@@ -7378,6 +7839,7 @@ pub(crate) struct TransitionsUiState {
     pub(crate) cat: Option<TransitionCategory>,
     pub(crate) favorites_only: bool,
     pub(crate) selected: Option<TransitionKind>,
+    pub(crate) list_all: bool,
 }
 /// Indica se a prévia está redimensionada em relação ao projeto (`prev_scaled`)
 /// ou se o tamanho de exibição no monitor diverge da prévia (`disp_scaled`).

@@ -2911,6 +2911,8 @@ fn kittest_trimmer_barra_reproduzir_e_botoes_visiveis() {
         "Parar volta ao início da reprodução"
     );
 
+    harness.get_by_label("Mais botões do Trimmer").click();
+    harness.run_steps(1);
     harness
         .get_by_label("Editar conjunto de botões visíveis...")
         .click();
@@ -3725,13 +3727,19 @@ fn kittest_paridade_color_grading_e_trimmer_historico() {
         .get_all_by_role(egui::accesskit::Role::ComboBox)
         .filter(|n| n.raw_bounds().is_some_and(|r| r.x1 <= sort_rect.x0 + 4.0))
         .min_by(|a, b| {
-            let da = a
-                .raw_bounds()
-                .map_or(f64::MAX, |r| ((r.y0 + r.y1) * 0.5 - sort_cy).abs());
-            let db = b
-                .raw_bounds()
-                .map_or(f64::MAX, |r| ((r.y0 + r.y1) * 0.5 - sort_cy).abs());
-            da.total_cmp(&db)
+            let (ya, xa) = a.raw_bounds().map_or((f64::MAX, f64::MAX), |r| {
+                (
+                    (((r.y0 + r.y1) * 0.5 - sort_cy).abs() / 4.0).floor(),
+                    (sort_rect.x0 - r.x1).abs(),
+                )
+            });
+            let (yb, xb) = b.raw_bounds().map_or((f64::MAX, f64::MAX), |r| {
+                (
+                    (((r.y0 + r.y1) * 0.5 - sort_cy).abs() / 4.0).floor(),
+                    (sort_rect.x0 - r.x1).abs(),
+                )
+            });
+            ya.total_cmp(&yb).then_with(|| xa.total_cmp(&xb))
         })
         .expect("ComboBox de histórico do Trimmer")
         .click();

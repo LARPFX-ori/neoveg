@@ -151,10 +151,13 @@ pub(crate) enum TrimBtn {
     SetOut,
     InsertMarker,
     InsertRegion,
+    SaveMarkers,
+    CreateSubclip,
+    ExternalMonitor,
 }
 
 impl TrimBtn {
-    pub(crate) const ALL: [TrimBtn; 17] = [
+    pub(crate) const ALL: [TrimBtn; 20] = [
         TrimBtn::Loop,
         TrimBtn::PlayFromStart,
         TrimBtn::Play,
@@ -172,6 +175,9 @@ impl TrimBtn {
         TrimBtn::SetOut,
         TrimBtn::InsertMarker,
         TrimBtn::InsertRegion,
+        TrimBtn::SaveMarkers,
+        TrimBtn::CreateSubclip,
+        TrimBtn::ExternalMonitor,
     ];
 
     /// Identificador gravado nas preferências.
@@ -194,6 +200,9 @@ impl TrimBtn {
             TrimBtn::SetOut => "set_out",
             TrimBtn::InsertMarker => "insert_marker",
             TrimBtn::InsertRegion => "insert_region",
+            TrimBtn::SaveMarkers => "save_markers",
+            TrimBtn::CreateSubclip => "create_subclip",
+            TrimBtn::ExternalMonitor => "external_monitor",
         }
     }
 
@@ -216,6 +225,9 @@ impl TrimBtn {
             TrimBtn::SetOut => "Definir ponto de saída",
             TrimBtn::InsertMarker => "Inserir marcador no Trimmer",
             TrimBtn::InsertRegion => "Inserir região no Trimmer",
+            TrimBtn::SaveMarkers => "Salvar marcadores e regiões na mídia",
+            TrimBtn::CreateSubclip => "Criar subclip...",
+            TrimBtn::ExternalMonitor => "Trimmer no monitor externo",
         }
     }
 
@@ -238,6 +250,9 @@ impl TrimBtn {
             TrimBtn::SetOut => Icon::MarkOut,
             TrimBtn::InsertMarker => Icon::InsertMarker,
             TrimBtn::InsertRegion => Icon::InsertRegion,
+            TrimBtn::SaveMarkers => Icon::SaveMarkers,
+            TrimBtn::CreateSubclip => Icon::CreateSubclip,
+            TrimBtn::ExternalMonitor => Icon::ExternalMonitor,
         }
     }
 
@@ -967,7 +982,7 @@ impl App {
         self.pending_dock_focus = Some(DockTab::Trimmer);
     }
 
-    fn media_trimmer_duration(&self, media_id: Id) -> Ticks {
+    pub(crate) fn media_trimmer_duration(&self, media_id: Id) -> Ticks {
         let still_len = Ticks::from_secs_f64_clamped(self.prefs.still_image_secs as f64);
         self.project
             .media(media_id)
@@ -1622,6 +1637,41 @@ impl App {
                     self.trimmer.sel_out,
                     None,
                 );
+            }
+            TrimBtn::SaveMarkers => {
+                let lang = self.lang();
+                let m_count = self
+                    .trimmer
+                    .media_markers
+                    .get(&media_id)
+                    .map_or(0, Vec::len);
+                let r_count = self
+                    .trimmer
+                    .media_regions
+                    .get(&media_id)
+                    .map_or(0, Vec::len);
+                self.changed();
+                self.set_status(format!(
+                    "{}: {m_count} / {r_count}",
+                    tr(lang, "Marcadores e regiões da mídia salvos no projeto")
+                ));
+            }
+            TrimBtn::CreateSubclip => {
+                if let Some(item) = self.project.media(media_id) {
+                    let n = self
+                        .trimmer
+                        .media_regions
+                        .get(&media_id)
+                        .map_or(1, |v| v.len() + 1);
+                    self.trimmer.subclip_dlg = Some(SubclipDraft {
+                        media_id,
+                        name: format!("{} - Subclip {n:02}", item.name),
+                        reverse: false,
+                    });
+                }
+            }
+            TrimBtn::ExternalMonitor => {
+                self.exec_cmd(None, "preview.external_monitor");
             }
         }
     }
@@ -3462,6 +3512,7 @@ impl App {
                     TrimBtn::Loop => self.trimmer.loop_play,
                     TrimBtn::Play => self.trimmer.playing,
                     TrimBtn::OverwriteTimeline => self.trimmer.overwrite_timeline,
+                    TrimBtn::ExternalMonitor => self.external_monitor,
                     _ => false,
                 };
                 let resp = icons::icon_button_named(
@@ -3480,18 +3531,32 @@ impl App {
                     holding_step = Some(*b);
                 }
             }
-            if icons::icon_button_named(
-                ui,
-                Icon::MoreDots,
-                tr(lang, "Editar conjunto de botões visíveis..."),
-                false,
-                true,
-                &self.theme,
-            )
-            .clicked()
-            {
-                more = true;
-            }
+            let more_resp = ui
+                .menu_button("…", |ui| {
+                    for b in TrimBtn::ALL {
+                        if ui.button(tr(lang, b.name())).clicked() {
+                            pressed = Some(b);
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    if ui
+                        .button(tr(lang, "Editar conjunto de botões visíveis..."))
+                        .clicked()
+                    {
+                        more = true;
+                        ui.close_menu();
+                    }
+                })
+                .response;
+            more_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    ui.is_enabled(),
+                    tr(lang, "Mais botões do Trimmer"),
+                )
+            });
+            more_resp.on_hover_text(tr(lang, "Mais botões do Trimmer (More)"));
         });
         if let Some(b) = pressed {
             self.trimmer.has_focus = true;

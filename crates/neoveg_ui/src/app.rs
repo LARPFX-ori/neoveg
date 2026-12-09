@@ -370,6 +370,8 @@ pub struct App {
     pub(crate) scopes_config: neoveg_engine::scopes::ScopeConfig,
     /// Modo de exibição dos Escopos de Vídeo (Todos 2×2 ou escopo individual, p. 61).
     pub(crate) scopes_layout: crate::panels::ScopeViewLayout,
+    /// Atualiza os Escopos de Vídeo continuamente durante a reprodução (VEGAS Pro p. 61).
+    pub(crate) scopes_update_while_playing: bool,
     pub tl: TimelineState,
     pub dock_tab: DockTab,
     pub detached_tabs: HashSet<DockTab>,
@@ -542,6 +544,13 @@ pub(crate) fn apply_pref_defaults(opts: &mut Options, prefs: &Preferences) {
     opts.loop_playback = prefs.default_loop_playback;
     opts.preview_quality = prefs.default_preview_quality;
     opts.time_format = prefs.default_time_format;
+    if prefs.preview_retain_split_screen {
+        opts.preview_split_mode = match prefs.preview_saved_split_mode.as_str() {
+            "fx_bypass" => neoveg_engine::playback::PreviewSplitMode::FxBypass,
+            "clipboard" => neoveg_engine::playback::PreviewSplitMode::Clipboard,
+            _ => neoveg_engine::playback::PreviewSplitMode::Off,
+        };
+    }
 }
 
 impl App {
@@ -1009,7 +1018,7 @@ impl App {
         // as mesmas em qualquer máquina
         crate::fonts::configure_fonts(egui_ctx, prefs.system_ui_font && !cfg!(test));
         let theme_id = ThemeId::from_pref(&prefs.theme);
-        let theme = theme::apply_theme(egui_ctx, theme_id);
+        let theme = theme::apply_theme_with_overrides(egui_ctx, theme_id, &prefs.theme_overrides);
         let loaded_layout = prefs
             .window_layout
             .as_deref()
@@ -1136,6 +1145,7 @@ impl App {
             scopes_hist_stats: (0.0, 0.0),
             scopes_config: neoveg_engine::scopes::ScopeConfig::default(),
             scopes_layout: crate::panels::ScopeViewLayout::default(),
+            scopes_update_while_playing: true,
             tl: TimelineState::default(),
             dock_tab: initial_layout.active_panel(),
             dlg: Dialogs::default(),
@@ -3280,8 +3290,9 @@ impl App {
         let s = self.opts.preview_quality.scale();
         let w = ((self.project.settings.width as f32 * s) as usize).max(16);
         let h = ((self.project.settings.height as f32 * s) as usize).max(16);
-        let scopes =
-            self.is_panel_open(DockTab::Scopes) || self.is_panel_open(DockTab::ColorGrading);
+        let scopes = (self.is_panel_open(DockTab::Scopes)
+            || self.is_panel_open(DockTab::ColorGrading))
+            && (self.scopes_update_while_playing || !self.is_playing());
         let prefer_proxy = self.opts.preview_quality.prefer_proxy();
         let split_mode = self.opts.preview_split_mode;
         let mute_video = self.opts.preview_mute_video;
@@ -4101,9 +4112,20 @@ impl App {
                     }
                     _ => neoveg_engine::playback::PreviewSplitMode::Off,
                 };
+                if self.prefs.preview_retain_split_screen {
+                    self.prefs.preview_saved_split_mode =
+                        crate::preview_toolbar::split_mode_pref_key(self.opts.preview_split_mode)
+                            .to_string();
+                    let _ = self.prefs.save();
+                }
             }
             UiAction::PreviewSplitMode(mode) => {
                 self.opts.preview_split_mode = mode;
+                if self.prefs.preview_retain_split_screen {
+                    self.prefs.preview_saved_split_mode =
+                        crate::preview_toolbar::split_mode_pref_key(mode).to_string();
+                    let _ = self.prefs.save();
+                }
             }
             UiAction::PreviewCopyFrame => {
                 self.copy_preview_frame_to_clipboard(ctx);
@@ -5280,6 +5302,9 @@ impl App {
                 } else {
                     self.cmd_tool_btn(ui, icon, text, id);
                 }
+                if id == "options.auto_ripple" {
+                    self.auto_ripple_scope_arrow(ui, "main_toolbar_ripple_scope");
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icons::icon_button_named(
@@ -5313,6 +5338,63 @@ impl App {
                 ui.close_menu();
             }
         });
+    }
+
+    /// Seta suspensa (`▼`) ao lado do botão *Auto Ripple* para escolher o escopo
+    /// (Manual VEGAS Pro 21, p. 78).
+    fn auto_ripple_scope_arrow(&mut self, ui: &mut egui::Ui, id_salt: &str) {
+        let lang = self.lang();
+        let arrow_btn = egui::Button::new("")
+            .min_size(egui::vec2(12.0, ui.spacing().interact_size.y))
+            .frame(false);
+        let resp = ui
+            .push_id(id_salt, |ui| {
+                egui::menu::menu_custom_button(ui, arrow_btn, |ui| {
+                    use neoveg_engine::session::PostEditRipple as R;
+                    let scope = self.opts.auto_ripple_scope;
+                    for (cmd_id, s) in [
+                        ("options.auto_ripple_scope_tracks", R::AffectedTracks),
+                        ("options.auto_ripple_scope_markers", R::AffectedBusesMarkers),
+                        ("options.auto_ripple_scope_all", R::All),
+                    ] {
+                        let item = self.cmd_menu_item(ui, cmd_id, scope == s);
+                        if ui.add(item).clicked() {
+                            self.exec_cmd(Some(ui.ctx()), cmd_id);
+                            ui.close_menu();
+                        }
+                    }
+                })
+            })
+            .inner
+            .response;
+        crate::scrollbars::paint_arrow_glyph(
+            ui.painter(),
+            resp.rect,
+            crate::scrollbars::ArrowDir::Down,
+            ui.visuals().text_color(),
+        );
+        let scope_name = match self.opts.auto_ripple_scope {
+            neoveg_engine::session::PostEditRipple::AffectedTracks => tr(lang, "Trilhas afetadas"),
+            neoveg_engine::session::PostEditRipple::AffectedBusesMarkers => {
+                tr(lang, "Trilhas afetadas, barramentos e marcadores")
+            }
+            neoveg_engine::session::PostEditRipple::All => {
+                tr(lang, "Todas as trilhas, marcadores e regiões")
+            }
+        };
+        let tip = tr_args(
+            lang,
+            "Escopo do Auto Ripple: {scope}",
+            &[("scope", &scope_name)],
+        );
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                tr(lang, "Selecionar escopo do Auto Ripple"),
+            )
+        });
+        resp.on_hover_text(tip);
     }
 
     fn time_readout_chip(&self, ui: &mut egui::Ui, label: &str, t: Ticks, tooltip: &str) {
@@ -5555,6 +5637,7 @@ impl App {
                 None,
                 "options.auto_ripple",
             );
+            self.auto_ripple_scope_arrow(ui, "transport_ripple_scope");
             self.cmd_tool_toggle(
                 ui,
                 self.opts.lock_envelopes,
@@ -6470,7 +6553,7 @@ impl App {
             self.prefs
                 .display
                 .icon_style
-                .resolve(self.prefs.edit_layout.layout_type),
+                .resolve_for(self.prefs.edit_layout.layout_type, &self.prefs.theme),
         );
         // idioma, ícone e acoplamento persistido das janelas próprias dos diálogos
         self.active_cursor = crate::cursors::NeovegCursor::default();
@@ -6946,7 +7029,7 @@ impl App {
 
     pub fn set_theme(&mut self, ctx: &egui::Context, id: ThemeId, save_prefs: bool) {
         self.theme_id = id;
-        self.theme = theme::apply_theme(ctx, id);
+        self.theme = theme::apply_theme_with_overrides(ctx, id, &self.prefs.theme_overrides);
         self.prefs.theme = id.id().to_string();
         if save_prefs {
             if let Err(e) = self.prefs.save() {
@@ -6958,6 +7041,17 @@ impl App {
                 ));
             }
         }
+    }
+
+    /// Aplica prévia ao vivo do tema + personalizações (sem salvar em disco).
+    pub(crate) fn preview_theme_overrides(
+        &mut self,
+        ctx: &egui::Context,
+        id: ThemeId,
+        ov: &neoveg_common::ThemeOverrides,
+    ) {
+        self.theme_id = id;
+        self.theme = theme::apply_theme_with_overrides(ctx, id, ov);
     }
 
     pub fn is_panel_open(&self, tab: DockTab) -> bool {

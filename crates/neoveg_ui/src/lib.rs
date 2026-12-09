@@ -131,6 +131,11 @@ pub fn app_icon(side: u32) -> egui::IconData {
     crate::splash::icon_data_sized(side)
 }
 
+/// O ícone dos arquivos de projeto `.neoveg` com `side` x `side` pixels (16 a 1024).
+pub fn project_icon(side: u32) -> egui::IconData {
+    crate::splash::project_icon_data_sized(side)
+}
+
 pub fn run_gui(
     open: Option<PathBuf>,
     crash_reports: Vec<neoveg_engine::session_marker::CrashReport>,
