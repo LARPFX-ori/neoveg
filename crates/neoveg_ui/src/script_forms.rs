@@ -140,7 +140,7 @@ fn message_box(
         }
         ui.horizontal(|ui| {
             let glyph = match icon {
-                "Error" => "✖",
+                "Error" => "×",
                 "Warning" => "⚠",
                 "Question" => "?",
                 "Information" => "ℹ",
@@ -194,7 +194,7 @@ fn form(
                 spec.title.as_str()
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("✖").on_hover_text("Fechar").clicked() {
+                if ui.small_button("×").on_hover_text("Fechar").clicked() {
                     closed = true;
                 }
             });

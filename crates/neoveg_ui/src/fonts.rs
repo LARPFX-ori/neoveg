@@ -17,8 +17,10 @@ const SELAWIK_REGULAR_BYTES: &[u8] = include_bytes!("../../../assets/fonts/selaw
 const SELAWIK_SEMIBOLD_BYTES: &[u8] = include_bytes!("../../../assets/fonts/selawksb.ttf");
 /// Inter Regular (`OFL-1.1`) — Visor de tempo, Régua da timeline e fallback de setas/símbolos UI.
 const INTER_REGULAR_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
-/// Noto Sans Regular (`OFL-1.1`) — fallback multilíngue e de diacríticos.
-const NOTO_SANS_REGULAR_BYTES: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
+/// Inter SemiBold (`OFL-1.1`) — fallback semibold de símbolos e destaques tipográficos.
+const INTER_SEMIBOLD_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
+/// Noto Sans Regular (`OFL-1.1`) — fallback multilíngue e de diacríticos (compartilhada com `neoveg_engine`).
+const NOTO_SANS_REGULAR_BYTES: &[u8] = neoveg_engine::media::generate::EMBEDDED_NOTO_SANS_REGULAR;
 /// Noto Sans Math Regular (`OFL-1.1`) — fallback técnico para símbolos ausentes (`⋮`, `─`).
 const NOTO_SANS_MATH_REGULAR_BYTES: &[u8] =
     include_bytes!("../../../assets/fonts/NotoSansMath-Regular.ttf");
@@ -26,6 +28,7 @@ const NOTO_SANS_MATH_REGULAR_BYTES: &[u8] =
 const KEY_SELAWIK_REGULAR: &str = "Selawik-Regular";
 const KEY_SELAWIK_SEMIBOLD: &str = "Selawik-SemiBold";
 const KEY_INTER_REGULAR: &str = "Inter-Regular";
+const KEY_INTER_SEMIBOLD: &str = "Inter-SemiBold";
 const KEY_NOTO_SANS_REGULAR: &str = "NotoSans-Regular";
 const KEY_NOTO_SANS_MATH: &str = "NotoSansMath-Regular";
 const KEY_HACK_BUILTIN: &str = "Hack";
@@ -344,11 +347,13 @@ pub fn tabular_label(
 }
 
 const MAX_SYSTEM_FONT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TTC_FACES: u32 = 64;
 const CJK_FONT_KEY: &str = "neoveg_sys_jp";
 const CJK_SC_FONT_KEY: &str = "neoveg_sys_zh_sc";
 const ARABIC_FONT_KEY: &str = "neoveg_sys_ar";
 const HEBREW_FONT_KEY: &str = "neoveg_sys_he";
 const UI_FONT_KEY: &str = "neoveg_sys_ui";
+const SEMIBOLD_FONT_KEY: &str = "neoveg_sys_semibold";
 const MONO_FONT_KEY: &str = "neoveg_sys_mono";
 const TIME_FONT_KEY: &str = "neoveg_sys_time";
 /// Família do Visor de tempo: números grandes em negrito, como no VEGAS Pro.
@@ -357,8 +362,9 @@ pub const TIME_FAMILY: &str = "neoveg_time";
 
 #[derive(Clone)]
 struct LoadedSystemFont {
-    data: Vec<u8>,
+    path: PathBuf,
     index: u32,
+    font_data: Arc<egui::FontData>,
 }
 
 static CJK_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
@@ -366,8 +372,20 @@ static CJK_SC_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
 static ARABIC_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
 static HEBREW_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
 static UI_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
+static SEMIBOLD_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
 static MONO_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
 static TIME_FONT_CACHE: OnceLock<Option<LoadedSystemFont>> = OnceLock::new();
+
+/// Número de faces declaradas em uma coleção `.ttc` (`ttcf`), limitado a `MAX_TTC_FACES`.
+fn ttc_face_count(bytes: &[u8]) -> u32 {
+    if bytes.get(0..4) == Some(b"ttcf") {
+        if let Some(raw) = bytes.get(8..12) {
+            let n = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            return n.clamp(1, MAX_TTC_FACES);
+        }
+    }
+    1
+}
 
 /// Pasta de fontes do Windows (`%WINDIR%\Fonts`, ou `C:\Windows\Fonts`).
 fn windows_font_dir() -> PathBuf {
@@ -421,6 +439,30 @@ fn candidate_mono_font_paths() -> Vec<PathBuf> {
     out
 }
 
+/// Fonte semibold/negrito do sistema para títulos e destaques quando `system_ui_font` está ativo.
+fn candidate_semibold_font_paths() -> Vec<PathBuf> {
+    let win = windows_font_dir();
+    let mut out = vec![
+        win.join("segoeuisb.ttf"),
+        win.join("segoeuib.ttf"),
+        win.join("tahomabd.ttf"),
+    ];
+    for p in [
+        "/System/Library/Fonts/SFNS.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
+        "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    ] {
+        out.push(PathBuf::from(p));
+    }
+    out
+}
+
 /// Fonte do Visor de tempo: a sem serifa do sistema em negrito (Segoe UI Bold
 /// no Windows), com números de largura fixa.
 fn candidate_time_font_paths() -> Vec<PathBuf> {
@@ -445,7 +487,7 @@ fn candidate_time_font_paths() -> Vec<PathBuf> {
 /// de tempo, com todos os dígitos da mesma largura (o visor não "dança").
 fn validate_time_font(bytes: &[u8]) -> Option<u32> {
     use ab_glyph::ScaleFont as _;
-    for idx in 0..4u32 {
+    for idx in 0..ttc_face_count(bytes) {
         let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
             continue;
         };
@@ -490,7 +532,7 @@ pub fn time_font(ctx: &egui::Context, size: f32) -> egui::FontId {
 /// Aceita a fonte só se ela abrir e cobrir os idiomas latinos do programa
 /// (pt-BR, en, es, fr, de); devolve o índice dentro de um `.ttc`.
 fn validate_latin_font(bytes: &[u8]) -> Option<u32> {
-    for idx in 0..4u32 {
+    for idx in 0..ttc_face_count(bytes) {
         let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
             continue;
         };
@@ -523,6 +565,12 @@ fn cached_ui_font() -> Option<&'static LoadedSystemFont> {
         .as_ref()
 }
 
+fn cached_semibold_font() -> Option<&'static LoadedSystemFont> {
+    SEMIBOLD_FONT_CACHE
+        .get_or_init(|| first_valid_font(candidate_semibold_font_paths(), validate_latin_font))
+        .as_ref()
+}
+
 fn cached_mono_font() -> Option<&'static LoadedSystemFont> {
     MONO_FONT_CACHE
         .get_or_init(|| first_valid_font(candidate_mono_font_paths(), validate_latin_font))
@@ -530,50 +578,39 @@ fn cached_mono_font() -> Option<&'static LoadedSystemFont> {
 }
 
 fn candidate_japanese_font_paths() -> Vec<PathBuf> {
+    let win = windows_font_dir();
     let mut out = vec![
-        // Windows
-        PathBuf::from(r"C:\Windows\Fonts\YuGothM.ttc"),
-        PathBuf::from(r"C:\Windows\Fonts\YuGothR.ttc"),
-        PathBuf::from(r"C:\Windows\Fonts\meiryo.ttc"),
-        PathBuf::from(r"C:\Windows\Fonts\msgothic.ttc"),
-        PathBuf::from(r"C:\Windows\Fonts\msmincho.ttc"),
-        // macOS
-        PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
-        PathBuf::from("/System/Library/Fonts/Hiragino Sans GB.ttc"),
-        PathBuf::from("/System/Library/Fonts/Supplemental/Osaka.ttf"),
-        PathBuf::from("/Library/Fonts/Osaka.ttf"),
-        // Linux
-        PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-        PathBuf::from("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
-        PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansJP-Regular.otf"),
-        PathBuf::from("/usr/share/fonts/truetype/noto/NotoSansJP-Regular.ttf"),
-        PathBuf::from("/usr/share/fonts/OTF/NotoSansCJKjp-Regular.otf"),
-        PathBuf::from("/usr/share/fonts/TTF/NotoSansJP-Regular.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/takao-gothic/TakaoPGothic.ttf"),
+        // Windows (respeita %WINDIR%\Fonts)
+        win.join("YuGothM.ttc"),
+        win.join("YuGothR.ttc"),
+        win.join("meiryo.ttc"),
+        win.join("msgothic.ttc"),
+        win.join("msmincho.ttc"),
     ];
-
-    if let Ok(windir) = std::env::var("WINDIR") {
-        let dir = PathBuf::from(windir).join("Fonts");
-        for name in [
-            "YuGothM.ttc",
-            "YuGothR.ttc",
-            "meiryo.ttc",
-            "msgothic.ttc",
-            "msmincho.ttc",
-        ] {
-            let p = dir.join(name);
-            if !out.contains(&p) {
-                out.push(p);
-            }
-        }
+    for p in [
+        // macOS
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/Supplemental/Osaka.ttf",
+        "/Library/Fonts/Osaka.ttf",
+        // Linux
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansJP-Regular.otf",
+        "/usr/share/fonts/truetype/noto/NotoSansJP-Regular.ttf",
+        "/usr/share/fonts/OTF/NotoSansCJKjp-Regular.otf",
+        "/usr/share/fonts/TTF/NotoSansJP-Regular.ttf",
+        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+        "/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf",
+        "/usr/share/fonts/truetype/takao-gothic/TakaoPGothic.ttf",
+    ] {
+        out.push(PathBuf::from(p));
     }
     out
 }
 
 fn validate_japanese_font(bytes: &[u8]) -> Option<u32> {
-    for idx in 0..4u32 {
+    for idx in 0..ttc_face_count(bytes) {
         let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
             continue;
         };
@@ -601,7 +638,8 @@ fn read_bounded_font(path: &Path, validate: fn(&[u8]) -> Option<u32>) -> Option<
     if meta_len == 0 || meta_len > MAX_SYSTEM_FONT_BYTES {
         return None;
     }
-    let mut buf = Vec::with_capacity(meta_len as usize);
+    let cap = usize::try_from(meta_len).ok()?;
+    let mut buf = Vec::with_capacity(cap);
     file.take(MAX_SYSTEM_FONT_BYTES + 1)
         .read_to_end(&mut buf)
         .ok()?;
@@ -609,7 +647,13 @@ fn read_bounded_font(path: &Path, validate: fn(&[u8]) -> Option<u32>) -> Option<
         return None;
     }
     let index = validate(&buf)?;
-    Some(LoadedSystemFont { data: buf, index })
+    let mut fd = egui::FontData::from_owned(buf);
+    fd.index = index;
+    Some(LoadedSystemFont {
+        path: path.to_path_buf(),
+        index,
+        font_data: Arc::new(fd),
+    })
 }
 
 fn cached_japanese_fallback() -> Option<&'static LoadedSystemFont> {
@@ -643,7 +687,7 @@ fn candidate_chinese_sc_font_paths() -> Vec<PathBuf> {
 }
 
 fn validate_chinese_sc_font(bytes: &[u8]) -> Option<u32> {
-    for idx in 0..4u32 {
+    for idx in 0..ttc_face_count(bytes) {
         let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
             continue;
         };
@@ -693,7 +737,7 @@ fn candidate_arabic_font_paths() -> Vec<PathBuf> {
 }
 
 fn validate_arabic_font(bytes: &[u8]) -> Option<u32> {
-    for idx in 0..4u32 {
+    for idx in 0..ttc_face_count(bytes) {
         let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
             continue;
         };
@@ -743,7 +787,7 @@ fn candidate_hebrew_font_paths() -> Vec<PathBuf> {
 }
 
 fn validate_hebrew_font(bytes: &[u8]) -> Option<u32> {
-    for idx in 0..4u32 {
+    for idx in 0..ttc_face_count(bytes) {
         let Ok(font) = FontVec::try_from_vec_and_index(bytes.to_vec(), idx) else {
             continue;
         };
@@ -769,17 +813,30 @@ fn cached_hebrew_fallback() -> Option<&'static LoadedSystemFont> {
         .as_ref()
 }
 
-fn font_data(f: &LoadedSystemFont) -> Arc<egui::FontData> {
-    let mut fd = egui::FontData::from_owned(f.data.clone());
-    fd.index = f.index;
-    Arc::new(fd)
+/// Insere `font` em `defs.font_data` reutilizando uma chave já registrada quando
+/// `(path, index)` coincidir (evita duplicar `segoeui.ttf` 2–3× em RAM no Windows).
+fn register_system_font(
+    defs: &mut egui::FontDefinitions,
+    registered: &mut std::collections::HashMap<(PathBuf, u32), String>,
+    preferred_key: &str,
+    font: &LoadedSystemFont,
+) -> String {
+    let identity = (font.path.clone(), font.index);
+    if let Some(existing) = registered.get(&identity) {
+        return existing.clone();
+    }
+    let key = preferred_key.to_owned();
+    defs.font_data
+        .insert(key.clone(), Arc::clone(&font.font_data));
+    registered.insert(identity, key.clone());
+    key
 }
 
 /// Monta as definições de fontes da aplicação.
 ///
 /// Sempre registra as fontes abertas OFL-1.1 do Neoveg (`assets/fonts/`: Selawik, Inter, Noto Sans).
-/// Quando `system_ui` é verdadeiro, as fontes do sistema operacional (Segoe UI, Tahoma, Consolas,
-/// Cascadia Mono) são inseridas no início da cadeia para paridade clássica de SO.
+/// Quando `system_ui` é verdadeiro, as fontes do sistema operacional (Segoe UI, Segoe UI Semibold,
+/// Tahoma, Consolas, Cascadia Mono) são inseridas no início da cadeia para paridade clássica de SO.
 pub fn font_definitions(system_ui: bool) -> egui::FontDefinitions {
     let mut defs = egui::FontDefinitions::default();
     let default_prop = defs
@@ -807,6 +864,10 @@ pub fn font_definitions(system_ui: bool) -> egui::FontDefinitions {
         Arc::new(egui::FontData::from_static(INTER_REGULAR_BYTES)),
     );
     defs.font_data.insert(
+        KEY_INTER_SEMIBOLD.to_owned(),
+        Arc::new(egui::FontData::from_static(INTER_SEMIBOLD_BYTES)),
+    );
+    defs.font_data.insert(
         KEY_NOTO_SANS_REGULAR.to_owned(),
         Arc::new(egui::FontData::from_static(NOTO_SANS_REGULAR_BYTES)),
     );
@@ -815,27 +876,49 @@ pub fn font_definitions(system_ui: bool) -> egui::FontDefinitions {
         Arc::new(egui::FontData::from_static(NOTO_SANS_MATH_REGULAR_BYTES)),
     );
 
-    // 2. Fallbacks multilíngues do sistema em tempo de execução (JA, ZH-CN, AR, HE)
+    // 2. Registra fontes do sistema deduplicando por `(caminho, índice)`
+    let mut registered_sys: std::collections::HashMap<(PathBuf, u32), String> =
+        std::collections::HashMap::new();
+
+    let ui_sys_key = if system_ui {
+        cached_ui_font()
+            .map(|f| register_system_font(&mut defs, &mut registered_sys, UI_FONT_KEY, f))
+    } else {
+        None
+    };
+    let semibold_sys_key = if system_ui {
+        cached_semibold_font()
+            .map(|f| register_system_font(&mut defs, &mut registered_sys, SEMIBOLD_FONT_KEY, f))
+    } else {
+        None
+    };
+    let mono_sys_key = if system_ui {
+        cached_mono_font()
+            .map(|f| register_system_font(&mut defs, &mut registered_sys, MONO_FONT_KEY, f))
+    } else {
+        None
+    };
+    let time_sys_key = if system_ui {
+        cached_time_font()
+            .map(|f| register_system_font(&mut defs, &mut registered_sys, TIME_FONT_KEY, f))
+    } else {
+        None
+    };
+
+    // Fallbacks multilíngues do sistema em tempo de execução (JA, ZH-CN, AR, HE)
     let mut script_fallbacks = Vec::new();
-    if let Some(sys_font) = cached_japanese_fallback() {
-        defs.font_data
-            .insert(CJK_FONT_KEY.to_owned(), font_data(sys_font));
-        script_fallbacks.push(CJK_FONT_KEY.to_owned());
-    }
-    if let Some(sys_font) = cached_chinese_sc_fallback() {
-        defs.font_data
-            .insert(CJK_SC_FONT_KEY.to_owned(), font_data(sys_font));
-        script_fallbacks.push(CJK_SC_FONT_KEY.to_owned());
-    }
-    if let Some(sys_font) = cached_arabic_fallback() {
-        defs.font_data
-            .insert(ARABIC_FONT_KEY.to_owned(), font_data(sys_font));
-        script_fallbacks.push(ARABIC_FONT_KEY.to_owned());
-    }
-    if let Some(sys_font) = cached_hebrew_fallback() {
-        defs.font_data
-            .insert(HEBREW_FONT_KEY.to_owned(), font_data(sys_font));
-        script_fallbacks.push(HEBREW_FONT_KEY.to_owned());
+    for (pref_key, loaded) in [
+        (CJK_FONT_KEY, cached_japanese_fallback()),
+        (CJK_SC_FONT_KEY, cached_chinese_sc_fallback()),
+        (ARABIC_FONT_KEY, cached_arabic_fallback()),
+        (HEBREW_FONT_KEY, cached_hebrew_fallback()),
+    ] {
+        if let Some(sys_font) = loaded {
+            let key = register_system_font(&mut defs, &mut registered_sys, pref_key, sys_font);
+            if !script_fallbacks.contains(&key) {
+                script_fallbacks.push(key);
+            }
+        }
     }
 
     // 3. Cadeia Proporcional base
@@ -854,12 +937,13 @@ pub fn font_definitions(system_ui: bool) -> egui::FontDefinitions {
         &prop_tail,
     );
 
-    // 4. Cadeia Semibold
+    // 4. Cadeia Semibold (usa Inter-SemiBold como fallback de símbolos em negrito)
     let mut semibold_chain = Vec::new();
     push_unique_chain(
         &mut semibold_chain,
         &[
             KEY_SELAWIK_SEMIBOLD,
+            KEY_INTER_SEMIBOLD,
             KEY_SELAWIK_REGULAR,
             KEY_NOTO_SANS_REGULAR,
             KEY_INTER_REGULAR,
@@ -867,10 +951,6 @@ pub fn font_definitions(system_ui: bool) -> egui::FontDefinitions {
             KEY_HACK_BUILTIN,
         ],
         &prop_tail,
-    );
-    defs.families.insert(
-        egui::FontFamily::Name(FAMILY_SEMIBOLD.into()),
-        semibold_chain,
     );
 
     // 5. Cadeia Visor e Régua
@@ -919,30 +999,34 @@ pub fn font_definitions(system_ui: bool) -> egui::FontDefinitions {
     mono_tail.extend(prop_tail);
     push_unique_chain(&mut mono_chain, &[], &mono_tail);
 
-    // 7. Se system_ui estiver ativo, insere fontes do SO na frente das cadeias
-    if system_ui {
-        if let Some(font) = cached_ui_font() {
-            defs.font_data
-                .insert(UI_FONT_KEY.to_owned(), font_data(font));
-            prop_chain.insert(0, UI_FONT_KEY.to_owned());
-        }
-        if let Some(font) = cached_mono_font() {
-            defs.font_data
-                .insert(MONO_FONT_KEY.to_owned(), font_data(font));
-            mono_chain.insert(0, MONO_FONT_KEY.to_owned());
-        }
+    // 7. Se system_ui estiver ativo, promove fontes do SO para o início das cadeias
+    let promote_front = |chain: &mut Vec<String>, key: &str| {
+        chain.retain(|k| k != key);
+        chain.insert(0, key.to_owned());
+    };
+    if let Some(ref key) = ui_sys_key {
+        promote_front(&mut prop_chain, key);
+    }
+    if let Some(ref key) = semibold_sys_key {
+        promote_front(&mut semibold_chain, key);
+    }
+    if let Some(ref key) = mono_sys_key {
+        promote_front(&mut mono_chain, key);
     }
 
-    // 8. TIME_FAMILY (Visor de tempo): a negrito do sistema na frente da cadeia monoespaçada
+    // 8. TIME_FAMILY (Visor de tempo): negrito tabular do SO ou Selawik-SemiBold tabular
+    // na frente da cadeia monoespaçada completa.
     let mut time_chain = mono_chain.clone();
-    if system_ui {
-        if let Some(font) = cached_time_font() {
-            defs.font_data
-                .insert(TIME_FONT_KEY.to_owned(), font_data(font));
-            time_chain.insert(0, TIME_FONT_KEY.to_owned());
-        }
+    if let Some(ref key) = time_sys_key {
+        promote_front(&mut time_chain, key);
+    } else {
+        promote_front(&mut time_chain, KEY_SELAWIK_SEMIBOLD);
     }
 
+    defs.families.insert(
+        egui::FontFamily::Name(FAMILY_SEMIBOLD.into()),
+        semibold_chain,
+    );
     defs.families
         .insert(egui::FontFamily::Proportional, prop_chain);
     defs.families
@@ -1255,7 +1339,11 @@ mod tests {
             // a reserva é a cadeia monoespaçada inteira
             assert!(chain.ends_with(mono), "{chain:?} / {mono:?}");
             if !system_ui {
-                assert_eq!(chain, mono);
+                assert_eq!(
+                    chain.first().map(String::as_str),
+                    Some(KEY_SELAWIK_SEMIBOLD)
+                );
+                assert_eq!(&chain[1..], mono.as_slice());
             }
         }
         // contexto sem as fontes do programa: cai na monoespaçada
@@ -1271,26 +1359,67 @@ mod tests {
     fn fontes_do_sistema_vao_para_o_inicio_e_as_embutidas_ficam_de_reserva() {
         let embutida = font_definitions(false);
         assert!(!embutida.font_data.contains_key(UI_FONT_KEY));
+        assert!(!embutida.font_data.contains_key(SEMIBOLD_FONT_KEY));
         assert!(!embutida.font_data.contains_key(MONO_FONT_KEY));
+        assert!(embutida.font_data.contains_key(KEY_INTER_SEMIBOLD));
 
         let sistema = font_definitions(true);
         for (key, fam) in [
             (UI_FONT_KEY, egui::FontFamily::Proportional),
+            (
+                SEMIBOLD_FONT_KEY,
+                egui::FontFamily::Name(FAMILY_SEMIBOLD.into()),
+            ),
             (MONO_FONT_KEY, egui::FontFamily::Monospace),
         ] {
             let chain = sistema.families.get(&fam).expect("família");
             let base = embutida.families.get(&fam).expect("família");
             if sistema.font_data.contains_key(key) {
                 assert_eq!(chain.first().map(String::as_str), Some(key));
-                assert_eq!(chain.len(), base.len() + 1);
-            } else {
-                // máquina sem a fonte: a cadeia é a embutida
-                assert_eq!(chain, base);
             }
             for name in base {
-                assert!(chain.contains(name), "a reserva {name} saiu da cadeia");
+                // Chaves de fallback do SO podem ter sido deduplicadas pela chave primária do SO
+                if !name.starts_with("neoveg_sys_") {
+                    assert!(chain.contains(name), "a reserva {name} saiu da cadeia");
+                }
+            }
+            for name in chain {
+                assert!(
+                    sistema.font_data.contains_key(name),
+                    "chave {name} sem dados em font_data"
+                );
             }
         }
+    }
+
+    #[test]
+    fn fontes_do_sistema_nao_sao_duplicadas_em_font_data() {
+        for system_ui in [false, true] {
+            let defs = font_definitions(system_ui);
+            let mut seen_ptrs: HashSet<(usize, usize, u32)> = HashSet::new();
+            for (k, fd) in &defs.font_data {
+                if !k.starts_with("neoveg_sys_") {
+                    continue;
+                }
+                let sig = (fd.font.as_ptr() as usize, fd.font.len(), fd.index);
+                assert!(
+                    seen_ptrs.insert(sig),
+                    "fonte do sistema duplicada em font_data (system_ui={system_ui}): {k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ttc_face_count_cobre_colecoes_grandes_e_entradas_hostis() {
+        assert_eq!(ttc_face_count(&[]), 1);
+        assert_eq!(ttc_face_count(b"OTTO\0\x01"), 1);
+        assert_eq!(ttc_face_count(b"ttcf\0\x01\0\0\0\0\0\x12"), 18);
+        assert_eq!(ttc_face_count(b"ttcf\0\x01\0\0\0\0\0\0"), 1);
+        assert_eq!(
+            ttc_face_count(b"ttcf\0\x01\0\0\xff\xff\xff\xff"),
+            MAX_TTC_FACES
+        );
     }
 
     #[test]
@@ -1299,7 +1428,7 @@ mod tests {
             // máquina sem Segoe UI, Tahoma, Noto, Liberation ou DejaVu
             return;
         };
-        let fv = FontVec::try_from_vec_and_index(sys.data.clone(), sys.index)
+        let fv = FontVec::try_from_vec_and_index(sys.font_data.font.to_vec(), sys.index)
             .expect("fonte validada deve abrir no ab_glyph");
         let defs = egui::FontDefinitions::default();
         let mut chain = vec![fv];
@@ -1653,7 +1782,7 @@ mod tests {
             // Ambiente headless mínimo sem fonte CJK instalada.
             return;
         };
-        let fv = FontVec::try_from_vec_and_index(sys.data.clone(), sys.index)
+        let fv = FontVec::try_from_vec_and_index(sys.font_data.font.to_vec(), sys.index)
             .expect("fonte validada deve abrir no ab_glyph");
         let defs = build_font_definitions();
         let mut chain = Vec::new();
@@ -1680,6 +1809,47 @@ mod tests {
                     ch,
                     ch as u32,
                     cmd.label_in(Language::Ja)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn catalogo_pt_br_tem_cobertura_total_nas_fontes_embutidas() {
+        // Regressão: caracteres como `＋` (U+FF0B) ficavam sem glifo nas fontes embutidas
+        // e viravam tofu `□` ou caíam em fonte CJK desalinhada.
+        let defs = build_font_definitions();
+        let mut embedded = Vec::new();
+        for key in [
+            KEY_SELAWIK_REGULAR,
+            KEY_SELAWIK_SEMIBOLD,
+            KEY_INTER_REGULAR,
+            KEY_INTER_SEMIBOLD,
+            KEY_NOTO_SANS_REGULAR,
+            KEY_NOTO_SANS_MATH,
+            KEY_HACK_BUILTIN,
+        ] {
+            if let Some(fd) = defs.font_data.get(key) {
+                if let Ok(fv) = FontVec::try_from_vec_and_index(fd.font.to_vec(), fd.index) {
+                    embedded.push(fv);
+                }
+            }
+        }
+        let raw = include_str!("../../../i18n/pt-BR.json");
+        let map: std::collections::HashMap<String, String> =
+            serde_json::from_str(raw).expect("pt-BR.json válido");
+        for (k, v) in map {
+            for ch in v.chars() {
+                if ch.is_control() || ch.is_whitespace() {
+                    continue;
+                }
+                assert!(
+                    embedded.iter().any(|f| f.glyph_id(ch).0 != 0),
+                    "glifo ausente nas fontes embutidas para {:?} (U+{:04X}) em pt-BR[{:?}] = {:?}",
+                    ch,
+                    ch as u32,
+                    k,
+                    v
                 );
             }
         }

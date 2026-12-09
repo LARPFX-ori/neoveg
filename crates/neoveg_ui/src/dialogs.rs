@@ -1857,7 +1857,7 @@ impl App {
                         egui::TextEdit::singleline(&mut self.dlg.customize_toolbar_filter)
                             .desired_width(220.0),
                     );
-                    if ui.button("＋ Separador (|)").clicked()
+                    if ui.button("+ Separador (|)").clicked()
                         && draft.len() < neoveg_common::prefs::MAX_TOOLBAR_BUTTONS
                     {
                         draft.push("|".into());
@@ -5271,10 +5271,7 @@ impl App {
                         let cur = if t.font_path.is_empty() {
                             tr(lang, "Padrão").to_string()
                         } else {
-                            Path::new(&t.font_path)
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default()
+                            crate::media::generate::font_display_name(&t.font_path)
                         };
                         egui::ComboBox::from_id_salt("font")
                             .selected_text(cur)
@@ -5286,10 +5283,10 @@ impl App {
                                     tr(lang, "Padrão"),
                                 );
                                 for f in &fonts {
-                                    let n = Path::new(f)
-                                        .file_name()
-                                        .map(|s| s.to_string_lossy().to_string())
-                                        .unwrap_or_default();
+                                    if f.is_empty() {
+                                        continue;
+                                    }
+                                    let n = crate::media::generate::font_display_name(f);
                                     ui.selectable_value(&mut t.font_path, f.clone(), n);
                                 }
                             });
@@ -5475,6 +5472,31 @@ impl App {
                             .desired_rows(6)
                             .desired_width(f32::INFINITY),
                     );
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "Fonte"));
+                        let cur = if cr.font_path.is_empty() {
+                            tr(lang, "Padrão").to_string()
+                        } else {
+                            crate::media::generate::font_display_name(&cr.font_path)
+                        };
+                        egui::ComboBox::from_id_salt("credit_roll_font")
+                            .selected_text(cur)
+                            .height(300.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut cr.font_path,
+                                    String::new(),
+                                    tr(lang, "Padrão"),
+                                );
+                                for f in &fonts {
+                                    if f.is_empty() {
+                                        continue;
+                                    }
+                                    let n = crate::media::generate::font_display_name(f);
+                                    ui.selectable_value(&mut cr.font_path, f.clone(), n);
+                                }
+                            });
+                    });
                     ui.add(
                         egui::Slider::new(&mut cr.font_size, 1.5..=20.0)
                             .text(tr(lang, "Tamanho (%)")),

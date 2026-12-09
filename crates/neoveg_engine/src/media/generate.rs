@@ -2,27 +2,142 @@
 //! barras de cor, ruído e títulos/texto com animação.
 
 use crate::model::{GenSpec, TextAlign, TextAnim, TextDirection, TextSpec};
-use ab_glyph::{point, Font, FontArc, PxScale, ScaleFont};
+use ab_glyph::{point, Font, FontArc, FontVec, GlyphId, PxScale, ScaleFont};
 use image::RgbaImage;
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+/// Fonte aberta `Noto Sans Regular` (`OFL-1.1`) embutida como fallback seguro
+/// para renderização de títulos, legendas e créditos mesmo sem fontes no SO.
+pub const EMBEDDED_NOTO_SANS_REGULAR: &[u8] =
+    include_bytes!("../../../../assets/fonts/NotoSans-Regular.ttf");
+
+/// Limite máximo aceito para leitura de arquivo de fonte em disco (64 MiB, AGENTS.md §0.4).
+const MAX_FONT_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Profundidade máxima de varredura recursiva de pastas de fontes do sistema (§0.5).
+const MAX_FONT_SCAN_DEPTH: usize = 4;
+/// Quantidade máxima de arquivos de fonte retornados por `list_system_fonts` (§0.4).
+const MAX_SYSTEM_FONTS: usize = 2048;
+/// Número máximo de faces inspecionadas dentro de uma coleção `.ttc`.
+const MAX_TTC_FACES: u32 = 64;
 
 #[derive(Default)]
 pub struct Fonts {
     cache: Mutex<HashMap<String, Option<FontArc>>>,
 }
 
-const SYSTEM_FONTS: [&str; 9] = [
-    "C:\\Windows\\Fonts\\segoeui.ttf",
-    "C:\\Windows\\Fonts\\tahoma.ttf",
-    "C:\\Windows\\Fonts\\arial.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/Library/Fonts/Arial.ttf",
-    "/System/Library/Fonts/SFNS.ttf",
-];
+fn candidate_default_system_fonts() -> Vec<PathBuf> {
+    let win_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+    vec![
+        win_dir.join("segoeui.ttf"),
+        win_dir.join("tahoma.ttf"),
+        win_dir.join("arial.ttf"),
+        PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+        PathBuf::from("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        PathBuf::from("/System/Library/Fonts/Supplemental/Arial.ttf"),
+        PathBuf::from("/Library/Fonts/Arial.ttf"),
+        PathBuf::from("/System/Library/Fonts/SFNS.ttf"),
+    ]
+}
+
+fn read_bounded_font_bytes(path: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let meta_len = file.metadata().ok().map_or(0, |m| m.len());
+    if meta_len == 0 || meta_len > MAX_FONT_FILE_BYTES {
+        return None;
+    }
+    let cap = usize::try_from(meta_len).ok()?;
+    let mut buf = Vec::with_capacity(cap);
+    file.take(MAX_FONT_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.is_empty() || buf.len() as u64 > MAX_FONT_FILE_BYTES {
+        return None;
+    }
+    Some(buf)
+}
+
+/// Devolve o número de faces declaradas em um `.ttc` (`ttcf`) limitado a `MAX_TTC_FACES`,
+/// ou `1` para fontes simples `.ttf`/`.otf`.
+pub(crate) fn ttc_face_count(bytes: &[u8]) -> u32 {
+    if bytes.get(0..4) == Some(b"ttcf") {
+        if let Some(raw) = bytes.get(8..12) {
+            let n = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            return n.clamp(1, MAX_TTC_FACES);
+        }
+    }
+    1
+}
+
+fn has_basic_latin(font: &FontVec) -> bool {
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        .chars()
+        .all(|c| font.glyph_id(c).0 != 0)
+}
+
+fn load_font_arc_from_bytes(bytes: Vec<u8>, require_latin: bool) -> Option<FontArc> {
+    let count = ttc_face_count(&bytes);
+    if count == 1 {
+        let fv = FontVec::try_from_vec_and_index(bytes, 0).ok()?;
+        let valid_units = fv
+            .units_per_em()
+            .is_some_and(|u| (16.0..=16384.0).contains(&u));
+        if valid_units && (!require_latin || has_basic_latin(&fv)) {
+            return Some(FontArc::new(fv));
+        }
+        return None;
+    }
+    for idx in 0..count {
+        let Ok(fv) = FontVec::try_from_vec_and_index(bytes.clone(), idx) else {
+            continue;
+        };
+        let valid_units = fv
+            .units_per_em()
+            .is_some_and(|u| (16.0..=16384.0).contains(&u));
+        if !valid_units {
+            continue;
+        }
+        if require_latin && !has_basic_latin(&fv) {
+            continue;
+        }
+        return Some(FontArc::new(fv));
+    }
+    None
+}
+
+/// Fonte embutida (`Noto Sans Regular`, `OFL-1.1`) usada como fallback garantido
+/// quando nenhuma fonte do SO está disponível ou quando um glifo falta na fonte principal.
+pub(crate) fn embedded_fallback_font() -> Option<FontArc> {
+    static EMBEDDED: OnceLock<Option<FontArc>> = OnceLock::new();
+    EMBEDDED
+        .get_or_init(|| FontArc::try_from_slice(EMBEDDED_NOTO_SANS_REGULAR).ok())
+        .clone()
+}
+
+/// Tenta localizar uma fonte pelo nome do arquivo (case-insensitive) quando um projeto
+/// `.neoveg` salvo em outra máquina/SO aponta para um caminho que não existe localmente.
+fn find_system_font_by_filename(path: &str) -> Option<PathBuf> {
+    let target = Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())?
+        .to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    list_system_fonts().into_iter().find_map(|cand| {
+        let cname = Path::new(&cand)
+            .file_name()
+            .and_then(|s| s.to_str())?
+            .to_ascii_lowercase();
+        (cname == target).then(|| PathBuf::from(cand))
+    })
+}
 
 impl Fonts {
     pub fn get(&self, path: &str) -> Option<FontArc> {
@@ -36,9 +151,13 @@ impl Fonts {
         let f = if path.is_empty() {
             default_font()
         } else {
-            std::fs::read(path)
-                .ok()
-                .and_then(|b| FontArc::try_from_vec(b).ok())
+            read_bounded_font_bytes(Path::new(path))
+                .and_then(|b| load_font_arc_from_bytes(b, false))
+                .or_else(|| {
+                    find_system_font_by_filename(path)
+                        .and_then(|p| read_bounded_font_bytes(&p))
+                        .and_then(|b| load_font_arc_from_bytes(b, false))
+                })
                 .or_else(default_font)
         };
         c.insert(path.to_string(), f.clone());
@@ -47,61 +166,232 @@ impl Fonts {
 }
 
 fn default_font() -> Option<FontArc> {
-    system_font()
+    system_font().or_else(embedded_fallback_font)
 }
 
-/// Carrega e mantém em cache uma fonte TrueType/OpenType do sistema operacional (§1.5).
+/// Carrega e mantém em cache uma fonte TrueType/OpenType do sistema operacional (§1.5),
+/// validando cobertura latina básica (evita fontes de símbolos como Wingdings) e caindo
+/// na fonte aberta `Noto Sans` embutida se nenhuma fonte do SO existir.
 pub(crate) fn system_font() -> Option<FontArc> {
-    static CACHED: std::sync::OnceLock<Option<FontArc>> = std::sync::OnceLock::new();
+    static CACHED: OnceLock<Option<FontArc>> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            for p in SYSTEM_FONTS {
-                if let Ok(b) = std::fs::read(p) {
-                    if let Ok(f) = FontArc::try_from_vec(b) {
+            for p in candidate_default_system_fonts() {
+                if let Some(b) = read_bounded_font_bytes(&p) {
+                    if let Some(f) = load_font_arc_from_bytes(b, true) {
                         return Some(f);
                     }
                 }
             }
-            // Fallback em tempo de execução para qualquer fonte TTF/OTF do sistema operacional (§1.5).
             for p in list_system_fonts() {
-                if let Ok(b) = std::fs::read(&p) {
-                    if let Ok(f) = FontArc::try_from_vec(b) {
+                if let Some(b) = read_bounded_font_bytes(Path::new(&p)) {
+                    if let Some(f) = load_font_arc_from_bytes(b, true) {
                         return Some(f);
                     }
                 }
             }
-            None
+            embedded_fallback_font()
         })
         .clone()
 }
 
-/// Lista fontes TTF/OTF instaladas no sistema (para o seletor de fonte).
-pub fn list_system_fonts() -> Vec<String> {
-    let mut out = vec![];
-    for dir in [
-        "C:\\Windows\\Fonts",
-        "/usr/share/fonts/truetype",
-        "/usr/share/fonts/truetype/dejavu",
-        "/usr/share/fonts/truetype/liberation",
-        "/usr/share/fonts/truetype/noto",
-        "/Library/Fonts",
-    ] {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let ext = p
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if ext == "ttf" || ext == "otf" {
-                    out.push(p.to_string_lossy().to_string());
-                }
+fn scan_font_dir(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out: &mut Vec<String>) {
+    if depth > MAX_FONT_SCAN_DEPTH || out.len() >= MAX_SYSTEM_FONTS {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if out.len() >= MAX_SYSTEM_FONTS {
+            break;
+        }
+        let Ok(ft) = e.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let p = e.path();
+        if ft.is_dir() {
+            scan_font_dir(&p, depth + 1, seen, out);
+        } else if ft.is_file() {
+            let ext = p
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(ext.as_str(), "ttf" | "otf" | "ttc") && seen.insert(p.clone()) {
+                out.push(p.to_string_lossy().to_string());
             }
         }
     }
+}
+
+/// Lista fontes TTF/OTF/TTC instaladas no sistema (incluindo fontes de usuário no
+/// Windows 10/11 e subpastas no Linux/macOS), com limite de profundidade e quantidade.
+pub fn list_system_fonts() -> Vec<String> {
+    let mut dirs = Vec::new();
+    let win_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+    dirs.push(win_dir);
+    if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(
+            PathBuf::from(local_app)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
+    }
+    dirs.push(PathBuf::from("/usr/share/fonts"));
+    dirs.push(PathBuf::from("/usr/local/share/fonts"));
+    dirs.push(PathBuf::from("/System/Library/Fonts"));
+    dirs.push(PathBuf::from("/Library/Fonts"));
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        dirs.push(h.join(".local/share/fonts"));
+        dirs.push(h.join(".fonts"));
+        dirs.push(h.join("Library/Fonts"));
+    }
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        scan_font_dir(&dir, 0, &mut seen, &mut out);
+    }
     out.sort();
     out
+}
+
+fn read_u16_be(b: &[u8], off: usize) -> Option<u16> {
+    let s = b.get(off..off.checked_add(2)?)?;
+    Some(u16::from_be_bytes([s[0], s[1]]))
+}
+
+fn read_u32_be(b: &[u8], off: usize) -> Option<u32> {
+    let s = b.get(off..off.checked_add(4)?)?;
+    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Extrai o nome legível (Name ID 4 — Full Font Name, ou Family + Subfamily) da
+/// tabela SFNT `name` de uma fonte `.ttf`, `.otf` ou `.ttc` sem pânico em entradas hostis.
+pub fn parse_sfnt_display_name(bytes: &[u8]) -> Option<String> {
+    let sfnt_off = if bytes.get(0..4) == Some(b"ttcf") {
+        let count = read_u32_be(bytes, 8)?;
+        if count == 0 {
+            return None;
+        }
+        usize::try_from(read_u32_be(bytes, 12)?).ok()?
+    } else {
+        0usize
+    };
+    let num_tables = usize::from(read_u16_be(bytes, sfnt_off.checked_add(4)?)?);
+    let mut name_off = None;
+    let mut name_len = 0usize;
+    let dir_base = sfnt_off.checked_add(12)?;
+    for i in 0..num_tables.min(128) {
+        let rec = dir_base.checked_add(i.checked_mul(16)?)?;
+        if bytes.get(rec..rec.checked_add(4)?)? == b"name" {
+            name_off = Some(usize::try_from(read_u32_be(bytes, rec.checked_add(8)?)?).ok()?);
+            name_len = usize::try_from(read_u32_be(bytes, rec.checked_add(12)?)?).ok()?;
+            break;
+        }
+    }
+    let table_off = name_off?;
+    let table = bytes.get(table_off..table_off.checked_add(name_len)?)?;
+    let count = usize::from(read_u16_be(table, 2)?);
+    let storage_off = usize::from(read_u16_be(table, 4)?);
+    let storage = table.get(storage_off..)?;
+
+    let mut full_win: Option<String> = None;
+    let mut full_mac: Option<String> = None;
+    let mut fam_win: Option<String> = None;
+    let mut sub_win: Option<String> = None;
+
+    for i in 0..count.min(256) {
+        let rec = 6usize.checked_add(i.checked_mul(12)?)?;
+        let platform_id = read_u16_be(table, rec)?;
+        let encoding_id = read_u16_be(table, rec + 2)?;
+        let name_id = read_u16_be(table, rec + 6)?;
+        let str_len = usize::from(read_u16_be(table, rec + 8)?);
+        let str_off = usize::from(read_u16_be(table, rec + 10)?);
+        if !matches!(name_id, 1 | 2 | 4) || str_len == 0 || str_len > 512 {
+            continue;
+        }
+        let Some(raw) = storage.get(str_off..str_off.saturating_add(str_len)) else {
+            continue;
+        };
+        let decoded = if platform_id == 3 && matches!(encoding_id, 1 | 10) || platform_id == 0 {
+            if !raw.len().is_multiple_of(2) {
+                continue;
+            }
+            let units: Vec<u16> = raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[hi, lo]| u16::from_be_bytes([hi, lo]))
+                .collect();
+            String::from_utf16_lossy(&units)
+        } else if platform_id == 1 && encoding_id == 0 {
+            raw.iter().map(|&b| char::from(b)).collect()
+        } else {
+            continue;
+        };
+        let clean: String = decoded
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if clean.is_empty() {
+            continue;
+        }
+        match (platform_id, name_id) {
+            (3 | 0, 4) if full_win.is_none() => full_win = Some(clean),
+            (1, 4) if full_mac.is_none() => full_mac = Some(clean),
+            (3 | 0, 1) if fam_win.is_none() => fam_win = Some(clean),
+            (3 | 0, 2) if sub_win.is_none() => sub_win = Some(clean),
+            _ => {}
+        }
+    }
+
+    full_win.or(full_mac).or_else(|| match (fam_win, sub_win) {
+        (Some(f), Some(s)) if !s.eq_ignore_ascii_case("Regular") => Some(format!("{f} {s}")),
+        (Some(f), _) => Some(f),
+        _ => None,
+    })
+}
+
+/// Retorna o nome amigável de uma fonte pelo seu caminho em disco (com cache em memória),
+/// caindo no nome do arquivo caso a tabela `name` não esteja legível.
+pub fn font_display_name(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    static NAMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let cache = NAMES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(path)
+        .cloned()
+    {
+        return hit;
+    }
+    let fallback = Path::new(path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+    let resolved = read_bounded_font_bytes(Path::new(path))
+        .and_then(|b| parse_sfnt_display_name(&b))
+        .unwrap_or(fallback);
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_string(), resolved.clone());
+    resolved
 }
 
 fn to8(c: f32) -> u8 {
@@ -557,6 +847,45 @@ pub fn layout_text_lines(
     )
 }
 
+/// Resolve qual fonte desenha `c`: usa `primary` quando possui glifo real; caso contrário,
+/// tenta a fonte de reserva (ex.: `Noto Sans` embutida) antes de cair em `.notdef`.
+fn resolve_glyph<'a>(
+    primary: &'a FontArc,
+    fallback: Option<&'a FontArc>,
+    c: char,
+) -> (&'a FontArc, GlyphId) {
+    let gid = primary.glyph_id(c);
+    if gid.0 != 0 {
+        return (primary, gid);
+    }
+    if let Some(fb) = fallback {
+        let fgid = fb.glyph_id(c);
+        if fgid.0 != 0 {
+            return (fb, fgid);
+        }
+    }
+    (primary, gid)
+}
+
+/// Aplica `shape_arabic_contextual` mantendo os caracteres originais caso a fonte (nem o
+/// fallback) mapeie os codepoints legados de *Arabic Presentation Forms-B* (`U+FE80..U+FEFC`),
+/// evitando quadros em branco / tofu em fontes OpenType modernas baseadas em `GSUB`.
+fn shape_arabic_for_font(input: &str, primary: &FontArc, fallback: Option<&FontArc>) -> String {
+    let shaped = shape_arabic_contextual(input);
+    if shaped == input {
+        return shaped;
+    }
+    let all_supported = shaped
+        .chars()
+        .filter(|&c| matches!(c as u32, 0xFE70..=0xFEFC))
+        .all(|c| resolve_glyph(primary, fallback, c).1 .0 != 0);
+    if all_supported {
+        shaped
+    } else {
+        input.to_string()
+    }
+}
+
 /// Processa quebra de linha inteligente (UAX #14), shaping árabe e reordenação
 /// bidirecional (UAX #9) respeitando a direção base informada (`Auto`, `Ltr`, `Rtl`).
 pub fn layout_text_lines_directed(
@@ -568,22 +897,31 @@ pub fn layout_text_lines_directed(
     max_line_width_px: f32,
     direction: TextDirection,
 ) -> Vec<(String, f32)> {
-    let sf = font.as_scaled(scale);
+    let tracking_px = if tracking_px.is_finite() {
+        tracking_px
+    } else {
+        0.0
+    };
+    let fallback = embedded_fallback_font();
     let measure_str = |s: &str| -> f32 {
         let mut x = 0.0f32;
-        let mut prev = None;
+        let mut prev: Option<(usize, GlyphId)> = None;
         for (count, c) in s.chars().enumerate() {
-            let g = font.glyph_id(c);
-            if let Some(p) = prev {
-                x += sf.kern(p, g);
+            let (f, g) = resolve_glyph(font, fallback.as_ref(), c);
+            let sf = f.as_scaled(scale);
+            let fptr = f as *const FontArc as usize;
+            if let Some((pp, pg)) = prev {
+                if pp == fptr {
+                    x += sf.kern(pg, g);
+                }
             }
             x += sf.h_advance(g);
             if count > 0 {
                 x += tracking_px;
             }
-            prev = Some(g);
+            prev = Some((fptr, g));
         }
-        x
+        x.max(0.0)
     };
 
     let mut final_lines = Vec::new();
@@ -591,41 +929,50 @@ pub fn layout_text_lines_directed(
     // Divide primeiramente por quebras de linha explícitas
     for raw_line in text.split('\n') {
         let trimmed = raw_line.trim_end_matches('\r');
-        if wrap && max_line_width_px > 10.0 {
+        if wrap && max_line_width_px.is_finite() && max_line_width_px > 10.0 {
             // Usa unicode-linebreak (UAX #14) para encontrar pontos de quebra válidos
-            let mut current_start = 0;
-            let mut last_break_idx = 0;
+            let mut current_start = 0usize;
+            let mut last_break_idx = 0usize;
 
             for (break_idx, break_type) in unicode_linebreak::linebreaks(trimmed) {
-                let candidate = &trimmed[current_start..break_idx];
-                let w = measure_str(candidate.trim_end());
+                let Some(candidate) = trimmed.get(current_start..break_idx) else {
+                    continue;
+                };
+                let shaped_cand =
+                    shape_arabic_for_font(candidate.trim_end(), font, fallback.as_ref());
+                let w = measure_str(&shaped_cand);
                 if w > max_line_width_px && last_break_idx > current_start {
-                    // Quebra na oportunidade anterior
-                    let sub = trimmed[current_start..last_break_idx].trim_end();
-                    if !sub.is_empty() {
-                        final_lines.push(sub);
+                    if let Some(sub) = trimmed
+                        .get(current_start..last_break_idx)
+                        .map(str::trim_end)
+                    {
+                        if !sub.is_empty() {
+                            final_lines.push(sub);
+                        }
                     }
                     current_start = last_break_idx;
                 }
                 last_break_idx = break_idx;
                 if break_type == unicode_linebreak::BreakOpportunity::Mandatory {
-                    let sub = trimmed[current_start..break_idx].trim_end();
-                    if !sub.is_empty() {
-                        final_lines.push(sub);
+                    if let Some(sub) = trimmed.get(current_start..break_idx).map(str::trim_end) {
+                        if !sub.is_empty() {
+                            final_lines.push(sub);
+                        }
                     }
                     current_start = break_idx;
                 }
             }
-            let rem = trimmed[current_start..].trim_end();
-            if !rem.is_empty() || final_lines.is_empty() {
-                final_lines.push(rem);
+            if let Some(rem) = trimmed.get(current_start..).map(str::trim_end) {
+                if !rem.is_empty() || final_lines.is_empty() {
+                    final_lines.push(rem);
+                }
             }
         } else {
             final_lines.push(trimmed);
         }
     }
 
-    // Aplica shaping contextual árabe + UAX #9 Bidirectional Algorithm (unicode-bidi)
+    // Aplica shaping contextual árabe (com fallback seguro) + UAX #9 Bidirectional Algorithm
     let default_level = match direction {
         TextDirection::Auto => None,
         TextDirection::Ltr => Some(unicode_bidi::Level::ltr()),
@@ -633,7 +980,7 @@ pub fn layout_text_lines_directed(
     };
     let mut out = Vec::with_capacity(final_lines.len());
     for line in final_lines {
-        let shaped = shape_arabic_contextual(line);
+        let shaped = shape_arabic_for_font(line, font, fallback.as_ref());
         let bidi_info = unicode_bidi::BidiInfo::new(&shaped, default_level);
         let needs_reorder = bidi_info.has_rtl() || direction == TextDirection::Rtl;
         let visual_text = if needs_reorder {
@@ -663,13 +1010,34 @@ fn layout_mask(
     offset: (f32, f32),
 ) -> Laid {
     let (wu, hu) = (w as usize, h as usize);
-    let mut mask = vec![0f32; wu * hu];
-    let px = (ts.size / 100.0 * h as f32).max(4.0);
+    let mut mask = vec![0f32; wu.saturating_mul(hu)];
+    let size_pct = if ts.size.is_finite() {
+        ts.size.clamp(0.5, 100.0)
+    } else {
+        8.0
+    };
+    let px = (size_pct / 100.0 * h as f32).max(4.0);
     let scale = PxScale::from(px);
     let sf = font.as_scaled(scale);
-    let tracking_px = ts.tracking * px;
-    let max_wrap_w = (ts.wrap_width / 100.0 * w as f32).max(50.0);
-    let line_h = (sf.ascent() - sf.descent() + sf.line_gap()) * ts.line_spacing.max(0.5);
+    let tracking = if ts.tracking.is_finite() {
+        ts.tracking.clamp(-0.5, 4.0)
+    } else {
+        0.0
+    };
+    let tracking_px = tracking * px;
+    let wrap_pct = if ts.wrap_width.is_finite() {
+        ts.wrap_width.clamp(5.0, 100.0)
+    } else {
+        80.0
+    };
+    let max_wrap_w = (wrap_pct / 100.0 * w as f32).max(50.0);
+    let line_spacing = if ts.line_spacing.is_finite() {
+        ts.line_spacing.clamp(0.5, 5.0)
+    } else {
+        1.2
+    };
+    let line_h = ((sf.ascent() - sf.descent() + sf.line_gap()).max(px * 0.5)) * line_spacing;
+    let fallback = embedded_fallback_font();
 
     let laid_lines = layout_text_lines_directed(
         text,
@@ -680,10 +1048,14 @@ fn layout_mask(
         max_wrap_w,
         ts.direction,
     );
-    let block_w = laid_lines.iter().map(|(_, w)| *w).fold(0.0, f32::max);
+    let block_w = laid_lines.iter().map(|(_, lw)| *lw).fold(0.0, f32::max);
     let block_h = line_h * laid_lines.len() as f32;
-    let cx = ts.x * w as f32 + offset.0;
-    let cy = ts.y * h as f32 + offset.1;
+    let tx = if ts.x.is_finite() { ts.x } else { 0.5 };
+    let ty = if ts.y.is_finite() { ts.y } else { 0.5 };
+    let ox = if offset.0.is_finite() { offset.0 } else { 0.0 };
+    let oy = if offset.1.is_finite() { offset.1 } else { 0.0 };
+    let cx = tx * w as f32 + ox;
+    let cy = ty * h as f32 + oy;
     let top = cy - block_h / 2.0;
 
     for (li, (line, lw)) in laid_lines.iter().enumerate() {
@@ -697,26 +1069,31 @@ fn layout_mask(
             continue;
         }
         let mut x = x0;
-        let mut prev = None;
+        let mut prev: Option<(usize, GlyphId)> = None;
         for (count, c) in line.chars().enumerate() {
-            let gid = font.glyph_id(c);
-            if let Some(p) = prev {
-                x += sf.kern(p, gid);
+            let (f, gid) = resolve_glyph(font, fallback.as_ref(), c);
+            let f_scaled = f.as_scaled(scale);
+            let fptr = f as *const FontArc as usize;
+            if let Some((pp, pg)) = prev {
+                if pp == fptr {
+                    x += f_scaled.kern(pg, gid);
+                }
             }
             if count > 0 {
                 x += tracking_px;
             }
             let glyph = gid.with_scale_and_position(scale, point(x, baseline));
-            x += sf.h_advance(gid);
-            prev = Some(gid);
-            if let Some(og) = font.outline_glyph(glyph) {
+            x += f_scaled.h_advance(gid);
+            prev = Some((fptr, gid));
+            if let Some(og) = f.outline_glyph(glyph) {
                 let b = og.px_bounds();
                 og.draw(|gx, gy, cov| {
-                    let px = b.min.x as i32 + gx as i32;
-                    let py = b.min.y as i32 + gy as i32;
-                    if px >= 0 && py >= 0 && (px as usize) < wu && (py as usize) < hu {
-                        let m = &mut mask[py as usize * wu + px as usize];
-                        *m = (*m + cov).min(1.0);
+                    let px_x = b.min.x as i32 + gx as i32;
+                    let px_y = b.min.y as i32 + gy as i32;
+                    if px_x >= 0 && px_y >= 0 && (px_x as usize) < wu && (px_y as usize) < hu {
+                        if let Some(m) = mask.get_mut(px_y as usize * wu + px_x as usize) {
+                            *m = (*m + cov).min(1.0);
+                        }
                     }
                 });
             }
@@ -727,65 +1104,100 @@ fn layout_mask(
 
 /// Dilatação (max) separável com raio r.
 fn dilate(m: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    if r == 0 {
-        return m.to_vec();
+    let Some(total) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    if w == 0 || h == 0 || m.len() < total {
+        return Vec::new();
     }
-    let mut tmp = vec![0f32; w * h];
+    if r == 0 {
+        return m[..total].to_vec();
+    }
+    let mut tmp = vec![0f32; total];
     for y in 0..h {
+        let row_off = y * w;
         for x in 0..w {
             let a = x.saturating_sub(r);
-            let b = (x + r).min(w - 1);
+            let b = x.saturating_add(r).min(w - 1);
             let mut v = 0f32;
             for xx in a..=b {
-                v = v.max(m[y * w + xx]);
+                if let Some(&val) = m.get(row_off + xx) {
+                    v = v.max(val);
+                }
             }
-            tmp[y * w + x] = v;
+            if let Some(dst) = tmp.get_mut(row_off + x) {
+                *dst = v;
+            }
         }
     }
-    let mut out = vec![0f32; w * h];
+    let mut out = vec![0f32; total];
     for y in 0..h {
         let a = y.saturating_sub(r);
-        let b = (y + r).min(h - 1);
+        let b = y.saturating_add(r).min(h - 1);
         for x in 0..w {
             let mut v = 0f32;
             for yy in a..=b {
-                v = v.max(tmp[yy * w + x]);
+                if let Some(&val) = tmp.get(yy * w + x) {
+                    v = v.max(val);
+                }
             }
-            out[y * w + x] = v;
+            if let Some(dst) = out.get_mut(y * w + x) {
+                *dst = v;
+            }
         }
     }
     out
 }
 
 pub fn box_blur_mask(m: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    if r == 0 {
-        return m.to_vec();
+    let Some(total) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    if w == 0 || h == 0 || m.len() < total {
+        return Vec::new();
     }
+    if r == 0 {
+        return m[..total].to_vec();
+    }
+    let r = r.min(w.max(h));
     let norm = 1.0 / (2 * r + 1) as f32;
-    let mut tmp = vec![0f32; w * h];
+    let mut tmp = vec![0f32; total];
     for y in 0..h {
-        let row = &m[y * w..(y + 1) * w];
+        let Some(row) = m.get(y * w..(y + 1) * w) else {
+            continue;
+        };
+        let first = row.first().copied().unwrap_or(0.0);
         let mut acc = 0f32;
         acc += row.iter().take(r.min(w - 1) + 1).sum::<f32>();
-        acc += row[0] * r as f32;
+        acc += first * r as f32;
         for x in 0..w {
-            tmp[y * w + x] = acc * norm;
-            let add = row[(x + r + 1).min(w - 1)];
-            let sub = row[x.saturating_sub(r)];
+            if let Some(dst) = tmp.get_mut(y * w + x) {
+                *dst = acc * norm;
+            }
+            let add = row
+                .get(x.saturating_add(r).saturating_add(1).min(w - 1))
+                .copied()
+                .unwrap_or(0.0);
+            let sub = row.get(x.saturating_sub(r)).copied().unwrap_or(0.0);
             acc += add - sub;
         }
     }
-    let mut out = vec![0f32; w * h];
+    let mut out = vec![0f32; total];
     for x in 0..w {
         let mut acc = 0f32;
         for i in 0..=r.min(h - 1) {
-            acc += tmp[i * w + x];
+            acc += tmp.get(i * w + x).copied().unwrap_or(0.0);
         }
-        acc += tmp[x] * r as f32;
+        acc += tmp.get(x).copied().unwrap_or(0.0) * r as f32;
         for y in 0..h {
-            out[y * w + x] = acc * norm;
-            let add = tmp[(y + r + 1).min(h - 1) * w + x];
-            let sub = tmp[y.saturating_sub(r) * w + x];
+            if let Some(dst) = out.get_mut(y * w + x) {
+                *dst = acc * norm;
+            }
+            let add = tmp
+                .get(y.saturating_add(r).saturating_add(1).min(h - 1) * w + x)
+                .copied()
+                .unwrap_or(0.0);
+            let sub = tmp.get(y.saturating_sub(r) * w + x).copied().unwrap_or(0.0);
             acc += add - sub;
         }
     }
@@ -797,24 +1209,41 @@ fn render_text(ts: &TextSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImag
     let Some(font) = fonts.get(&ts.font_path) else {
         return img;
     };
-    let dur = ts.anim_duration.max(0.1) as f64;
+    let t = if t.is_finite() { t } else { 0.0 };
+    let dur = if ts.anim_duration.is_finite() {
+        f64::from(ts.anim_duration.max(0.1))
+    } else {
+        1.0
+    };
     let prog = (t / dur).clamp(0.0, 1.0) as f32;
     let mut text = ts.text.clone();
     let mut offset = (0.0f32, 0.0f32);
     let mut alpha = 1.0f32;
+    let safe_size = if ts.size.is_finite() {
+        ts.size.clamp(0.5, 100.0)
+    } else {
+        8.0
+    };
+    let safe_ls = if ts.line_spacing.is_finite() {
+        ts.line_spacing.clamp(0.5, 5.0)
+    } else {
+        1.2
+    };
+    let safe_x = if ts.x.is_finite() { ts.x } else { 0.5 };
+    let safe_y = if ts.y.is_finite() { ts.y } else { 0.5 };
     match ts.anim {
         TextAnim::None => {}
         TextAnim::ScrollUp => {
             let lines = ts.text.split('\n').count() as f32;
-            let block = lines * ts.size / 100.0 * h as f32 * ts.line_spacing * 1.2;
+            let block = lines * safe_size / 100.0 * h as f32 * safe_ls * 1.2;
             let travel = h as f32 + block;
             // começa abaixo do quadro e termina acima
-            let start = h as f32 * (1.0 - ts.y) + block / 2.0;
+            let start = h as f32 * (1.0 - safe_y) + block / 2.0;
             offset.1 = start - travel * prog;
         }
         TextAnim::CrawlLeft => {
-            let approx_w = ts.text.chars().count() as f32 * ts.size / 100.0 * h as f32 * 0.55;
-            let start = w as f32 * (1.0 - ts.x) + approx_w / 2.0;
+            let approx_w = ts.text.chars().count() as f32 * safe_size / 100.0 * h as f32 * 0.55;
+            let start = w as f32 * (1.0 - safe_x) + approx_w / 2.0;
             offset.0 = start - (w as f32 + approx_w) * prog;
         }
         TextAnim::Typewriter => {
@@ -835,7 +1264,12 @@ fn render_text(ts: &TextSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImag
     }
     let laid = layout_mask(ts, &text, &font, w, h, offset);
     let (wu, hu) = (laid.w, laid.h);
-    let outline_px = (ts.outline / 100.0 * h as f32).round() as usize;
+    let outline_pct = if ts.outline.is_finite() {
+        ts.outline.clamp(0.0, 10.0)
+    } else {
+        0.0
+    };
+    let outline_px = ((outline_pct / 100.0 * h as f32).round() as usize).min(64);
     let outline = if outline_px > 0 {
         Some(box_blur_mask(
             &dilate(&laid.mask, wu, hu, outline_px),
@@ -911,10 +1345,26 @@ fn render_credit_roll(
     let Some(font) = fonts.get(&cr.font_path) else {
         return img;
     };
-    let dur = f64::from(cr.scroll_duration.max(0.5));
+    let fallback = embedded_fallback_font();
+    let t = if t.is_finite() { t } else { 0.0 };
+    let dur = if cr.scroll_duration.is_finite() {
+        f64::from(cr.scroll_duration.max(0.5))
+    } else {
+        10.0
+    };
     let prog = (t / dur).clamp(0.0, 1.0) as f32;
-    let base_px = (cr.font_size.clamp(1.5, 30.0) / 100.0 * h as f32).max(10.0);
-    let line_h = base_px * cr.line_spacing.clamp(0.8, 4.0);
+    let font_size = if cr.font_size.is_finite() {
+        cr.font_size.clamp(1.5, 30.0)
+    } else {
+        5.5
+    };
+    let line_sp = if cr.line_spacing.is_finite() {
+        cr.line_spacing.clamp(0.8, 4.0)
+    } else {
+        1.4
+    };
+    let base_px = (font_size / 100.0 * h as f32).max(10.0);
+    let line_h = base_px * line_sp;
 
     let draw_str =
         |img: &mut RgbaImage, text: &str, scale_px: f32, x0: f32, baseline: f32, col: [f32; 4]| {
@@ -922,18 +1372,21 @@ fn render_credit_roll(
                 return;
             }
             let scale = PxScale::from(scale_px);
-            let sf = font.as_scaled(scale);
             let mut x = x0;
-            let mut prev = None;
+            let mut prev: Option<(usize, GlyphId)> = None;
             for ch in text.chars() {
-                let gid = font.glyph_id(ch);
-                if let Some(p) = prev {
-                    x += sf.kern(p, gid);
+                let (f, gid) = resolve_glyph(&font, fallback.as_ref(), ch);
+                let sf = f.as_scaled(scale);
+                let fptr = f as *const FontArc as usize;
+                if let Some((pp, pg)) = prev {
+                    if pp == fptr {
+                        x += sf.kern(pg, gid);
+                    }
                 }
                 let glyph = gid.with_scale_and_position(scale, point(x, baseline));
                 x += sf.h_advance(gid);
-                prev = Some(gid);
-                if let Some(og) = font.outline_glyph(glyph) {
+                prev = Some((fptr, gid));
+                if let Some(og) = f.outline_glyph(glyph) {
                     let b = og.px_bounds();
                     og.draw(|gx, gy, cov| {
                         let px = b.min.x as i32 + gx as i32;
@@ -962,16 +1415,19 @@ fn render_credit_roll(
 
     let measure_w = |text: &str, scale_px: f32| -> f32 {
         let scale = PxScale::from(scale_px);
-        let sf = font.as_scaled(scale);
         let mut x = 0.0_f32;
-        let mut prev = None;
+        let mut prev: Option<(usize, GlyphId)> = None;
         for ch in text.chars() {
-            let gid = font.glyph_id(ch);
-            if let Some(p) = prev {
-                x += sf.kern(p, gid);
+            let (f, gid) = resolve_glyph(&font, fallback.as_ref(), ch);
+            let sf = f.as_scaled(scale);
+            let fptr = f as *const FontArc as usize;
+            if let Some((pp, pg)) = prev {
+                if pp == fptr {
+                    x += sf.kern(pg, gid);
+                }
             }
             x += sf.h_advance(gid);
-            prev = Some(gid);
+            prev = Some((fptr, gid));
         }
         x
     };
@@ -1118,5 +1574,69 @@ mod tests {
         );
         assert_eq!(arabic_lines.len(), 1);
         assert!(!arabic_lines[0].0.is_empty());
+    }
+
+    #[test]
+    fn box_blur_mask_e_text_spec_hostis_nunca_entram_em_panico() {
+        // Regressão: w == 0 ou h == 0 causava underflow `w - 1` / `h - 1` antes da correção.
+        assert!(box_blur_mask(&[], 0, 0, 2).is_empty());
+        assert!(box_blur_mask(&[], 0, 10, 2).is_empty());
+        assert!(box_blur_mask(&[], 10, 0, 2).is_empty());
+        assert!(box_blur_mask(&[1.0], 4, 4, 2).is_empty());
+        assert!(dilate(&[], 0, 0, 2).is_empty());
+
+        // TextSpec hostil (NaN, outline gigante, caminho inexistente) não entra em pânico
+        // e cai na fonte embutida renderizando pixels de texto válidos.
+        let fonts = Fonts::default();
+        let hostile = TextSpec {
+            text: "Neoveg".into(),
+            font_path: "/caminho/inexistente/fonte_falsa.ttf".into(),
+            size: f32::NAN,
+            outline: 9999.0,
+            tracking: f32::INFINITY,
+            line_spacing: f32::NEG_INFINITY,
+            wrap: true,
+            wrap_width: f32::NAN,
+            x: f32::NAN,
+            y: f32::NAN,
+            anim_duration: f32::NAN,
+            ..TextSpec::default()
+        };
+        let img = render(&GenSpec::Text(hostile), f64::NAN, 160, 90, &fonts);
+        assert_eq!(img.dimensions(), (160, 90));
+    }
+
+    #[test]
+    fn fonte_embutida_e_nome_sfnt_funcionam_e_rejeitam_bytes_hostis() {
+        let emb = embedded_fallback_font().expect("Noto Sans embutida deve abrir");
+        assert_ne!(emb.glyph_id('A').0, 0);
+        let name = parse_sfnt_display_name(EMBEDDED_NOTO_SANS_REGULAR)
+            .expect("tabela name da Noto Sans embutida");
+        assert!(
+            name.contains("Noto"),
+            "nome SFNT inesperado para Noto Sans: {name:?}"
+        );
+        // Entradas corrompidas na leitura de tabela name / ttc não entram em pânico.
+        assert_eq!(parse_sfnt_display_name(&[]), None);
+        assert_eq!(
+            parse_sfnt_display_name(b"ttcf\0\x01\0\0\xff\xff\xff\xff"),
+            None
+        );
+        assert_eq!(parse_sfnt_display_name(&vec![0xFF; 512]), None);
+        assert_eq!(ttc_face_count(&[]), 1);
+        assert_eq!(
+            ttc_face_count(b"ttcf\0\x01\0\0\x00\x00\x00\x99"),
+            MAX_TTC_FACES
+        );
+    }
+
+    #[test]
+    fn fallback_de_glifo_e_shaping_arabe_seguro_em_fonte_latina() {
+        // A fonte Noto Sans Regular não tem formas de apresentação árabes nem caracteres
+        // árabes: `shape_arabic_for_font` não deve destruir caracteres quando a fonte não
+        // suporta Presentation Forms-B.
+        let noto = embedded_fallback_font().expect("Noto Sans embutida");
+        let preserved = shape_arabic_for_font("سلام", &noto, Some(&noto));
+        assert_eq!(preserved, "سلام");
     }
 }
