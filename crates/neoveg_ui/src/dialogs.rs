@@ -1361,7 +1361,7 @@ pub struct Dialogs {
     save_chain_name: String,
     pub customize_toolbar_open: bool,
     pub customize_toolbar_draft: Option<Vec<String>>,
-    customize_toolbar_filter: String,
+    pub(crate) customize_toolbar_filter: String,
     pub cmd_marker_open: bool,
     pub cmd_marker_label: String,
     pub cmd_marker_type: String,
@@ -1836,6 +1836,7 @@ impl App {
             self.dlg.customize_toolbar_open = false;
             return;
         };
+        let lang = self.lang();
         let mut open = true;
         let mut save_close = false;
         let mut cancel_close = false;
@@ -1845,19 +1846,20 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(600.0)
-            .default_height(420.0)
+            .default_width(680.0)
+            .min_width(540.0)
+            .default_height(440.0)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.screen_rect().center())
             .show(ctx, |ui| {
-                ui.label("Escolha quais comandos da Tabela Única aparecem na barra de ferramentas principal (VEGAS Pro p. 75).");
+                ui.label("Escolha quais comandos da Tabela Única aparecem na barra de ferramentas principal.");
                 ui.horizontal(|ui| {
                     ui.label("Filtrar:");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.dlg.customize_toolbar_filter)
                             .desired_width(220.0),
                     );
-                    if ui.button("＋ Separador (|)").clicked()
+                    if ui.button("+ Separador (|)").clicked()
                         && draft.len() < neoveg_common::prefs::MAX_TOOLBAR_BUTTONS
                     {
                         draft.push("|".into());
@@ -1866,14 +1868,18 @@ impl App {
                 ui.separator();
                 let q = self.dlg.customize_toolbar_filter.trim().to_lowercase();
                 ui.columns(2, |cols| {
+                    let avail_w = cols[0].available_width().max(120.0);
                     cols[0].strong("Comandos disponíveis");
                     egui::ScrollArea::vertical()
                         .id_salt("ctb_avail")
-                        .max_height(260.0)
+                        .auto_shrink([false, false])
+                        .max_height(280.0)
                         .show(&mut cols[0], |ui| {
+                            ui.set_width((avail_w - 14.0).max(100.0));
                             for cmd in COMMANDS {
+                                let lbl = cmd.label_in(lang);
                                 if !q.is_empty()
-                                    && !cmd.label.to_lowercase().contains(&q)
+                                    && !lbl.to_lowercase().contains(&q)
                                     && !cmd.id.to_lowercase().contains(&q)
                                 {
                                     continue;
@@ -1887,39 +1893,52 @@ impl App {
                                     {
                                         draft.push(cmd.id.to_string());
                                     }
-                                    ui.label(egui::RichText::new(cmd.label).small())
-                                        .on_hover_text(cmd.id);
+                                    ui.add(egui::Label::new(egui::RichText::new(lbl).small()).truncate())
+                                        .on_hover_text(format!("{lbl}\n({})", cmd.id));
                                 });
                             }
                         });
 
+                    let active_w = cols[1].available_width().max(120.0);
                     cols[1].strong(format!("Barra ativa ({})", draft.len()));
                     let mut move_up: Option<usize> = None;
                     let mut move_down: Option<usize> = None;
                     let mut remove_idx: Option<usize> = None;
                     egui::ScrollArea::vertical()
                         .id_salt("ctb_active")
-                        .max_height(260.0)
+                        .auto_shrink([false, false])
+                        .max_height(280.0)
                         .show(&mut cols[1], |ui| {
+                            ui.set_width((active_w - 14.0).max(100.0));
                             for (i, id) in draft.iter().enumerate() {
                                 ui.horizontal(|ui| {
                                     let lbl = if id == "|" {
                                         "── Separador ──"
                                     } else {
                                         neoveg_engine::commands::find_command(id)
-                                            .map(|c| c.label)
+                                            .map(|c| c.label_in(lang))
                                             .unwrap_or(id.as_str())
                                     };
-                                    if i > 0 && ui.small_button("↑").clicked() {
+                                    if ui
+                                        .add_enabled(i > 0, egui::Button::new("↑").small())
+                                        .clicked()
+                                    {
                                         move_up = Some(i);
                                     }
-                                    if i + 1 < draft.len() && ui.small_button("↓").clicked() {
+                                    if ui
+                                        .add_enabled(
+                                            i + 1 < draft.len(),
+                                            egui::Button::new("↓").small(),
+                                        )
+                                        .clicked()
+                                    {
                                         move_down = Some(i);
                                     }
                                     if ui.small_button("×").clicked() {
                                         remove_idx = Some(i);
                                     }
-                                    ui.label(egui::RichText::new(lbl).small());
+                                    ui.add(egui::Label::new(egui::RichText::new(lbl).small()).truncate())
+                                        .on_hover_text(format!("{lbl}\n({id})"));
                                 });
                             }
                         });
