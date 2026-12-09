@@ -1091,6 +1091,7 @@
   "Excluir barramento": "Delete Bus",
   "Excluir cadeia": "Delete chain",
   "Excluir intervalo selecionado (ripple)": "Delete Selection Range (Ripple)",
+  "Apagar intervalo selecionado (deixar o espaço)": "删除所选范围 (保留间隙)",
   "Excluir marcador": "Delete Marker",
   "Excluir no cursor": "Delete at cursor",
   "Excluir nota": "Delete note",

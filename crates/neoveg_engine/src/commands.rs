@@ -2198,6 +2198,18 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "edit.lift_range",
+        label: "Apagar intervalo selecionado (deixar o espaço)",
+        menu_path: "Editar/Apagar intervalo selecionado (deixar o espaço)",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: has_time_selection,
+        run: |s, h| {
+            s.lift_time_range();
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
         id: "edit.insert_time",
         label: "Inserir tempo na seleção",
         menu_path: "Editar/Inserir tempo na seleção",
@@ -5281,6 +5293,43 @@ mod tests {
         assert_eq!(s.project.event(idc).unwrap().start, secs(2));
         assert_eq!(s.project.event(id_outra).unwrap().start, secs(3));
         assert_eq!(s.project.markers[0].t, secs(3));
+    }
+
+    /// Lift (três pontos do Premiere/Avid): apaga o que está na seleção de
+    /// tempo e deixa o buraco; Extract (`edit.delete_range_ripple`) fecha.
+    #[test]
+    fn lift_apaga_o_intervalo_e_deixa_o_buraco() {
+        let secs = Ticks::from_secs_i64;
+        let m = midia_teste();
+        let mut p = Project::new_default();
+        let a = Event::new(&m, secs(0), secs(4));
+        let b = Event::new(&m, secs(6), secs(2));
+        let (ida, idb) = (a.id, b.id);
+        p.media.push(m);
+        p.tracks[0].events = vec![a, b];
+        p.markers
+            .push(Marker::new(secs(7), MarkerKind::default(), "m"));
+        let mut s = EditorSession::new(p);
+        let mut h = HeadlessHost;
+        assert!(!is_command_enabled("edit.lift_range", &s, &h));
+        s.time_sel = Some((secs(2), secs(7)));
+        run_command("edit.lift_range", &mut s, &mut h).unwrap();
+        let evs = &s.project.tracks[0].events;
+        // o primeiro perde o fim; do segundo sobra 7..8, sem andar
+        assert_eq!(s.project.event(ida).unwrap().length, secs(2));
+        let rest = evs.iter().find(|e| e.id == idb).unwrap();
+        assert_eq!((rest.start, rest.length), (secs(7), secs(1)));
+        assert_eq!(evs.len(), 2);
+        assert_eq!(s.project.markers[0].t, secs(7), "marcador fica");
+        assert_eq!(s.time_sel, Some((secs(2), secs(7))), "a seleção fica");
+        assert_eq!(s.undo.len(), 1);
+
+        // Extract no mesmo ponto fecha o buraco
+        run_command("edit.undo", &mut s, &mut h).unwrap();
+        s.time_sel = Some((secs(2), secs(7)));
+        run_command("edit.delete_range_ripple", &mut s, &mut h).unwrap();
+        let rest = s.project.event(idb).unwrap();
+        assert_eq!((rest.start, rest.length), (secs(2), secs(1)));
     }
 
     /// Ripple automático com escopo (VEGAS Pro, botão ▾ do Auto Ripple):
