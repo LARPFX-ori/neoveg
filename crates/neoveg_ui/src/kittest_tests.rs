@@ -425,7 +425,7 @@ fn kittest_edit_details_categorias_e_edicao() {
 
     harness.state_mut().edit_details.category = crate::edit_details::DetailsCategory::Markers;
     harness.run_steps(1);
-    harness.get_by_label("＋ Marcador no Cursor").click();
+    harness.get_by_label("+ Marcador no Cursor").click();
     harness.run_steps(2);
     assert_eq!(harness.state().project.markers.len(), 1);
 
@@ -2471,7 +2471,7 @@ fn kittest_barra_grade_marcadores_cd_automacao_borda_e_preferencias() {
         .exec_cmd(Some(&ctx), "options.customize_toolbar");
     harness.run_steps(2);
     let before_tb = harness.state().prefs.toolbar_buttons.len();
-    harness.get_by_label("＋ Separador (|)").click();
+    harness.get_by_label("+ Separador (|)").click();
     harness.run_steps(1);
     harness.get_by_label("OK").click();
     harness.run_steps(2);
