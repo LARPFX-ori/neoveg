@@ -5465,6 +5465,8 @@ pub enum FxKind {
     ColorCurves,
     LabAdjust,
     SoftContrast,
+    /// Desfoque de croma (*Chroma Blur*): suaviza só a cor, sem perder nitidez.
+    ChromaBlur,
     Starburst,
     Glint,
     Defocus,
@@ -5877,7 +5879,8 @@ impl FxKind {
             | FxKind::BroadcastColors
             | FxKind::ColorCurves
             | FxKind::LabAdjust
-            | FxKind::SoftContrast => Some(FxCategory::Color),
+            | FxKind::SoftContrast
+            | FxKind::ChromaBlur => Some(FxCategory::Color),
             FxKind::UnsharpMask
             | FxKind::LinearBlur
             | FxKind::RadialBlur
@@ -5933,7 +5936,7 @@ impl FxKind {
         }
     }
 
-    pub const VIDEO: [FxKind; 72] = [
+    pub const VIDEO: [FxKind; 73] = [
         FxKind::BrightnessContrast,
         FxKind::HslAdjust,
         FxKind::ColorCorrector,
@@ -5999,6 +6002,7 @@ impl FxKind {
         FxKind::ColorCurves,
         FxKind::LabAdjust,
         FxKind::SoftContrast,
+        FxKind::ChromaBlur,
         FxKind::Starburst,
         FxKind::Glint,
         FxKind::Defocus,
@@ -6008,7 +6012,7 @@ impl FxKind {
         FxKind::Halftone,
     ];
     /// Efeitos complementares implementados em `engine::vfx_extra`.
-    pub const VIDEO_EXTRA: [FxKind; 52] = [
+    pub const VIDEO_EXTRA: [FxKind; 53] = [
         FxKind::WhiteBalance,
         FxKind::ColorBalance,
         FxKind::SaturationAdjust,
@@ -6054,6 +6058,7 @@ impl FxKind {
         FxKind::ColorCurves,
         FxKind::LabAdjust,
         FxKind::SoftContrast,
+        FxKind::ChromaBlur,
         FxKind::Starburst,
         FxKind::Glint,
         FxKind::Defocus,
@@ -6147,6 +6152,7 @@ impl FxKind {
             FxKind::ColorCurves => "ColorCurves",
             FxKind::LabAdjust => "LabAdjust",
             FxKind::SoftContrast => "SoftContrast",
+            FxKind::ChromaBlur => "ChromaBlur",
             FxKind::Starburst => "Starburst",
             FxKind::Glint => "Glint",
             FxKind::Defocus => "Defocus",
@@ -6245,6 +6251,7 @@ impl FxKind {
             FxKind::ColorCurves => "Curvas de cor",
             FxKind::LabAdjust => "Ajuste Lab",
             FxKind::SoftContrast => "Contraste suave",
+            FxKind::ChromaBlur => "Desfoque de croma",
             FxKind::Starburst => "Explosão de estrelas",
             FxKind::Glint => "Cintilação",
             FxKind::Defocus => "Desfoque de lente",
@@ -6841,6 +6848,7 @@ impl FxKind {
                     ]
                 }
             }
+            FxKind::ChromaBlur => const { &[p("Raio", 0.0, 20.0, 4.0)] },
             FxKind::Starburst => {
                 const {
                     &[
