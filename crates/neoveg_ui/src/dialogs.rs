@@ -6750,6 +6750,26 @@ impl App {
                         let _ = self.prefs.save();
                         self.set_status(tr(lang, "Atalhos restaurados para os padrões."));
                     }
+                    // conjuntos de teclas de outros editores
+                    ui.menu_button(tr(lang, "Atalhos de outro editor"), |ui| {
+                        for (name, _) in neoveg_engine::commands::KEYMAP_PRESETS {
+                            if ui.button(*name).clicked() {
+                                if let Some(ov) =
+                                    neoveg_engine::commands::keymap_preset_overrides(name)
+                                {
+                                    self.prefs.shortcuts = ov;
+                                    self.dlg.capturing_shortcut = None;
+                                    let _ = self.prefs.save();
+                                    self.set_status(tr_args(
+                                        lang,
+                                        "Atalhos de {name} aplicados.",
+                                        &[("name", name)],
+                                    ));
+                                }
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 });
                 if let Some(cap) = self.dlg.capturing_shortcut {
                     ui.colored_label(

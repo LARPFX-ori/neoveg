@@ -1115,6 +1115,8 @@
   "Erro nas extensões: {err}": "拡張機能のエラー: {err}",
   "Recarregar extensões": "拡張機能を再読み込み",
   "Abrir pasta de extensões": "拡張機能フォルダーを開く",
+  "Atalhos de outro editor": "他の編集ソフトのショートカット",
+  "Atalhos de {name} aplicados.": "{name} のショートカットを適用しました。",
   "Escopo do ripple automático": "自動リップルの範囲",
   "Ripple automático: trilhas afetadas": "自動リップル: 影響を受けるトラック",
   "Ripple automático: trilhas afetadas, barramentos, marcadores e regiões": "自動リップル: 影響を受けるトラック、バス、マーカー、リージョン",

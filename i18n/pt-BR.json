@@ -1115,6 +1115,8 @@
   "Erro nas extensões: {err}": "Erro nas extensões: {err}",
   "Recarregar extensões": "Recarregar extensões",
   "Abrir pasta de extensões": "Abrir pasta de extensões",
+  "Atalhos de outro editor": "Atalhos de outro editor",
+  "Atalhos de {name} aplicados.": "Atalhos de {name} aplicados.",
   "Escopo do ripple automático": "Escopo do ripple automático",
   "Ripple automático: trilhas afetadas": "Ripple automático: trilhas afetadas",
   "Ripple automático: trilhas afetadas, barramentos, marcadores e regiões": "Ripple automático: trilhas afetadas, barramentos, marcadores e regiões",

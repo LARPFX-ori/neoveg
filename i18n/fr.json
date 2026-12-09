@@ -1115,6 +1115,8 @@
   "Erro nas extensões: {err}": "Erreurs des extensions : {err}",
   "Recarregar extensões": "Recharger les extensions",
   "Abrir pasta de extensões": "Ouvrir le dossier des extensions",
+  "Atalhos de outro editor": "Raccourcis d'un autre éditeur",
+  "Atalhos de {name} aplicados.": "Raccourcis de {name} appliqués.",
   "Escopo do ripple automático": "Portée du ripple automatique",
   "Ripple automático: trilhas afetadas": "Ripple automatique : pistes concernées",
   "Ripple automático: trilhas afetadas, barramentos, marcadores e regiões": "Ripple automatique : pistes concernées, bus, marqueurs et régions",
