@@ -56,6 +56,8 @@ pub enum RenderFormat {
     MkvFfv1,
     MkvMjpeg,
     MkvPng,
+    MxfDnxhd,
+    MxfDnxhr,
     AnimatedGif,
     Y4m,
     PngSequence,
@@ -86,7 +88,7 @@ pub enum RenderFormat {
 }
 
 impl RenderFormat {
-    pub const ALL: [RenderFormat; 52] = [
+    pub const ALL: [RenderFormat; 54] = [
         RenderFormat::Mp4H264,
         RenderFormat::Mp4Hevc,
         RenderFormat::Mp4Av1,
@@ -112,6 +114,8 @@ impl RenderFormat {
         RenderFormat::MkvFfv1,
         RenderFormat::MkvMjpeg,
         RenderFormat::MkvPng,
+        RenderFormat::MxfDnxhd,
+        RenderFormat::MxfDnxhr,
         RenderFormat::AnimatedGif,
         RenderFormat::Y4m,
         RenderFormat::PngSequence,
@@ -167,6 +171,8 @@ impl RenderFormat {
             Self::MkvFfv1 => "Matroska MKV FFV1 sem perdas (+ PCM)",
             Self::MkvMjpeg => "Matroska MKV Motion-JPEG (+ PCM)",
             Self::MkvPng => "Matroska MKV PNG sem perdas (+ PCM)",
+            Self::MxfDnxhd => "MXF OP1a — Avid DNxHD (VC-3 + PCM 24-bit)",
+            Self::MxfDnxhr => "MXF OP1a — Avid DNxHR HQ (VC-3 + PCM 24-bit)",
             Self::AnimatedGif => "GIF animado (+ WAV opcional)",
             Self::Y4m => "YUV4MPEG2 .y4m não comprimido (+ WAV)",
             Self::PngSequence => "Sequência de imagens PNG (+ WAV)",
@@ -227,6 +233,7 @@ impl RenderFormat {
             | Self::MkvHevc
             | Self::MkvAv1
             | Self::MkvVp9 => "mkv",
+            Self::MxfDnxhd | Self::MxfDnxhr => "mxf",
             Self::AnimatedGif => "gif",
             Self::Y4m => "y4m",
             Self::PngSequence => "png",
@@ -309,6 +316,8 @@ impl RenderFormat {
                     | Self::MkvFfv1
                     | Self::MkvMjpeg
                     | Self::MkvPng
+                    | Self::MxfDnxhd
+                    | Self::MxfDnxhr
                     | Self::Mp4H264
                     | Self::Mp4Hevc
                     | Self::Mp4Av1
@@ -1246,6 +1255,7 @@ fn run_inner(
             ffv1: Option<Arc<Ffv1Encoder>>,
             audio_samples: u64,
         },
+        Mxf(Box<crate::media::mxf::MxfWriter>),
         Gif(
             Box<image::codecs::gif::GifEncoder<BufWriter<File>>>,
             FrameRate,
@@ -1344,6 +1354,22 @@ fn run_inner(
                 ffv1: None,
                 audio_samples: 0,
             }
+        }
+        RenderFormat::MxfDnxhd | RenderFormat::MxfDnxhr => {
+            let profile = if s.format == RenderFormat::MxfDnxhd {
+                crate::media::dnxhd::DnxhdProfile::Dnxhd175
+            } else {
+                crate::media::dnxhd::DnxhdProfile::DnxhrHq
+            };
+            let writer = crate::media::mxf::MxfWriter::create(
+                &s.path,
+                render_w as u32,
+                render_h as u32,
+                fps,
+                sr,
+                profile,
+            )?;
+            Sink::Mxf(Box::new(writer))
         }
         RenderFormat::AnimatedGif => {
             let bw = BufWriter::new(
@@ -1546,6 +1572,20 @@ fn run_inner(
                         };
                         enc.encode_frame(&f.to_rgba8())
                     }
+                    RenderFormat::MxfDnxhd => crate::media::dnxhd::encode_vc3_frame(
+                        &f.to_rgba8(),
+                        render_w as u32,
+                        render_h as u32,
+                        crate::media::dnxhd::DnxhdProfile::Dnxhd175,
+                    )
+                    .map_err(Into::into),
+                    RenderFormat::MxfDnxhr => crate::media::dnxhd::encode_vc3_frame(
+                        &f.to_rgba8(),
+                        render_w as u32,
+                        render_h as u32,
+                        crate::media::dnxhd::DnxhdProfile::DnxhrHq,
+                    )
+                    .map_err(Into::into),
                     other if other.uses_windows_mf() => {
                         #[cfg(windows)]
                         {
@@ -1587,6 +1627,7 @@ fn run_inner(
                     let vts = writer.frame_pts_ms(fi);
                     writer.write_video_packet(vts, true, data)?;
                 }
+                Sink::Mxf(wr) => wr.write_video_frame(&data)?,
                 Sink::Gif(enc, gif_fps) => {
                     let Some(rgba_img) =
                         image::RgbaImage::from_raw(render_w as u32, render_h as u32, data)
@@ -1642,6 +1683,7 @@ fn run_inner(
                             writer.write_audio_pcm_i16(pts_ms, &to_i16(&buf))?;
                             *audio_samples = audio_samples.saturating_add(take as u64);
                         }
+                        (Sink::Mxf(wr), _) => wr.write_audio_f32(&buf)?,
                         #[cfg(windows)]
                         (Sink::Mf(wr), _) => wr.write_audio_f32(&buf)?,
                         (_, Some(wav)) => wav.write(&buf)?,
@@ -1722,6 +1764,9 @@ fn run_inner(
         Sink::Avi(wr) => (*wr).finish()?,
         Sink::Mov(wr) => (*wr).finish()?,
         Sink::Mkv { writer, .. } => (*writer).finish()?,
+        Sink::Mxf(wr) => {
+            let _ = (*wr).finish()?;
+        }
         Sink::Y4m(wr) => wr.finish()?,
         #[cfg(windows)]
         Sink::Mf(wr) => (*wr).finish()?,

@@ -3563,5 +3563,12 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "MXF OP1a — Avid DNxHD (VC-3 + PCM 24-bit)": "MXF OP1a — Avid DNxHD (VC-3 + 24 位 PCM)",
+  "MXF OP1a — Avid DNxHR HQ (VC-3 + PCM 24-bit)": "MXF OP1a — Avid DNxHR HQ (VC-3 + 24 位 PCM)",
+  "Exportar legendas SCC (CEA-608) (.scc)...": "导出 SCC (CEA-608) 字幕 (.scc)...",
+  "Importar OMF (.omf)...": "导入 OMF (.omf)...",
+  "Exportar OMF (.omf)...": "导出 OMF (.omf)...",
+  "Legendas (SCC CEA-608)": "字幕 (SCC CEA-608)",
+  "Legendas SCC (CEA-608)": "SCC 字幕 (CEA-608)"
 }

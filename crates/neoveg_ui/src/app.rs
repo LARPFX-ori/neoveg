@@ -2354,7 +2354,7 @@ impl App {
     pub fn import_subtitles_dialog(&mut self) {
         let lang = self.lang();
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter(tr(lang, "Legendas"), &["srt", "vtt"])
+            .add_filter(tr(lang, "Legendas"), &["srt", "vtt", "scc"])
             .pick_file()
         {
             self.import_subtitles_path(&p);
@@ -2381,6 +2381,9 @@ impl App {
                 let label = match fmt {
                     neoveg_engine::subtitles::SubtitleFormat::Srt => tr(lang, "Legendas (SRT)"),
                     neoveg_engine::subtitles::SubtitleFormat::Vtt => tr(lang, "Legendas (WebVTT)"),
+                    neoveg_engine::subtitles::SubtitleFormat::Scc => {
+                        tr(lang, "Legendas (SCC CEA-608)")
+                    }
                 };
                 let added = neoveg_engine::subtitles::import_subtitles_into_project(
                     &mut self.session.project,
@@ -2411,6 +2414,7 @@ impl App {
         let (label_key, ext) = match fmt {
             neoveg_engine::subtitles::SubtitleFormat::Srt => ("Legendas SubRip", "srt"),
             neoveg_engine::subtitles::SubtitleFormat::Vtt => ("Legendas WebVTT", "vtt"),
+            neoveg_engine::subtitles::SubtitleFormat::Scc => ("Legendas SCC (CEA-608)", "scc"),
         };
         let label = tr(lang, label_key);
         let default_name = self.export_interchange_path(ext);
@@ -2428,6 +2432,9 @@ impl App {
             }
             neoveg_engine::subtitles::SubtitleFormat::Vtt => {
                 neoveg_engine::subtitles::export_vtt_file(&self.session.project, &p)
+            }
+            neoveg_engine::subtitles::SubtitleFormat::Scc => {
+                neoveg_engine::subtitles::export_scc_file(&self.session.project, &p)
             }
         };
         match res {
@@ -2650,6 +2657,36 @@ impl App {
         match neoveg_engine::aaf::export_aaf_file(&self.session.project, &p) {
             Ok(()) => self.set_status(format!("AAF exportado: {}", p.display())),
             Err(e) => self.set_status(format!("Erro ao exportar AAF: {e}")),
+        }
+    }
+
+    pub fn import_omf_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter("Open Media Framework", &["omf"])
+            .pick_file()
+        {
+            self.import_omf_path(&p);
+        }
+    }
+
+    pub fn import_omf_path(&mut self, path: &std::path::Path) {
+        let res = neoveg_engine::omf::import_omf_file(path);
+        self.apply_imported_project("OMF", path, res);
+    }
+
+    pub fn export_omf_dialog(&mut self) {
+        let default_name = self.export_interchange_path("omf");
+        let Some(p) = rfd::FileDialog::new()
+            .add_filter("Open Media Framework", &["omf"])
+            .set_file_name(&default_name)
+            .save_file()
+        else {
+            return;
+        };
+        self.session.project.sort_events();
+        match neoveg_engine::omf::export_omf_file(&self.session.project, &p) {
+            Ok(()) => self.set_status(format!("OMF exportado: {}", p.display())),
+            Err(e) => self.set_status(format!("Erro ao exportar OMF: {e}")),
         }
     }
 
@@ -3786,6 +3823,9 @@ impl App {
             UiAction::ExportVttDialog => {
                 self.export_subtitles_dialog(neoveg_engine::subtitles::SubtitleFormat::Vtt)
             }
+            UiAction::ExportSccDialog => {
+                self.export_subtitles_dialog(neoveg_engine::subtitles::SubtitleFormat::Scc)
+            }
             UiAction::ImportEdlDialog => self.import_edl_dialog(),
             UiAction::ExportEdlDialog => self.export_edl_dialog(),
             UiAction::ImportFcpxmlDialog => self.import_fcpxml_dialog(),
@@ -3794,6 +3834,8 @@ impl App {
             UiAction::ExportFcp7Dialog => self.export_fcp7_dialog(),
             UiAction::ImportAafDialog => self.import_aaf_dialog(),
             UiAction::ExportAafDialog => self.export_aaf_dialog(),
+            UiAction::ImportOmfDialog => self.import_omf_dialog(),
+            UiAction::ExportOmfDialog => self.export_omf_dialog(),
             UiAction::ImportNvegseqDialog => self.import_nvegseq_dialog(),
             UiAction::ExportNvegseqDialog => self.export_nvegseq_dialog(),
             UiAction::OpenRenderDialog => self
@@ -4567,6 +4609,8 @@ impl App {
                     self.cmd_menu_btn(ui, "file.export_fcp7");
                     self.cmd_menu_btn(ui, "file.import_aaf");
                     self.cmd_menu_btn(ui, "file.export_aaf");
+                    self.cmd_menu_btn(ui, "file.import_omf");
+                    self.cmd_menu_btn(ui, "file.export_omf");
                     ui.separator();
                     self.cmd_menu_btn(ui, "file.import_edl");
                     self.cmd_menu_btn(ui, "file.export_edl");
@@ -4574,6 +4618,7 @@ impl App {
                     self.cmd_menu_btn(ui, "file.import_subtitles");
                     self.cmd_menu_btn(ui, "file.export_srt");
                     self.cmd_menu_btn(ui, "file.export_vtt");
+                    self.cmd_menu_btn(ui, "file.export_scc");
                 });
                 ui.separator();
                 self.cmd_menu_btn(ui, "file.render");

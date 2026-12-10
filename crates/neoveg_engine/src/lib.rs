@@ -52,6 +52,8 @@ pub mod midi;
 #[forbid(unsafe_code)]
 pub mod model;
 #[forbid(unsafe_code)]
+pub mod omf;
+#[forbid(unsafe_code)]
 pub mod otio;
 #[forbid(unsafe_code)]
 pub mod package;

@@ -25,6 +25,8 @@ const MAX_SUBTITLE_HOURS: u64 = 1000;
 pub enum SubtitleFormat {
     Srt,
     Vtt,
+    /// Scenarist Closed Caption (`.scc` — CEA-608 / EIA-608 broadcast).
+    Scc,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -244,6 +246,7 @@ fn parse_timing_arrow(
     let parse_ts = match fmt {
         SubtitleFormat::Srt => parse_srt_timestamp,
         SubtitleFormat::Vtt => parse_vtt_timestamp,
+        SubtitleFormat::Scc => return None,
     };
     let start = parse_ts(start_tok)?;
     let mut end = parse_ts(end_tok)?;
@@ -437,7 +440,271 @@ pub fn parse_vtt(text: &str) -> Result<(Vec<SubtitleCue>, Vec<String>), NeovegEr
     Ok((cues, warnings))
 }
 
-/// Detecta e faz parse de legendas SRT ou WebVTT a partir do conteúdo e extensão opcional.
+fn is_scc_header(line: &str) -> bool {
+    line.trim().starts_with("Scenarist_SCC")
+}
+
+/// Adiciona bit de paridade ímpar (bit 7) exigido pela especificação CEA-608.
+fn cea608_odd_parity(b: u8) -> u8 {
+    let v = b & 0x7F;
+    if v.count_ones().is_multiple_of(2) {
+        v | 0x80
+    } else {
+        v
+    }
+}
+
+fn cea608_encode_char(ch: char) -> u8 {
+    match ch {
+        'á' | 'Á' | 'à' | 'â' | 'ã' => 0x2A,
+        'é' | 'É' | 'è' | 'ê' => 0x5C,
+        'í' | 'Í' | 'ì' | 'î' => 0x5E,
+        'ó' | 'Ó' | 'ò' | 'ô' | 'õ' => 0x5F,
+        'ú' | 'Ú' | 'ù' | 'û' => 0x60,
+        'ç' | 'Ç' => 0x7B,
+        '÷' => 0x7C,
+        'Ñ' => 0x7D,
+        'ñ' => 0x7E,
+        c if (' '..='~').contains(&c) => c as u8,
+        _ => b' ',
+    }
+}
+
+fn cea608_decode_char(raw: u8) -> Option<char> {
+    let b = raw & 0x7F;
+    match b {
+        0x2A => Some('á'),
+        0x5C => Some('é'),
+        0x5E => Some('í'),
+        0x5F => Some('ó'),
+        0x60 => Some('ú'),
+        0x7B => Some('ç'),
+        0x7C => Some('÷'),
+        0x7D => Some('Ñ'),
+        0x7E => Some('ñ'),
+        0x7F => Some(' '),
+        0x20..=0x7E => Some(b as char),
+        _ => None,
+    }
+}
+
+fn parse_scc_timecode(tc: &str) -> Option<Ticks> {
+    let parts: Vec<&str> = tc.trim().split([':', ';']).collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let hh: u64 = parts[0].parse().ok()?;
+    let mm: u64 = parts[1].parse().ok()?;
+    let ss: u64 = parts[2].parse().ok()?;
+    let ff: u64 = parts[3].parse().ok()?;
+    if hh > MAX_SUBTITLE_HOURS || mm >= 60 || ss >= 60 || ff >= 30 {
+        return None;
+    }
+    let total_ms = hh
+        .checked_mul(3600)?
+        .checked_add(mm * 60)?
+        .checked_add(ss)?
+        .checked_mul(1000)?
+        .checked_add((ff * 1000) / 30)?;
+    Some(Ticks::from_millis_i64(i64::try_from(total_ms).ok()?))
+}
+
+fn format_scc_timecode(t: Ticks, drop_frame: bool) -> String {
+    let ms = (t.0 / TICKS_PER_MS).max(0) as u64;
+    let total_secs = ms / 1000;
+    let rem_ms = ms % 1000;
+    let hh = (total_secs / 3600).min(99);
+    let mm = (total_secs / 60) % 60;
+    let ss = total_secs % 60;
+    let ff = ((rem_ms * 30) / 1000).min(29);
+    let sep = if drop_frame { ';' } else { ':' };
+    format!("{hh:02}:{mm:02}:{ss:02}{sep}{ff:02}")
+}
+
+/// Faz parse de legendas broadcast **Scenarist Closed Caption (`.scc` / CEA-608)**.
+pub fn parse_scc(input: &str) -> Result<(Vec<SubtitleCue>, Vec<String>), NeovegError> {
+    let norm = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+    let mut lines = norm.lines();
+    let first = lines.next().unwrap_or("");
+    if !is_scc_header(first) {
+        return Err(NeovegError::InvalidInput(
+            "Cabeçalho 'Scenarist_SCC V1.0' ausente no arquivo SCC.".into(),
+        ));
+    }
+
+    let mut cues: Vec<SubtitleCue> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut bad_lines = 0usize;
+    let mut active_cue: Option<(Ticks, String)> = None;
+
+    for raw in lines {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((tc_str, hex_body)) = trimmed.split_once('\t').or_else(|| trimmed.split_once(' '))
+        else {
+            bad_lines += 1;
+            continue;
+        };
+        let Some(ts) = parse_scc_timecode(tc_str) else {
+            bad_lines += 1;
+            continue;
+        };
+
+        let mut buf = String::new();
+        let mut saw_clear = false;
+        let mut saw_eoc = false;
+        let mut prev_pair: Option<u16> = None;
+
+        for word in hex_body.split_whitespace() {
+            let Ok(val) = u16::from_str_radix(word, 16) else {
+                continue;
+            };
+            let b1 = ((val >> 8) & 0x7F) as u8;
+            let b2 = (val & 0x7F) as u8;
+
+            // Comandos de controle CEA-608 (b1 em 0x10..=0x1F) frequentemente repetidos 2×
+            if (0x10..=0x1F).contains(&b1) {
+                if prev_pair == Some(val) {
+                    prev_pair = None;
+                    continue;
+                }
+                prev_pair = Some(val);
+                if b1 == 0x14 || b1 == 0x1C {
+                    match b2 {
+                        0x2C => saw_clear = true, // EDM (Erase Displayed Memory)
+                        0x2F => saw_eoc = true,   // EOC (End of Caption / Flip)
+                        _ => {}
+                    }
+                } else if (0x10..=0x17).contains(&b1)
+                    && (0x40..=0x7F).contains(&b2)
+                    && !buf.is_empty()
+                    && !buf.ends_with('\n')
+                {
+                    // Preamble Address Code (nova linha de legenda)
+                    buf.push('\n');
+                }
+                continue;
+            }
+            prev_pair = None;
+            if let Some(c1) = cea608_decode_char(b1) {
+                buf.push(c1);
+            }
+            if let Some(c2) = cea608_decode_char(b2) {
+                buf.push(c2);
+            }
+        }
+
+        let clean_text = truncate_utf8_bytes(buf.trim(), MAX_CUE_TEXT_BYTES);
+        if !clean_text.is_empty() && (saw_eoc || !saw_clear) {
+            if let Some((prev_start, prev_text)) = active_cue.take() {
+                if ts > prev_start && cues.len() < MAX_SUBTITLE_CUES {
+                    cues.push(SubtitleCue {
+                        id: None,
+                        start: prev_start,
+                        end: ts,
+                        text: prev_text,
+                        align: TextAlign::Center,
+                        y_norm: None,
+                    });
+                }
+            }
+            active_cue = Some((ts, clean_text));
+        } else if saw_clear {
+            if let Some((prev_start, prev_text)) = active_cue.take() {
+                let end = ts.max(prev_start + Ticks::from_millis_i64(500));
+                if cues.len() < MAX_SUBTITLE_CUES {
+                    cues.push(SubtitleCue {
+                        id: None,
+                        start: prev_start,
+                        end,
+                        text: prev_text,
+                        align: TextAlign::Center,
+                        y_norm: None,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some((prev_start, prev_text)) = active_cue.take() {
+        if cues.len() < MAX_SUBTITLE_CUES {
+            cues.push(SubtitleCue {
+                id: None,
+                start: prev_start,
+                end: prev_start + Ticks::from_secs_i64(3),
+                text: prev_text,
+                align: TextAlign::Center,
+                y_norm: None,
+            });
+        }
+    }
+
+    if bad_lines > 0 {
+        warnings.push(format!("{bad_lines} linha(s) SCC inválida(s) ignorada(s)"));
+    }
+    Ok((cues, warnings))
+}
+
+/// Exporta deixas de legenda no formato broadcast **Scenarist Closed Caption (`.scc` / CEA-608)**.
+pub fn export_scc_cues(cues: &[SubtitleCue], drop_frame: bool) -> String {
+    let mut out = String::from("Scenarist_SCC V1.0\n");
+    for cue in cues {
+        let lines: Vec<String> = cue
+            .text
+            .lines()
+            .map(|l| l.trim().chars().take(32).collect::<String>())
+            .filter(|l| !l.is_empty())
+            .take(2)
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        // RCL (Resume Caption Loading) + ENM (Erase Non-Displayed Memory), repetidos 2× conforme CEA-608
+        let mut pairs: Vec<String> =
+            vec!["9420".into(), "9420".into(), "94ae".into(), "94ae".into()];
+
+        // PAC de linha 14 (9450) e linha 15 (9470) na parte inferior segura da tela
+        let pacs = ["9450", "9470"];
+        for (li, line) in lines.iter().enumerate() {
+            let pac = pacs.get(li).copied().unwrap_or("9470");
+            pairs.push(pac.into());
+            pairs.push(pac.into());
+            let mut bytes: Vec<u8> = line.chars().map(cea608_encode_char).collect();
+            if bytes.len() % 2 == 1 {
+                bytes.push(0x20);
+            }
+            for pair in bytes.as_chunks::<2>().0 {
+                let b1 = cea608_odd_parity(pair[0]);
+                let b2 = cea608_odd_parity(pair[1]);
+                pairs.push(format!("{b1:02x}{b2:02x}"));
+            }
+        }
+        // EDM + EOC (exibe a legenda pop-on)
+        pairs.push("942c".into());
+        pairs.push("942c".into());
+        pairs.push("942f".into());
+        pairs.push("942f".into());
+
+        out.push('\n');
+        out.push_str(&format!(
+            "{}\t{}\n",
+            format_scc_timecode(cue.start, drop_frame),
+            pairs.join(" ")
+        ));
+        if cue.end > cue.start {
+            out.push('\n');
+            out.push_str(&format!(
+                "{}\t942c 942c\n",
+                format_scc_timecode(cue.end, drop_frame)
+            ));
+        }
+    }
+    out
+}
+
+/// Detecta e faz parse de legendas SRT, WebVTT ou SCC a partir do conteúdo e extensão opcional.
 pub fn parse_subtitles_auto(
     text: &str,
     ext_hint: Option<&str>,
@@ -445,7 +712,10 @@ pub fn parse_subtitles_auto(
     let norm = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let first_line = norm.lines().next().unwrap_or("");
     let hint_lower = ext_hint.unwrap_or("").trim().to_ascii_lowercase();
-    if hint_lower == "vtt" || hint_lower == "webvtt" || is_webvtt_header(first_line) {
+    if hint_lower == "scc" || is_scc_header(first_line) {
+        let (cues, warn) = parse_scc(text)?;
+        Ok((SubtitleFormat::Scc, cues, warn))
+    } else if hint_lower == "vtt" || hint_lower == "webvtt" || is_webvtt_header(first_line) {
         let (cues, warn) = parse_vtt(text)?;
         Ok((SubtitleFormat::Vtt, cues, warn))
     } else {
@@ -736,6 +1006,11 @@ pub fn export_vtt_string(project: &Project) -> String {
     export_vtt_cues(&export_project_subtitles(project))
 }
 
+pub fn export_scc_string(project: &Project) -> String {
+    let drop_frame = project.settings.fps.den == 1001;
+    export_scc_cues(&export_project_subtitles(project), drop_frame)
+}
+
 pub fn import_subtitles_file(
     path: &Path,
 ) -> Result<(SubtitleFormat, Vec<SubtitleCue>, Vec<String>), NeovegError> {
@@ -760,9 +1035,58 @@ pub fn export_vtt_file(project: &Project, path: &Path) -> Result<usize, NeovegEr
     Ok(cues.len())
 }
 
+pub fn export_scc_file(project: &Project, path: &Path) -> Result<usize, NeovegError> {
+    let cues = export_project_subtitles(project);
+    let drop_frame = project.settings.fps.den == 1001;
+    let body = export_scc_cues(&cues, drop_frame);
+    std::fs::write(path, body.as_bytes())
+        .map_err(|e| NeovegError::Io(format!("erro ao gravar '{}': {e}", path.display())))?;
+    Ok(cues.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scc_cea608_roundtrip_e_entradas_hostis() {
+        let cues = vec![
+            SubtitleCue {
+                id: None,
+                start: Ticks::from_secs_i64(1),
+                end: Ticks::from_secs_i64(4),
+                text: "Olá broadcast!\nSegunda linha".into(),
+                align: TextAlign::Center,
+                y_norm: None,
+            },
+            SubtitleCue {
+                id: None,
+                start: Ticks::from_secs_i64(6),
+                end: Ticks::from_secs_i64(9),
+                text: "Ação e coração".into(),
+                align: TextAlign::Center,
+                y_norm: None,
+            },
+        ];
+        let scc = export_scc_cues(&cues, true);
+        assert!(scc.starts_with("Scenarist_SCC V1.0"));
+        let (fmt, parsed, warn) = parse_subtitles_auto(&scc, Some("scc")).expect("parse scc");
+        assert_eq!(fmt, SubtitleFormat::Scc);
+        assert!(warn.is_empty(), "{warn:?}");
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed[0].text.contains("Ol"));
+        assert!(parsed[0].text.contains("Segunda linha"));
+        assert_eq!(parsed[0].start, Ticks::from_secs_i64(1));
+        assert_eq!(parsed[0].end, Ticks::from_secs_i64(4));
+        assert!(parsed[1].text.contains("cora"));
+
+        // Hostis não entram em pânico
+        assert!(parse_scc("invalido").is_err());
+        let (empty, w) =
+            parse_scc("Scenarist_SCC V1.0\nlinha_sem_tc\n99:99:99:99\tZZZZ\n").unwrap();
+        assert!(empty.is_empty());
+        assert!(!w.is_empty());
+    }
 
     #[test]
     fn srt_roundtrip_and_inline_markup_strip() {

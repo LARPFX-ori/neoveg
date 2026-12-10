@@ -476,6 +476,7 @@ pub enum UiAction {
     ImportSubtitlesDialog,
     ExportSrtDialog,
     ExportVttDialog,
+    ExportSccDialog,
     ImportEdlDialog,
     ExportEdlDialog,
     ImportFcpxmlDialog,
@@ -484,6 +485,8 @@ pub enum UiAction {
     ExportFcp7Dialog,
     ImportAafDialog,
     ExportAafDialog,
+    ImportOmfDialog,
+    ExportOmfDialog,
     ImportNvegseqDialog,
     ExportNvegseqDialog,
     OpenRenderDialog,
@@ -1343,6 +1346,19 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "file.export_scc",
+        label: "Exportar legendas SCC (CEA-608) (.scc)...",
+        menu_path: "Arquivo/Exportar legendas SCC (CEA-608) (.scc)...",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: always_enabled,
+        run: |s, h| {
+            export_or_ui(s, h, UiAction::ExportSccDialog, "scc", "SCC", |sess, p| {
+                crate::subtitles::export_scc_file(&sess.project, p).map(|_| ())
+            })
+        },
+    },
+    CommandDef {
         id: "file.import_edl",
         label: "Importar EDL CMX 3600 (.edl)...",
         menu_path: "Arquivo/Importar EDL CMX 3600 (.edl)...",
@@ -1410,6 +1426,28 @@ pub static COMMANDS: &[CommandDef] = &[
         run: |s, h| {
             export_or_ui(s, h, UiAction::ExportAafDialog, "aaf", "AAF", |sess, p| {
                 crate::aaf::export_aaf_file(&sess.project, p)
+            })
+        },
+    },
+    CommandDef {
+        id: "file.import_omf",
+        label: "Importar OMF (.omf)...",
+        menu_path: "Arquivo/Importar OMF (.omf)...",
+        default_shortcut: None,
+        needs_ui: true,
+        enabled: ui_enabled,
+        run: |_s, h| ui_action(UiAction::ImportOmfDialog, h),
+    },
+    CommandDef {
+        id: "file.export_omf",
+        label: "Exportar OMF (.omf)...",
+        menu_path: "Arquivo/Exportar OMF (.omf)...",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: always_enabled,
+        run: |s, h| {
+            export_or_ui(s, h, UiAction::ExportOmfDialog, "omf", "OMF", |sess, p| {
+                crate::omf::export_omf_file(&sess.project, p)
             })
         },
     },
