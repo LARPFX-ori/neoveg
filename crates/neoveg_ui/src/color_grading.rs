@@ -217,22 +217,6 @@ impl App {
                 modified = true;
             }
             ui.separator();
-            egui::ComboBox::from_id_salt("cg_quick_looks")
-                .selected_text(tr(lang, "Predefinições"))
-                .width(112.0)
-                .show_ui(ui, |ui| {
-                    for preset in GRADING_PRESETS {
-                        if ui.selectable_label(false, tr(lang, preset.label)).clicked() {
-                            for (i, &pv) in preset.values.iter().enumerate() {
-                                if let Some(slot) = vals.get_mut(i) {
-                                    *slot = pv;
-                                }
-                            }
-                            checkpoint_op = true;
-                            modified = true;
-                        }
-                    }
-                });
             if ui
                 .selectable_label(
                     slider_view,
@@ -301,6 +285,25 @@ impl App {
                 .clicked()
             {
                 remove_fx = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                egui::RichText::new(tr(lang, "Predefinições"))
+                    .small()
+                    .weak(),
+            );
+            for preset in GRADING_PRESETS {
+                if ui.small_button(tr(lang, preset.label)).clicked() {
+                    for (i, &pv) in preset.values.iter().enumerate() {
+                        if let Some(slot) = vals.get_mut(i) {
+                            *slot = pv;
+                        }
+                    }
+                    checkpoint_op = true;
+                    modified = true;
+                }
             }
         });
         ui.separator();
