@@ -2658,6 +2658,25 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "speech.split_by_speaker",
+        label: "Separar diálogo por locutor",
+        menu_path: "Ferramentas/Separar diálogo por locutor",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: |s, _| {
+            s.project
+                .transcript
+                .as_ref()
+                .is_some_and(|t| t.segments.iter().any(|g| g.speaker.is_some()))
+        },
+        run: |s, h| {
+            if crate::speech::split_dialogue_by_speaker(s) == 0 {
+                return Err(tr(s.lang, "Não há fala com locutor sobre trilhas de áudio.").into());
+            }
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
         id: "speech.animated_captions",
         label: "Legendas animadas palavra por palavra",
         menu_path: "Inserir/Legendas animadas palavra por palavra",
@@ -5517,6 +5536,63 @@ mod tests {
             ]
         );
         assert_eq!(s.undo.len(), 1);
+    }
+
+    /// Separar diálogo por locutor: uma trilha por locutor com só os trechos
+    /// em que ele fala (mídia sincronizada), as trilhas de origem ficam mudas,
+    /// nada é apagado e tudo volta num desfazer.
+    #[test]
+    fn separar_dialogo_cria_uma_trilha_por_locutor() {
+        use crate::speech::{Segment, Transcript};
+        let secs = Ticks::from_secs_i64;
+        let m = midia_teste();
+        let mut p = Project::new_default();
+        let a = Event::new(&m, secs(0), secs(10));
+        let ida = a.id;
+        p.media.push(m);
+        let ai = p
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Audio)
+            .unwrap();
+        p.tracks[ai].events = vec![a];
+        let seg = |spk, a, b| Segment {
+            id: 0,
+            start: secs(a),
+            end: secs(b),
+            speaker: Some(spk),
+            text: "x".into(),
+            words: vec![],
+        };
+        let mut t = Transcript::new("pt");
+        t.segments = vec![seg(0, 1, 3), seg(1, 3, 6), seg(0, 7, 12)];
+        p.transcript = Some(t);
+        let n_tracks = p.tracks.len();
+        let mut s = EditorSession::new(p);
+        let mut h = HeadlessHost;
+        run_command("speech.split_by_speaker", &mut s, &mut h).unwrap();
+        let tr = &s.project.tracks;
+        assert_eq!(tr.len(), n_tracks + 2);
+        assert!(tr[ai].mute, "a origem fica muda");
+        assert_eq!(tr[ai].events.len(), 1, "nada é apagado");
+        let orig = s.project.event(ida).unwrap().offset;
+        let l1 = &tr[n_tracks];
+        assert_eq!(l1.name, "Locutor 1");
+        let got: Vec<_> = l1
+            .events
+            .iter()
+            .map(|e| (e.start, e.length, e.offset - orig))
+            .collect();
+        // a fala que passa do fim do evento é cortada no fim (10 s)
+        assert_eq!(
+            got,
+            vec![(secs(1), secs(2), secs(1)), (secs(7), secs(3), secs(7))]
+        );
+        assert_eq!(tr[n_tracks + 1].name, "Locutor 2");
+        assert_eq!(tr[n_tracks + 1].events.len(), 1);
+        run_command("edit.undo", &mut s, &mut h).unwrap();
+        assert_eq!(s.project.tracks.len(), n_tracks);
+        assert!(!s.project.tracks[ai].mute);
     }
 
     /// Lift (três pontos do Premiere/Avid): apaga o que está na seleção de
