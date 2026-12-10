@@ -37,6 +37,31 @@ pub(crate) fn pad_to_pan(p: Pos2, center: Pos2, radius: f32, base: SurroundPan) 
     SurroundPan { x, y, ..base }.sanitized()
 }
 
+/// Restrição de movimento no pad 5.1 Surround (VEGAS Pro: Livre / Horizontal / Vertical).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum SurroundMoveMode {
+    #[default]
+    Free,
+    HorizontalOnly,
+    VerticalOnly,
+}
+
+/// Converte ponto do pad respeitando a restrição de eixo selecionada.
+pub(crate) fn pad_to_pan_constrained(
+    p: Pos2,
+    center: Pos2,
+    radius: f32,
+    base: SurroundPan,
+    mode: SurroundMoveMode,
+) -> SurroundPan {
+    let raw = pad_to_pan(p, center, radius, base);
+    match mode {
+        SurroundMoveMode::Free => raw,
+        SurroundMoveMode::HorizontalOnly => SurroundPan { y: base.y, ..raw }.sanitized(),
+        SurroundMoveMode::VerticalOnly => SurroundPan { x: base.x, ..raw }.sanitized(),
+    }
+}
+
 /// Formata o ganho linear de um alto-falante em dB para exibição no pad (VEGAS Pro 21, p. 62).
 pub(crate) fn format_speaker_db(gain: f32) -> String {
     if !gain.is_finite() || gain <= 1e-4 {
@@ -149,8 +174,42 @@ impl App {
                 want_checkpoint = true;
                 pan.use_center = !pan.use_center;
             }
+            ui.separator();
+            let mode_key = egui::Id::new("surround_move_mode");
+            let mut move_mode = ui
+                .data(|d| d.get_temp::<SurroundMoveMode>(mode_key))
+                .unwrap_or_default();
+            for (m, lbl, tip) in [
+                (
+                    SurroundMoveMode::Free,
+                    tr(lang, "Livre"),
+                    tr(lang, "Mover livremente em X e Y"),
+                ),
+                (
+                    SurroundMoveMode::HorizontalOnly,
+                    "↔",
+                    tr(lang, "Mover somente na horizontal (X)"),
+                ),
+                (
+                    SurroundMoveMode::VerticalOnly,
+                    "↕",
+                    tr(lang, "Mover somente na vertical (Y)"),
+                ),
+            ] {
+                if ui
+                    .selectable_label(move_mode == m, lbl)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    move_mode = m;
+                    ui.data_mut(|d| d.insert_temp(mode_key, move_mode));
+                }
+            }
         });
         ui.data_mut(|d| d.insert_temp(key, target));
+        let move_mode = ui
+            .data(|d| d.get_temp::<SurroundMoveMode>(egui::Id::new("surround_move_mode")))
+            .unwrap_or_default();
 
         ui.horizontal_top(|ui| {
             let (resp, painter) =
@@ -164,7 +223,7 @@ impl App {
             }
             if resp.dragged() || resp.clicked() {
                 if let Some(p) = resp.interact_pointer_pos() {
-                    pan = pad_to_pan(p, center, radius, pan);
+                    pan = pad_to_pan_constrained(p, center, radius, pan, move_mode);
                 }
             }
             if resp.double_clicked() {
@@ -443,5 +502,33 @@ mod tests {
         assert_eq!(format_speaker_db(0.0), "-inf");
         assert_eq!(format_speaker_db(-1.0), "-inf");
         assert_eq!(format_speaker_db(f32::NAN), "-inf");
+    }
+
+    #[test]
+    fn restricao_de_eixo_no_surround_panner_preserva_eixo_travado() {
+        let base = SurroundPan {
+            x: 0.2,
+            y: -0.4,
+            ..SurroundPan::default()
+        };
+        let c = pos2(100.0, 100.0);
+        let h = pad_to_pan_constrained(
+            pos2(160.0, 160.0),
+            c,
+            80.0,
+            base,
+            SurroundMoveMode::HorizontalOnly,
+        );
+        assert!((h.y - base.y).abs() < 1e-5);
+        assert!(h.x > base.x);
+        let v = pad_to_pan_constrained(
+            pos2(160.0, 160.0),
+            c,
+            80.0,
+            base,
+            SurroundMoveMode::VerticalOnly,
+        );
+        assert!((v.x - base.x).abs() < 1e-5);
+        assert!(v.y > base.y);
     }
 }

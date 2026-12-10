@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sliders": "מחוונים",
+  "Rodas": "גלגלים",
+  "Alternar visualização entre Rodas de Cor e Sliders": "החלף בין תצוגת גלגלי צבע למחוונים",
+  "Mover livremente em X e Y": "הזז בחופשיות ב-X וב-Y",
+  "Mover somente na horizontal (X)": "הזז אופקית בלבד (X)",
+  "Mover somente na vertical (Y)": "הזז אנכית בלבד (Y)",
+  "Atualizar na reprodução": "עדכן במהלך ניגון",
+  "Atualiza os Escopos de Vídeo continuamente durante a reprodução (desligue para priorizar FPS)": "מעדכן את מוניטורי הווידאו ברציפות בזמן ניגון (כבה כדי לתעדף FPS)"
 }

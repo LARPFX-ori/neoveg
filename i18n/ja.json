@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "フィートとフレーム 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sliders": "スライダー",
+  "Rodas": "ホイール",
+  "Alternar visualização entre Rodas de Cor e Sliders": "カラーホイール表示とスライダー表示を切り替え",
+  "Mover livremente em X e Y": "X・Y 方向に自由に移動",
+  "Mover somente na horizontal (X)": "水平方向 (X) のみ移動",
+  "Mover somente na vertical (Y)": "垂直方向 (Y) のみ移動",
+  "Atualizar na reprodução": "再生中に更新",
+  "Atualiza os Escopos de Vídeo continuamente durante a reprodução (desligue para priorizar FPS)": "再生中にビデオスコープを連続更新します（FPS優先時はオフ）"
 }

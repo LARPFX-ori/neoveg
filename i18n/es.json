@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pies y fotogramas 35 mm (16 fpp)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sliders": "Deslizadores",
+  "Rodas": "Ruedas",
+  "Alternar visualização entre Rodas de Cor e Sliders": "Alternar entre vista de Ruedas de color y Deslizadores",
+  "Mover livremente em X e Y": "Mover libremente en X e Y",
+  "Mover somente na horizontal (X)": "Mover solo en horizontal (X)",
+  "Mover somente na vertical (Y)": "Mover solo en vertical (Y)",
+  "Atualizar na reprodução": "Actualizar al reproducir",
+  "Atualiza os Escopos de Vídeo continuamente durante a reprodução (desligue para priorizar FPS)": "Actualiza los osciloscopios de vídeo continuamente durante la reproducción (desactívelo para priorizar FPS)"
 }

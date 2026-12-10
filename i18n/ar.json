@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sliders": "أشرطة التمرير",
+  "Rodas": "عجلات",
+  "Alternar visualização entre Rodas de Cor e Sliders": "التبديل بين عرض عجلات الألوان وأشرطة التمرير",
+  "Mover livremente em X e Y": "التحريك بحرية في X و Y",
+  "Mover somente na horizontal (X)": "التحريك أفقيًا فقط (X)",
+  "Mover somente na vertical (Y)": "التحريك رأسيًا فقط (Y)",
+  "Atualizar na reprodução": "التحديث أثناء التشغيل",
+  "Atualiza os Escopos de Vídeo continuamente durante a reprodução (desligue para priorizar FPS)": "تحديث أجهزة قياس الفيديو باستمرار أثناء التشغيل (أوقفها لإعطاء الأولوية لمعدل الإطارات)"
 }
