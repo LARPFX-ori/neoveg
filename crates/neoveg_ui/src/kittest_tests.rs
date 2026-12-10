@@ -2471,8 +2471,27 @@ fn kittest_barra_grade_marcadores_cd_automacao_borda_e_preferencias() {
         .exec_cmd(Some(&ctx), "options.customize_toolbar");
     harness.run_steps(2);
     let before_tb = harness.state().prefs.toolbar_buttons.len();
-    harness.get_by_label("＋ Separador (|)").click();
+    harness.get_by_label("+ Separador (|)").click();
     harness.run_steps(1);
+    // Regressão: rótulo longo na coluna esquerda deve truncar sem invadir a coluna direita.
+    harness.state_mut().dlg.customize_toolbar_filter = "Ripple pós-edição".into();
+    harness.run_steps(2);
+    let right_hdr = harness
+        .query_by_label_contains("Barra ativa (")
+        .expect("cabeçalho da coluna Barra ativa")
+        .raw_bounds()
+        .expect("limites do cabeçalho Barra ativa");
+    let mut checked_long = 0usize;
+    for node in harness.query_all_by_label_contains("Ripple pós-edição:") {
+        if let Some(b) = node.raw_bounds() {
+            assert!(
+                b.x1 <= right_hdr.x0 + 2.0,
+                "rótulo longo invadiu a coluna direita: {b:?} vs {right_hdr:?}"
+            );
+            checked_long += 1;
+        }
+    }
+    assert!(checked_long >= 2, "esperados rótulos filtrados de ripple");
     harness.get_by_label("OK").click();
     harness.run_steps(2);
     assert_eq!(harness.state().prefs.toolbar_buttons.len(), before_tb + 1);
