@@ -4106,3 +4106,49 @@ fn kittest_letras_num_painel_de_lista_nao_viram_atalho() {
     type_s(&mut harness);
     assert_eq!(count(&harness), before + 1, "na timeline o S divide");
 }
+
+/// Captura em alta resolução da timeline: abrir via comando, ajustar zoom na
+/// timeline, escolher escopo/faixas e exportar PNG válido em disco.
+#[test]
+fn kittest_capturar_imagem_da_timeline_dialogo_e_exportacao() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+
+    harness
+        .state_mut()
+        .exec_cmd(Some(&ctx), "timeline.export_screenshot");
+    harness.run_steps(2);
+    assert!(harness.state().dlg.timeline_snapshot.open);
+    assert!(harness
+        .query_by_label("Projeto inteiro (sequência ativa)")
+        .is_some());
+    assert!(harness.query_by_label("Mostrar faixas de vídeo").is_some());
+    assert!(harness.query_by_label("Mostrar faixas de áudio").is_some());
+
+    // Ajustar o zoom antes de capturar aplicando na timeline.
+    harness.state_mut().dlg.timeline_snapshot.custom_px_per_sec = 250.0;
+    harness.get_by_label("Aplicar na timeline").click();
+    harness.run_steps(1);
+    assert!((harness.state().tl.px_per_sec - 250.0).abs() < 1.0);
+
+    // Exporta PNG real em resolução padrão (rápido para teste) e valida o arquivo.
+    let out_file =
+        std::env::temp_dir().join(format!("neoveg_kittest_tl_snap_{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&out_file);
+    {
+        let st = &mut harness.state_mut().dlg.timeline_snapshot;
+        st.quality = neoveg_engine::timeline_snapshot::TimelineSnapshotQuality::Standard1x;
+        st.output_path = out_file.to_string_lossy().to_string();
+    }
+    harness.run_steps(1);
+    harness.get_by_label("Capturar agora").click();
+    harness.run_steps(2);
+
+    assert!(out_file.is_file(), "PNG da timeline deve ser gravado");
+    let img = image::open(&out_file).expect("PNG legível");
+    assert_eq!(img.width(), 1920);
+    let _ = std::fs::remove_file(&out_file);
+}
