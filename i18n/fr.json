@@ -3563,5 +3563,10 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pieds et images 35 mm (16 i/p)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 i/s)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 i/s)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)",
+  "Modo Trim dinâmico (J/K/L)": "Mode Trim dynamique (J/K/L)",
+  "Modo Trim dinâmico desativado.": "Mode Trim dynamique désactivé.",
+  "Modo Trim dinâmico ativo: use J/K/L para aparar o corte em tempo real.": "Trim dynamique actif : utilisez J/K/L pour ajuster la coupe en temps réel.",
+  "Trim dinâmico pausado.": "Trim dynamique en pause.",
+  "Trim dinâmico cancelado.": "Trim dynamique annulé."
 }

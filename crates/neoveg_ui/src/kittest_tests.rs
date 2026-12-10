@@ -4106,3 +4106,58 @@ fn kittest_letras_num_painel_de_lista_nao_viram_atalho() {
     type_s(&mut harness);
     assert_eq!(count(&harness), before + 1, "na timeline o S divide");
 }
+
+#[test]
+fn kittest_trim_dinamico_jkl_e_confirmacao() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    {
+        let app = harness.state_mut();
+        app.cursor = Ticks::ZERO;
+        app.insert_generated(crate::model::GenSpec::SolidColor {
+            color: [0.2, 0.5, 0.9, 1.0],
+        });
+        app.dlg.gen_editor = None;
+        app.cursor = Ticks::from_secs_i64(2);
+        app.exec_cmd(Some(&ctx), "edit.split");
+    }
+    harness.run_steps(2);
+
+    harness
+        .state_mut()
+        .exec_cmd(Some(&ctx), "edit.dynamic_trim_mode");
+    harness.run_steps(2);
+    assert!(harness.state().opts.dynamic_trim_mode);
+    assert!(harness.state().session.expanded_edit.is_some());
+
+    let orig_pt = harness
+        .state()
+        .session
+        .expanded_edit
+        .as_ref()
+        .map(|e| e.edit_point)
+        .unwrap();
+    let undo_before = harness.state().session.undo.len();
+
+    harness
+        .state_mut()
+        .exec_cmd(Some(&ctx), "transport.shuttle_fwd");
+    harness.run_steps(3);
+    harness
+        .state_mut()
+        .exec_cmd(Some(&ctx), "transport.shuttle_pause");
+    harness.run_steps(2);
+
+    let new_pt = harness
+        .state()
+        .session
+        .expanded_edit
+        .as_ref()
+        .map(|e| e.edit_point)
+        .unwrap();
+    assert!(new_pt > orig_pt, "L no Trim dinâmico avançou o corte");
+    assert_eq!(harness.state().session.undo.len(), undo_before + 1);
+}
