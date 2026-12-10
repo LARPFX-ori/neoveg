@@ -7268,6 +7268,10 @@ pub struct ColorGradeCurves {
     /// 6 setores HSL (Vermelho, Amarelo, Verde, Ciano, Azul, Magenta): `[matiz (-0.5..0.5), sat (-1..1), lum (-1..1)]`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hsl_bands: Vec<[f32; 3]>,
+    /// Curva Luminância × Saturação: `x` é o brilho do pixel, `y` a saturação
+    /// (`0.5` = sem mudança, `0` = cinza, `1` = o dobro). Vazio = desligada.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub luma_sat: Vec<[f32; 2]>,
     /// Rodas de Cor com Limite de Faixa (RL Color Wheels — VEGAS 2026): `[r, g, b, lum]` em `-1..1`.
     #[serde(default)]
     pub rl_shadows: [f32; 4],
@@ -7314,6 +7318,7 @@ impl Default for ColorGradeCurves {
             green: Vec::new(),
             blue: Vec::new(),
             hsl_bands: Vec::new(),
+            luma_sat: Vec::new(),
             rl_shadows: [0.0; 4],
             rl_midtones: [0.0; 4],
             rl_highlights: [0.0; 4],
@@ -7344,6 +7349,11 @@ impl ColorGradeCurves {
         vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]]
     }
 
+    /// Curva Luminância × Saturação neutra: reta em `0.5`.
+    pub fn default_luma_sat() -> Vec<[f32; 2]> {
+        vec![[0.0, 0.5], [0.5, 0.5], [1.0, 0.5]]
+    }
+
     pub fn default_hsl_bands() -> Vec<[f32; 3]> {
         vec![[0.0, 0.0, 0.0]; 6]
     }
@@ -7370,6 +7380,7 @@ impl ColorGradeCurves {
         clean_curve(&mut self.red);
         clean_curve(&mut self.green);
         clean_curve(&mut self.blue);
+        clean_curve(&mut self.luma_sat);
         self.hsl_bands.truncate(6);
         for b in &mut self.hsl_bands {
             b[0] = fin(b[0], 0.0).clamp(-0.5, 0.5);
@@ -7445,6 +7456,7 @@ impl ColorGradeCurves {
             && self.red.is_empty()
             && self.green.is_empty()
             && self.blue.is_empty()
+            && self.luma_sat.is_empty()
             && self
                 .hsl_bands
                 .iter()
