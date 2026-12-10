@@ -3365,6 +3365,12 @@ pub struct TextSpec {
     /// Direção de leitura do texto (automática, LTR ou RTL).
     #[serde(default)]
     pub direction: TextDirection,
+    /// Palavra destacada (contando palavras separadas por espaço, a partir de
+    /// 0): legenda animada palavra por palavra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_word: Option<u32>,
+    #[serde(default = "default_highlight_color")]
+    pub highlight_color: [f32; 4],
 }
 
 fn default_wrap_width() -> f32 {
@@ -3392,8 +3398,14 @@ impl Default for TextSpec {
             wrap: false,
             wrap_width: default_wrap_width(),
             direction: TextDirection::Auto,
+            highlight_word: None,
+            highlight_color: default_highlight_color(),
         }
     }
+}
+
+fn default_highlight_color() -> [f32; 4] {
+    [1.0, 0.85, 0.1, 1.0]
 }
 
 impl GenSpec {
@@ -5487,6 +5499,8 @@ pub enum FxKind {
     ColorCurves,
     LabAdjust,
     SoftContrast,
+    /// Desfoque de croma (*Chroma Blur*): suaviza só a cor, sem perder nitidez.
+    ChromaBlur,
     Starburst,
     Glint,
     Defocus,
@@ -5505,6 +5519,8 @@ pub enum FxKind {
     Reverb,
     Chorus,
     Distortion,
+    /// Removedor de zumbido da rede elétrica (50/60 Hz e harmônicos).
+    DeHummer,
     Limiter,
     /// Efeito de vídeo OpenFX de terceiros (ver `FxInstance::ofx`), processado
     /// no host isolado `neoveg --plugin-host`.
@@ -5899,7 +5915,8 @@ impl FxKind {
             | FxKind::BroadcastColors
             | FxKind::ColorCurves
             | FxKind::LabAdjust
-            | FxKind::SoftContrast => Some(FxCategory::Color),
+            | FxKind::SoftContrast
+            | FxKind::ChromaBlur => Some(FxCategory::Color),
             FxKind::UnsharpMask
             | FxKind::LinearBlur
             | FxKind::RadialBlur
@@ -5949,13 +5966,14 @@ impl FxKind {
             | FxKind::Reverb
             | FxKind::Chorus
             | FxKind::Distortion
+            | FxKind::DeHummer
             | FxKind::Limiter
             | FxKind::Ofx
             | FxKind::Vst3 => None,
         }
     }
 
-    pub const VIDEO: [FxKind; 72] = [
+    pub const VIDEO: [FxKind; 73] = [
         FxKind::BrightnessContrast,
         FxKind::HslAdjust,
         FxKind::ColorCorrector,
@@ -6021,6 +6039,7 @@ impl FxKind {
         FxKind::ColorCurves,
         FxKind::LabAdjust,
         FxKind::SoftContrast,
+        FxKind::ChromaBlur,
         FxKind::Starburst,
         FxKind::Glint,
         FxKind::Defocus,
@@ -6030,7 +6049,7 @@ impl FxKind {
         FxKind::Halftone,
     ];
     /// Efeitos complementares implementados em `engine::vfx_extra`.
-    pub const VIDEO_EXTRA: [FxKind; 52] = [
+    pub const VIDEO_EXTRA: [FxKind; 53] = [
         FxKind::WhiteBalance,
         FxKind::ColorBalance,
         FxKind::SaturationAdjust,
@@ -6076,6 +6095,7 @@ impl FxKind {
         FxKind::ColorCurves,
         FxKind::LabAdjust,
         FxKind::SoftContrast,
+        FxKind::ChromaBlur,
         FxKind::Starburst,
         FxKind::Glint,
         FxKind::Defocus,
@@ -6084,7 +6104,7 @@ impl FxKind {
         FxKind::Glitch,
         FxKind::Halftone,
     ];
-    pub const AUDIO: [FxKind; 11] = [
+    pub const AUDIO: [FxKind; 12] = [
         FxKind::Gain,
         FxKind::ParametricEq,
         FxKind::HighPass,
@@ -6096,6 +6116,7 @@ impl FxKind {
         FxKind::Reverb,
         FxKind::Chorus,
         FxKind::Distortion,
+        FxKind::DeHummer,
     ];
 
     pub fn is_audio(self) -> bool {
@@ -6169,6 +6190,7 @@ impl FxKind {
             FxKind::ColorCurves => "ColorCurves",
             FxKind::LabAdjust => "LabAdjust",
             FxKind::SoftContrast => "SoftContrast",
+            FxKind::ChromaBlur => "ChromaBlur",
             FxKind::Starburst => "Starburst",
             FxKind::Glint => "Glint",
             FxKind::Defocus => "Defocus",
@@ -6186,6 +6208,7 @@ impl FxKind {
             FxKind::Reverb => "Reverb",
             FxKind::Chorus => "Chorus",
             FxKind::Distortion => "Distortion",
+            FxKind::DeHummer => "DeHummer",
             FxKind::Limiter => "Limiter",
             FxKind::Ofx => "Ofx",
             FxKind::Vst3 => "Vst3",
@@ -6267,6 +6290,7 @@ impl FxKind {
             FxKind::ColorCurves => "Curvas de cor",
             FxKind::LabAdjust => "Ajuste Lab",
             FxKind::SoftContrast => "Contraste suave",
+            FxKind::ChromaBlur => "Desfoque de croma",
             FxKind::Starburst => "Explosão de estrelas",
             FxKind::Glint => "Cintilação",
             FxKind::Defocus => "Desfoque de lente",
@@ -6284,6 +6308,7 @@ impl FxKind {
             FxKind::Reverb => "Reverb",
             FxKind::Chorus => "Chorus",
             FxKind::Distortion => "Distorção",
+            FxKind::DeHummer => "Removedor de zumbido",
             FxKind::Limiter => "Limiter",
             FxKind::Ofx => "Plug-in OFX",
             FxKind::Vst3 => "Plug-in VST3",
@@ -6863,6 +6888,7 @@ impl FxKind {
                     ]
                 }
             }
+            FxKind::ChromaBlur => const { &[p("Raio", 0.0, 20.0, 4.0)] },
             FxKind::Starburst => {
                 const {
                     &[
@@ -7005,6 +7031,15 @@ impl FxKind {
                 }
             }
             FxKind::Distortion => const { &[p("Drive", 1.0, 50.0, 5.0), p("Mix", 0.0, 1.0, 1.0)] },
+            FxKind::DeHummer => {
+                const {
+                    &[
+                        p("Frequência da rede (Hz)", 40.0, 70.0, 60.0),
+                        p("Harmônicos", 1.0, 8.0, 4.0),
+                        p("Q", 5.0, 60.0, 30.0),
+                    ]
+                }
+            }
             FxKind::Limiter => {
                 const {
                     &[
@@ -7282,6 +7317,10 @@ pub struct ColorGradeCurves {
     /// 6 setores HSL (Vermelho, Amarelo, Verde, Ciano, Azul, Magenta): `[matiz (-0.5..0.5), sat (-1..1), lum (-1..1)]`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hsl_bands: Vec<[f32; 3]>,
+    /// Curva Luminância × Saturação: `x` é o brilho do pixel, `y` a saturação
+    /// (`0.5` = sem mudança, `0` = cinza, `1` = o dobro). Vazio = desligada.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub luma_sat: Vec<[f32; 2]>,
     /// Rodas de Cor com Limite de Faixa (RL Color Wheels — VEGAS 2026): `[r, g, b, lum]` em `-1..1`.
     #[serde(default)]
     pub rl_shadows: [f32; 4],
@@ -7328,6 +7367,7 @@ impl Default for ColorGradeCurves {
             green: Vec::new(),
             blue: Vec::new(),
             hsl_bands: Vec::new(),
+            luma_sat: Vec::new(),
             rl_shadows: [0.0; 4],
             rl_midtones: [0.0; 4],
             rl_highlights: [0.0; 4],
@@ -7358,6 +7398,11 @@ impl ColorGradeCurves {
         vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]]
     }
 
+    /// Curva Luminância × Saturação neutra: reta em `0.5`.
+    pub fn default_luma_sat() -> Vec<[f32; 2]> {
+        vec![[0.0, 0.5], [0.5, 0.5], [1.0, 0.5]]
+    }
+
     pub fn default_hsl_bands() -> Vec<[f32; 3]> {
         vec![[0.0, 0.0, 0.0]; 6]
     }
@@ -7384,6 +7429,7 @@ impl ColorGradeCurves {
         clean_curve(&mut self.red);
         clean_curve(&mut self.green);
         clean_curve(&mut self.blue);
+        clean_curve(&mut self.luma_sat);
         self.hsl_bands.truncate(6);
         for b in &mut self.hsl_bands {
             b[0] = fin(b[0], 0.0).clamp(-0.5, 0.5);
@@ -7459,6 +7505,7 @@ impl ColorGradeCurves {
             && self.red.is_empty()
             && self.green.is_empty()
             && self.blue.is_empty()
+            && self.luma_sat.is_empty()
             && self
                 .hsl_bands
                 .iter()
