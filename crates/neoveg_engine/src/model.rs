@@ -2768,6 +2768,93 @@ fn sanitize_gen(g: &mut GenSpec) {
             *octaves = (*octaves).clamp(1, 8);
         }
         GenSpec::Ofx(r) => r.sanitize(),
+        GenSpec::Shape(sh) => {
+            col(&mut sh.fill);
+            col(&mut sh.stroke);
+            col(&mut sh.background);
+            let f = |v: f32, d: f32, lo: f32, hi: f32| {
+                if v.is_finite() {
+                    clampf(v, lo, hi)
+                } else {
+                    d
+                }
+            };
+            sh.x = f(sh.x, 0.5, 0.0, 1.0);
+            sh.y = f(sh.y, 0.5, 0.0, 1.0);
+            sh.width = f(sh.width, 0.4, 0.02, 1.0);
+            sh.height = f(sh.height, 0.3, 0.02, 1.0);
+            sh.stroke_width = f(sh.stroke_width, 0.01, 0.0, 0.15);
+            sh.corner_radius = f(sh.corner_radius, 0.12, 0.0, 0.5);
+            sh.rotation = f(sh.rotation, 0.0, -360.0, 360.0);
+            sh.sides = sh.sides.clamp(3, 12);
+        }
+        GenSpec::Counter(ct) => {
+            col(&mut ct.color);
+            col(&mut ct.outline_color);
+            col(&mut ct.background);
+            let f = |v: f32, d: f32, lo: f32, hi: f32| {
+                if v.is_finite() {
+                    clampf(v, lo, hi)
+                } else {
+                    d
+                }
+            };
+            ct.start_value = f(ct.start_value, 10.0, -1_000_000.0, 1_000_000.0);
+            ct.end_value = f(ct.end_value, 0.0, -1_000_000.0, 1_000_000.0);
+            ct.duration = f(ct.duration, 10.0, 0.1, 86400.0);
+            ct.size = f(ct.size, 14.0, 2.0, 40.0);
+            ct.outline = f(ct.outline, 0.3, 0.0, 4.0);
+            ct.x = f(ct.x, 0.5, 0.0, 1.0);
+            ct.y = f(ct.y, 0.5, 0.0, 1.0);
+            if ct.prefix.len() > 64 {
+                let mut end = 64;
+                while !ct.prefix.is_char_boundary(end) {
+                    end -= 1;
+                }
+                ct.prefix.truncate(end);
+            }
+            if ct.suffix.len() > 64 {
+                let mut end = 64;
+                while !ct.suffix.is_char_boundary(end) {
+                    end -= 1;
+                }
+                ct.suffix.truncate(end);
+            }
+        }
+        GenSpec::BroadcastBars { .. } => {}
+        GenSpec::ColorGradient(cg) => {
+            col(&mut cg.a);
+            col(&mut cg.b);
+            col(&mut cg.c);
+            let f = |v: f32, d: f32, lo: f32, hi: f32| {
+                if v.is_finite() {
+                    clampf(v, lo, hi)
+                } else {
+                    d
+                }
+            };
+            cg.cx = f(cg.cx, 0.5, 0.0, 1.0);
+            cg.cy = f(cg.cy, 0.5, 0.0, 1.0);
+            cg.angle = f(cg.angle, 0.0, -360.0, 360.0);
+            cg.mid_pos = f(cg.mid_pos, 0.5, 0.05, 0.95);
+            cg.aspect = f(cg.aspect, 1.0, 0.2, 5.0);
+        }
+        GenSpec::ProNoise(pn) => {
+            col(&mut pn.a);
+            col(&mut pn.b);
+            col(&mut pn.c);
+            let f = |v: f32, d: f32, lo: f32, hi: f32| {
+                if v.is_finite() {
+                    clampf(v, lo, hi)
+                } else {
+                    d
+                }
+            };
+            pn.freq_x = f(pn.freq_x, 4.0, 0.5, 32.0);
+            pn.freq_y = f(pn.freq_y, 4.0, 0.5, 32.0);
+            pn.octaves = pn.octaves.clamp(1, 8);
+            pn.speed = f(pn.speed, 0.5, 0.0, 10.0);
+        }
         GenSpec::CreditRoll(cr) => {
             col(&mut cr.color);
             col(&mut cr.header_color);
@@ -3237,6 +3324,318 @@ pub enum GenSpec {
     CreditRoll(CreditRollSpec),
     /// Gerador de mídia OFX externo (`OfxImageEffectContextGenerator` / `General`).
     Ofx(OfxFxRef),
+    /// Gerador de formas geométricas vetoriais e callouts (*Shapes*).
+    Shape(ShapeSpec),
+    /// Gerador de contador regressivo/progressivo e cronômetro (*Countdown / Counter*).
+    Counter(CounterSpec),
+    /// Barras de cor broadcast profissionais (SMPTE 75%, EBU 75%, ARIB STD-B28, SMPTE RP 219).
+    BroadcastBars {
+        standard: BroadcastBarsStandard,
+    },
+    /// Gradiente avançado multi-cor (Linear, Radial, Elíptico e Retangular).
+    ColorGradient(ColorGradientSpec),
+    /// Textura de ruído procedural avançada (Nuvens, Mármore, Madeira, Anéis, Plasma, Células).
+    ProNoise(ProNoiseSpec),
+}
+
+/// Tipo de forma geométrica vetorial do gerador `GenSpec::Shape`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ShapeKind {
+    #[default]
+    Rect,
+    RoundedRect,
+    Ellipse,
+    Line,
+    Arrow,
+    Star,
+    Polygon,
+    Callout,
+}
+
+impl ShapeKind {
+    pub const ALL: [ShapeKind; 8] = [
+        Self::Rect,
+        Self::RoundedRect,
+        Self::Ellipse,
+        Self::Line,
+        Self::Arrow,
+        Self::Star,
+        Self::Polygon,
+        Self::Callout,
+    ];
+
+    pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
+        let pt = match self {
+            Self::Rect => "Retângulo",
+            Self::RoundedRect => "Retângulo arredondado",
+            Self::Ellipse => "Elipse / Círculo",
+            Self::Line => "Linha",
+            Self::Arrow => "Seta",
+            Self::Star => "Estrela",
+            Self::Polygon => "Polígono",
+            Self::Callout => "Balão (Callout)",
+        };
+        neoveg_common::tr(lang, pt)
+    }
+}
+
+/// Especificação do gerador de formas geométricas vetoriais (`GenSpec::Shape`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShapeSpec {
+    pub kind: ShapeKind,
+    pub fill: [f32; 4],
+    pub stroke: [f32; 4],
+    pub background: [f32; 4],
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub stroke_width: f32,
+    pub corner_radius: f32,
+    pub rotation: f32,
+    pub sides: u32,
+}
+
+impl Default for ShapeSpec {
+    fn default() -> Self {
+        Self {
+            kind: ShapeKind::RoundedRect,
+            fill: [0.16, 0.52, 0.92, 0.92],
+            stroke: [1.0, 1.0, 1.0, 1.0],
+            background: [0.0, 0.0, 0.0, 0.0],
+            x: 0.5,
+            y: 0.5,
+            width: 0.42,
+            height: 0.30,
+            stroke_width: 0.012,
+            corner_radius: 0.14,
+            rotation: 0.0,
+            sides: 5,
+        }
+    }
+}
+
+/// Formato de exibição do gerador `GenSpec::Counter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CounterFormat {
+    #[default]
+    MmSs,
+    HhMmSs,
+    SecondsDec,
+    Integer,
+}
+
+impl CounterFormat {
+    pub const ALL: [CounterFormat; 4] = [Self::MmSs, Self::HhMmSs, Self::SecondsDec, Self::Integer];
+
+    pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
+        let pt = match self {
+            Self::MmSs => "MM:SS",
+            Self::HhMmSs => "HH:MM:SS",
+            Self::SecondsDec => "Segundos (0.0)",
+            Self::Integer => "Número inteiro",
+        };
+        neoveg_common::tr(lang, pt)
+    }
+}
+
+/// Especificação do gerador Contador / Cronômetro (`GenSpec::Counter`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CounterSpec {
+    pub start_value: f32,
+    pub end_value: f32,
+    pub duration: f32,
+    pub format: CounterFormat,
+    pub prefix: String,
+    pub suffix: String,
+    pub font_path: String,
+    pub size: f32,
+    pub color: [f32; 4],
+    pub outline_color: [f32; 4],
+    pub outline: f32,
+    pub background: [f32; 4],
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for CounterSpec {
+    fn default() -> Self {
+        Self {
+            start_value: 10.0,
+            end_value: 0.0,
+            duration: 10.0,
+            format: CounterFormat::MmSs,
+            prefix: String::new(),
+            suffix: String::new(),
+            font_path: String::new(),
+            size: 16.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            outline_color: [0.0, 0.0, 0.0, 1.0],
+            outline: 0.4,
+            background: [0.0, 0.0, 0.0, 0.0],
+            x: 0.5,
+            y: 0.5,
+        }
+    }
+}
+
+/// Padrões broadcast de barras de cor (`GenSpec::BroadcastBars`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BroadcastBarsStandard {
+    #[default]
+    Smpte75,
+    Ebu75,
+    AribStdB28,
+    SmpteRp219,
+}
+
+impl BroadcastBarsStandard {
+    pub const ALL: [BroadcastBarsStandard; 4] = [
+        Self::Smpte75,
+        Self::Ebu75,
+        Self::AribStdB28,
+        Self::SmpteRp219,
+    ];
+
+    pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
+        let pt = match self {
+            Self::Smpte75 => "SMPTE 75% (SD)",
+            Self::Ebu75 => "EBU 75% (PAL)",
+            Self::AribStdB28 => "ARIB STD-B28 (HD)",
+            Self::SmpteRp219 => "SMPTE RP 219 (HD)",
+        };
+        neoveg_common::tr(lang, pt)
+    }
+}
+
+/// Geometria do gradiente avançado (`GenSpec::ColorGradient`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GradientKind {
+    #[default]
+    Linear,
+    Radial,
+    Elliptical,
+    Rectangular,
+}
+
+impl GradientKind {
+    pub const ALL: [GradientKind; 4] = [
+        Self::Linear,
+        Self::Radial,
+        Self::Elliptical,
+        Self::Rectangular,
+    ];
+
+    pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
+        let pt = match self {
+            Self::Linear => "Linear",
+            Self::Radial => "Radial",
+            Self::Elliptical => "Elíptico",
+            Self::Rectangular => "Retangular",
+        };
+        neoveg_common::tr(lang, pt)
+    }
+}
+
+/// Especificação do gradiente avançado multi-cor (`GenSpec::ColorGradient`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorGradientSpec {
+    pub kind: GradientKind,
+    pub a: [f32; 4],
+    pub b: [f32; 4],
+    pub c: [f32; 4],
+    pub use_mid: bool,
+    pub mid_pos: f32,
+    pub cx: f32,
+    pub cy: f32,
+    pub angle: f32,
+    pub aspect: f32,
+}
+
+impl Default for ColorGradientSpec {
+    fn default() -> Self {
+        Self {
+            kind: GradientKind::Elliptical,
+            a: [0.98, 0.55, 0.18, 1.0],
+            b: [0.65, 0.14, 0.46, 1.0],
+            c: [0.06, 0.08, 0.24, 1.0],
+            use_mid: true,
+            mid_pos: 0.48,
+            cx: 0.5,
+            cy: 0.5,
+            angle: 0.0,
+            aspect: 1.5,
+        }
+    }
+}
+
+/// Estilo procedural do gerador `GenSpec::ProNoise` (paridade com VEGAS Noise Texture).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ProNoiseStyle {
+    #[default]
+    Clouds,
+    Marble,
+    Wood,
+    Rings,
+    Plasma,
+    Cellular,
+}
+
+impl ProNoiseStyle {
+    pub const ALL: [ProNoiseStyle; 6] = [
+        Self::Clouds,
+        Self::Marble,
+        Self::Wood,
+        Self::Rings,
+        Self::Plasma,
+        Self::Cellular,
+    ];
+
+    pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
+        let pt = match self {
+            Self::Clouds => "Nuvens volumosas",
+            Self::Marble => "Mármore",
+            Self::Wood => "Madeira",
+            Self::Rings => "Anéis",
+            Self::Plasma => "Plasma",
+            Self::Cellular => "Células / Lava",
+        };
+        neoveg_common::tr(lang, pt)
+    }
+}
+
+/// Especificação do gerador de textura procedural avançada (`GenSpec::ProNoise`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProNoiseSpec {
+    pub style: ProNoiseStyle,
+    pub a: [f32; 4],
+    pub b: [f32; 4],
+    pub c: [f32; 4],
+    pub freq_x: f32,
+    pub freq_y: f32,
+    pub octaves: u32,
+    pub animated: bool,
+    pub speed: f32,
+}
+
+impl Default for ProNoiseSpec {
+    fn default() -> Self {
+        Self {
+            style: ProNoiseStyle::Plasma,
+            a: [0.08, 0.05, 0.25, 1.0],
+            b: [0.20, 0.65, 0.90, 1.0],
+            c: [0.98, 0.85, 0.35, 1.0],
+            freq_x: 4.0,
+            freq_y: 4.0,
+            octaves: 5,
+            animated: true,
+            speed: 0.5,
+        }
+    }
 }
 
 /// Especificação do gerador *Rolagem de Créditos* (*Credit Roll*).
@@ -3285,15 +3684,27 @@ pub enum TextAnim {
     CrawlLeft,
     Typewriter,
     FadeInOut,
+    PopIn,
+    SlideUp,
+    SlideLeft,
+    ZoomIn,
+    Glitch,
+    LowerThirdBar,
 }
 
 impl TextAnim {
-    pub const ALL: [TextAnim; 5] = [
+    pub const ALL: [TextAnim; 11] = [
         TextAnim::None,
         TextAnim::ScrollUp,
         TextAnim::CrawlLeft,
         TextAnim::Typewriter,
         TextAnim::FadeInOut,
+        TextAnim::PopIn,
+        TextAnim::SlideUp,
+        TextAnim::SlideLeft,
+        TextAnim::ZoomIn,
+        TextAnim::Glitch,
+        TextAnim::LowerThirdBar,
     ];
     pub fn name_in(self, lang: neoveg_common::Language) -> &'static str {
         let pt = match self {
@@ -3302,6 +3713,12 @@ impl TextAnim {
             TextAnim::CrawlLeft => "Letreiro (crawl)",
             TextAnim::Typewriter => "Máquina de escrever",
             TextAnim::FadeInOut => "Fade in/out",
+            TextAnim::PopIn => "Entrada Pop-in",
+            TextAnim::SlideUp => "Deslizar para cima",
+            TextAnim::SlideLeft => "Deslizar da direita",
+            TextAnim::ZoomIn => "Zoom de impacto",
+            TextAnim::Glitch => "Glitch digital",
+            TextAnim::LowerThirdBar => "Terço inferior animado",
         };
         neoveg_common::tr(lang, pt)
     }
@@ -3454,6 +3871,15 @@ impl GenSpec {
                     r.plugin_id.clone()
                 }
             }
+            GenSpec::Shape(sh) => sh.kind.name_in(lang).into(),
+            GenSpec::Counter(_) => tr(lang, "Contador / Cronômetro").into(),
+            GenSpec::BroadcastBars { standard } => standard.name_in(lang).into(),
+            GenSpec::ColorGradient(cg) => tr_args(
+                lang,
+                "Gradiente: {kind}",
+                &[("kind", &cg.kind.name_in(lang))],
+            ),
+            GenSpec::ProNoise(pn) => pn.style.name_in(lang).into(),
         }
     }
 
@@ -3463,8 +3889,9 @@ impl GenSpec {
     pub fn is_animated(&self) -> bool {
         match self {
             GenSpec::Noise { animated, .. } | GenSpec::NoiseTexture { animated, .. } => *animated,
+            GenSpec::ProNoise(pn) => pn.animated,
             GenSpec::Text(t) => t.anim != TextAnim::None,
-            GenSpec::CreditRoll(_) | GenSpec::Ofx(_) => true,
+            GenSpec::CreditRoll(_) | GenSpec::Ofx(_) | GenSpec::Counter(_) => true,
             _ => false,
         }
     }

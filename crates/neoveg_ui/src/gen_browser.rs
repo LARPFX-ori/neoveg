@@ -10,7 +10,10 @@ use eframe::egui;
 use neoveg_common::{tr, tr_args, Language};
 use neoveg_engine::engine::fx_preview::{THUMB_H, THUMB_W};
 use neoveg_engine::media::generate;
-use neoveg_engine::model::{CreditRollSpec, GenSpec, TextAlign, TextAnim, TextSpec};
+use neoveg_engine::model::{
+    BroadcastBarsStandard, ColorGradientSpec, CounterFormat, CounterSpec, CreditRollSpec, GenSpec,
+    GradientKind, ProNoiseSpec, ProNoiseStyle, ShapeKind, ShapeSpec, TextAlign, TextAnim, TextSpec,
+};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver};
 
@@ -18,13 +21,15 @@ use std::sync::mpsc::{channel, Receiver};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum GenCategory {
     Text,
+    Shapes,
     Backgrounds,
     Utility,
 }
 
 impl GenCategory {
-    pub(crate) const ALL: [GenCategory; 3] = [
+    pub(crate) const ALL: [GenCategory; 4] = [
         GenCategory::Text,
+        GenCategory::Shapes,
         GenCategory::Backgrounds,
         GenCategory::Utility,
     ];
@@ -32,6 +37,7 @@ impl GenCategory {
     pub(crate) fn name_in(self, lang: Language) -> &'static str {
         let key = match self {
             GenCategory::Text => "Texto e títulos",
+            GenCategory::Shapes => "Formas e gráficos",
             GenCategory::Backgrounds => "Fundos e cores",
             GenCategory::Utility => "Utilitários",
         };
@@ -48,10 +54,13 @@ impl GenCategory {
 pub(crate) enum GenKind {
     Text,
     CreditRoll,
+    Counter,
+    Shape,
     SolidColor,
     Gradient,
     Checkerboard,
     ColorBars,
+    BroadcastBars,
     Noise,
     TestPattern,
     NoiseTexture,
@@ -59,13 +68,16 @@ pub(crate) enum GenKind {
 }
 
 impl GenKind {
-    pub(crate) const ALL: [GenKind; 9] = [
+    pub(crate) const ALL: [GenKind; 12] = [
         GenKind::Text,
         GenKind::CreditRoll,
+        GenKind::Counter,
+        GenKind::Shape,
         GenKind::SolidColor,
         GenKind::Gradient,
         GenKind::Checkerboard,
         GenKind::ColorBars,
+        GenKind::BroadcastBars,
         GenKind::Noise,
         GenKind::TestPattern,
         GenKind::NoiseTexture,
@@ -77,13 +89,16 @@ impl GenKind {
         match spec {
             GenSpec::Text(_) => GenKind::Text,
             GenSpec::CreditRoll(_) => GenKind::CreditRoll,
+            GenSpec::Counter(_) => GenKind::Counter,
+            GenSpec::Shape(_) => GenKind::Shape,
             GenSpec::SolidColor { .. } => GenKind::SolidColor,
-            GenSpec::Gradient { .. } => GenKind::Gradient,
+            GenSpec::Gradient { .. } | GenSpec::ColorGradient(_) => GenKind::Gradient,
             GenSpec::Checkerboard { .. } => GenKind::Checkerboard,
             GenSpec::ColorBars => GenKind::ColorBars,
+            GenSpec::BroadcastBars { .. } => GenKind::BroadcastBars,
             GenSpec::Noise { .. } => GenKind::Noise,
             GenSpec::TestPattern { .. } => GenKind::TestPattern,
-            GenSpec::NoiseTexture { .. } => GenKind::NoiseTexture,
+            GenSpec::NoiseTexture { .. } | GenSpec::ProNoise(_) => GenKind::NoiseTexture,
             GenSpec::Ofx(_) => GenKind::Ofx,
         }
     }
@@ -92,10 +107,13 @@ impl GenKind {
         let key = match self {
             GenKind::Text => "Texto",
             GenKind::CreditRoll => "Rolagem de créditos",
+            GenKind::Counter => "Contador / Cronômetro",
+            GenKind::Shape => "Formas geométricas",
             GenKind::SolidColor => "Cor sólida",
             GenKind::Gradient => "Gradiente",
             GenKind::Checkerboard => "Quadriculado",
             GenKind::ColorBars => "Barras de teste",
+            GenKind::BroadcastBars => "Barras broadcast",
             GenKind::Noise => "Ruído",
             GenKind::TestPattern => "Padrão de teste",
             GenKind::NoiseTexture => "Textura de ruído",
@@ -110,12 +128,14 @@ impl GenKind {
 
     pub(crate) fn category(self) -> GenCategory {
         match self {
-            GenKind::Text | GenKind::CreditRoll => GenCategory::Text,
+            GenKind::Text | GenKind::CreditRoll | GenKind::Counter => GenCategory::Text,
+            GenKind::Shape => GenCategory::Shapes,
             GenKind::SolidColor | GenKind::Gradient | GenKind::NoiseTexture => {
                 GenCategory::Backgrounds
             }
             GenKind::Checkerboard
             | GenKind::ColorBars
+            | GenKind::BroadcastBars
             | GenKind::Noise
             | GenKind::TestPattern
             | GenKind::Ofx => GenCategory::Utility,
@@ -199,6 +219,157 @@ pub(crate) fn gen_presets() -> Vec<(&'static str, GenSpec)> {
             }),
         ),
         (
+            "Entrada Pop-in",
+            GenSpec::Text(TextSpec {
+                text: "DESTAQUE".into(),
+                size: 14.0,
+                anim: TextAnim::PopIn,
+                anim_duration: 2.0,
+                ..TextSpec::default()
+            }),
+        ),
+        (
+            "Deslizar para cima",
+            GenSpec::Text(TextSpec {
+                text: "Subtítulo animado".into(),
+                size: 9.0,
+                anim: TextAnim::SlideUp,
+                anim_duration: 2.5,
+                ..TextSpec::default()
+            }),
+        ),
+        (
+            "Glitch digital",
+            GenSpec::Text(TextSpec {
+                text: "GLITCH".into(),
+                size: 15.0,
+                color: [0.35, 0.95, 1.0, 1.0],
+                anim: TextAnim::Glitch,
+                anim_duration: 3.0,
+                ..TextSpec::default()
+            }),
+        ),
+        (
+            "Terço inferior animado",
+            GenSpec::Text(TextSpec {
+                text: "Nome do Entrevistado\nEspecialista / Função".into(),
+                size: 5.5,
+                align: TextAlign::Left,
+                x: 0.28,
+                y: 0.82,
+                anim: TextAnim::LowerThirdBar,
+                anim_duration: 3.0,
+                ..TextSpec::default()
+            }),
+        ),
+        (
+            "Contagem regressiva (10s)",
+            GenSpec::Counter(CounterSpec::default()),
+        ),
+        (
+            "Cronômetro (MM:SS)",
+            GenSpec::Counter(CounterSpec {
+                start_value: 0.0,
+                end_value: 60.0,
+                duration: 60.0,
+                format: CounterFormat::MmSs,
+                ..CounterSpec::default()
+            }),
+        ),
+        (
+            "Relógio (HH:MM:SS)",
+            GenSpec::Counter(CounterSpec {
+                start_value: 0.0,
+                end_value: 3600.0,
+                duration: 3600.0,
+                format: CounterFormat::HhMmSs,
+                ..CounterSpec::default()
+            }),
+        ),
+        (
+            "Placar / Número animado",
+            GenSpec::Counter(CounterSpec {
+                start_value: 0.0,
+                end_value: 100.0,
+                duration: 5.0,
+                format: CounterFormat::Integer,
+                suffix: "%".into(),
+                ..CounterSpec::default()
+            }),
+        ),
+        (
+            "Retângulo",
+            GenSpec::Shape(ShapeSpec {
+                kind: ShapeKind::Rect,
+                ..ShapeSpec::default()
+            }),
+        ),
+        (
+            "Retângulo arredondado",
+            GenSpec::Shape(ShapeSpec::default()),
+        ),
+        (
+            "Elipse / Círculo",
+            GenSpec::Shape(ShapeSpec {
+                kind: ShapeKind::Ellipse,
+                fill: [0.92, 0.35, 0.25, 0.92],
+                ..ShapeSpec::default()
+            }),
+        ),
+        (
+            "Linha",
+            GenSpec::Shape(ShapeSpec {
+                kind: ShapeKind::Line,
+                width: 0.65,
+                height: 0.12,
+                fill: [1.0, 0.85, 0.2, 1.0],
+                ..ShapeSpec::default()
+            }),
+        ),
+        (
+            "Seta",
+            GenSpec::Shape(ShapeSpec {
+                kind: ShapeKind::Arrow,
+                width: 0.50,
+                height: 0.28,
+                fill: [0.95, 0.28, 0.22, 0.95],
+                ..ShapeSpec::default()
+            }),
+        ),
+        (
+            "Estrela",
+            GenSpec::Shape(ShapeSpec {
+                kind: ShapeKind::Star,
+                width: 0.36,
+                height: 0.36,
+                fill: [1.0, 0.82, 0.18, 0.95],
+                sides: 5,
+                ..ShapeSpec::default()
+            }),
+        ),
+        (
+            "Polígono",
+            GenSpec::Shape(ShapeSpec {
+                kind: ShapeKind::Polygon,
+                width: 0.36,
+                height: 0.36,
+                fill: [0.22, 0.78, 0.58, 0.95],
+                sides: 6,
+                ..ShapeSpec::default()
+            }),
+        ),
+        (
+            "Balão (Callout)",
+            GenSpec::Shape(ShapeSpec {
+                kind: ShapeKind::Callout,
+                width: 0.48,
+                height: 0.34,
+                fill: [0.14, 0.18, 0.26, 0.92],
+                stroke: [0.35, 0.78, 1.0, 1.0],
+                ..ShapeSpec::default()
+            }),
+        ),
+        (
             "Cor sólida (preto)",
             GenSpec::SolidColor {
                 color: [0.0, 0.0, 0.0, 1.0],
@@ -229,6 +400,31 @@ pub(crate) fn gen_presets() -> Vec<(&'static str, GenSpec)> {
             },
         ),
         (
+            "Gradiente elíptico",
+            GenSpec::ColorGradient(ColorGradientSpec::default()),
+        ),
+        (
+            "Gradiente retangular",
+            GenSpec::ColorGradient(ColorGradientSpec {
+                kind: GradientKind::Rectangular,
+                a: [0.10, 0.75, 0.95, 1.0],
+                b: [0.18, 0.24, 0.65, 1.0],
+                c: [0.04, 0.06, 0.14, 1.0],
+                ..ColorGradientSpec::default()
+            }),
+        ),
+        (
+            "Pôr do sol (3 cores)",
+            GenSpec::ColorGradient(ColorGradientSpec {
+                kind: GradientKind::Linear,
+                a: [0.10, 0.12, 0.36, 1.0],
+                b: [0.88, 0.32, 0.30, 1.0],
+                c: [1.0, 0.82, 0.30, 1.0],
+                angle: 90.0,
+                ..ColorGradientSpec::default()
+            }),
+        ),
+        (
             "Xadrez",
             GenSpec::Checkerboard {
                 a: [0.85, 0.85, 0.85, 1.0],
@@ -237,6 +433,30 @@ pub(crate) fn gen_presets() -> Vec<(&'static str, GenSpec)> {
             },
         ),
         ("Barras de cor", GenSpec::ColorBars),
+        (
+            "SMPTE 75% (SD)",
+            GenSpec::BroadcastBars {
+                standard: BroadcastBarsStandard::Smpte75,
+            },
+        ),
+        (
+            "EBU 75% (PAL)",
+            GenSpec::BroadcastBars {
+                standard: BroadcastBarsStandard::Ebu75,
+            },
+        ),
+        (
+            "ARIB STD-B28 (HD)",
+            GenSpec::BroadcastBars {
+                standard: BroadcastBarsStandard::AribStdB28,
+            },
+        ),
+        (
+            "SMPTE RP 219 (HD)",
+            GenSpec::BroadcastBars {
+                standard: BroadcastBarsStandard::SmpteRp219,
+            },
+        ),
         (
             "Ruído (estático)",
             GenSpec::Noise {
@@ -267,6 +487,52 @@ pub(crate) fn gen_presets() -> Vec<(&'static str, GenSpec)> {
                 octaves: 6,
                 animated: false,
             },
+        ),
+        (
+            "Nuvens volumosas",
+            GenSpec::ProNoise(ProNoiseSpec {
+                style: ProNoiseStyle::Clouds,
+                a: [0.14, 0.28, 0.58, 1.0],
+                b: [0.62, 0.76, 0.92, 1.0],
+                c: [0.98, 0.98, 1.0, 1.0],
+                ..ProNoiseSpec::default()
+            }),
+        ),
+        (
+            "Madeira",
+            GenSpec::ProNoise(ProNoiseSpec {
+                style: ProNoiseStyle::Wood,
+                a: [0.24, 0.12, 0.05, 1.0],
+                b: [0.46, 0.25, 0.11, 1.0],
+                c: [0.64, 0.40, 0.20, 1.0],
+                freq_x: 3.0,
+                freq_y: 12.0,
+                animated: false,
+                ..ProNoiseSpec::default()
+            }),
+        ),
+        (
+            "Anéis",
+            GenSpec::ProNoise(ProNoiseSpec {
+                style: ProNoiseStyle::Rings,
+                a: [0.06, 0.08, 0.18, 1.0],
+                b: [0.18, 0.62, 0.92, 1.0],
+                c: [0.92, 0.96, 1.0, 1.0],
+                ..ProNoiseSpec::default()
+            }),
+        ),
+        ("Plasma", GenSpec::ProNoise(ProNoiseSpec::default())),
+        (
+            "Células / Lava",
+            GenSpec::ProNoise(ProNoiseSpec {
+                style: ProNoiseStyle::Cellular,
+                a: [1.0, 0.85, 0.22, 1.0],
+                b: [0.85, 0.22, 0.06, 1.0],
+                c: [0.10, 0.04, 0.04, 1.0],
+                freq_x: 6.0,
+                freq_y: 6.0,
+                ..ProNoiseSpec::default()
+            }),
         ),
     ]
 }
@@ -548,8 +814,13 @@ impl App {
                                         // Xadrez alfa sob geradores de texto/créditos (como no VEGAS Pro),
                                         // reutilizando a função protegida de `project_media` para destacar
                                         // fundos transparentes em vez de quadrados pretos.
-                                        if matches!(spec, GenSpec::Text(_) | GenSpec::CreditRoll(_))
-                                        {
+                                        if matches!(
+                                            spec,
+                                            GenSpec::Text(_)
+                                                | GenSpec::CreditRoll(_)
+                                                | GenSpec::Shape(_)
+                                                | GenSpec::Counter(_)
+                                        ) {
                                             crate::project_media::paint_alpha_checkerboard(
                                                 ui.painter(),
                                                 r,
@@ -711,15 +982,28 @@ impl App {
                 }
                 ui.separator();
                 let cur = self.gen_browser.preset.and_then(|i| presets.get(i));
-                if ui
-                    .add_enabled(
-                        cur.is_some(),
-                        egui::Button::new(tr(lang, "Inserir no cursor")),
-                    )
-                    .clicked()
-                {
-                    insert = cur.map(|(_, s)| s.clone());
-                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            cur.is_some(),
+                            egui::Button::new(tr(lang, "Inserir no cursor")),
+                        )
+                        .clicked()
+                    {
+                        insert = cur.map(|(_, s)| s.clone());
+                    }
+                    if ui
+                        .button(tr(lang, "Inserir Evento de Ajuste"))
+                        .on_hover_text(tr(
+                            lang,
+                            "Insere um Evento de Ajuste (Adjustment Event) no cursor para aplicar FX às trilhas abaixo",
+                        ))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "insert.adjustment_event");
+                    }
+                });
             });
         });
         if let Some(k) = select {
@@ -742,98 +1026,247 @@ impl App {
         }
     }
 
-    /// Categoria Terceiros: plug-ins OFX consultados no Plug-In Manager que
-    /// podem ser inseridos como geradores de mídia (`GenSpec::Ofx`).
+    /// Categoria Terceiros: plug-ins OFX e instrumentos VST3 de terceiros
+    /// (com varredura direta, agrupamento por módulo, favoritos, prévia e arraste).
     fn third_party_generators(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang();
         let q = self.gen_browser.search.trim().to_lowercase();
-        let list: Vec<_> = crate::plugin_manager::probed_ofx_plugins(ui.ctx())
-            .into_iter()
-            .filter(|(_, info)| q.is_empty() || info.identifier.to_lowercase().contains(&q))
-            .collect();
-        if list.is_empty() {
-            ui.label(
-                egui::RichText::new(tr(
+        let fav_only_id = egui::Id::new("genb_tp_fav_only");
+        let mut fav_only: bool = ui.data(|d| d.get_temp(fav_only_id)).unwrap_or(false);
+        ui.horizontal(|ui| {
+            if ui
+                .button(tr(lang, "Escanear plug-ins OFX/VST3"))
+                .on_hover_text(tr(
                     lang,
-                    "Nenhum plug-in OFX consultado. Os plug-ins instalados aparecem no \
-                     Plug-In Manager; consulte-os lá para usá-los aqui.",
+                    "Procura geradores OFX e instrumentos VST3 instalados nas pastas configuradas",
                 ))
-                .small()
-                .weak(),
-            );
+                .clicked()
+            {
+                self.start_plugin_autoscan(ui.ctx());
+            }
+            if ui
+                .selectable_label(fav_only, tr(lang, "★ Favoritos"))
+                .clicked()
+            {
+                fav_only = !fav_only;
+                ui.data_mut(|d| d.insert_temp(fav_only_id, fav_only));
+            }
             if ui.button(tr(lang, "Abrir o Plug-In Manager")).clicked() {
                 let ctx = ui.ctx().clone();
                 self.exec_cmd(Some(&ctx), "view.tab.plugin_manager");
             }
+        });
+        ui.separator();
+
+        let ofx_list: Vec<_> = crate::plugin_manager::probed_ofx_plugins(ui.ctx())
+            .into_iter()
+            .filter(|(bin, info)| {
+                let fav_key = format!("ofx_gen:{}", info.identifier);
+                if fav_only && !self.prefs.gen_favorites.contains(&fav_key) {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                let mod_name = bin
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                info.identifier.to_lowercase().contains(&q) || mod_name.contains(&q)
+            })
+            .collect();
+        let vst_instruments: Vec<_> = crate::plugin_manager::probed_vst3_plugins(ui.ctx())
+            .into_iter()
+            .filter(|(bin, info)| {
+                if !info.is_instrument() {
+                    return false;
+                }
+                let fav_key = format!("vst3_gen:{}", info.class_id);
+                if fav_only && !self.prefs.gen_favorites.contains(&fav_key) {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                let mod_name = bin
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                info.name.to_lowercase().contains(&q)
+                    || info.vendor.to_lowercase().contains(&q)
+                    || mod_name.contains(&q)
+            })
+            .collect();
+
+        if ofx_list.is_empty() && vst_instruments.is_empty() {
+            ui.label(
+                egui::RichText::new(tr(
+                    lang,
+                    "Nenhum gerador de terceiros consultado ainda. Clique em \"Escanear plug-ins OFX/VST3\" ou consulte os módulos no Plug-In Manager.",
+                ))
+                .small()
+                .weak(),
+            );
             return;
         }
+
         let thumb_sz = egui::vec2(THUMB_W as f32, THUMB_H as f32);
         let mut insert_spec: Option<GenSpec> = None;
+        let mut apply_vst: Option<(
+            std::path::PathBuf,
+            neoveg_engine::plugin_host::Vst3ClassInfo,
+        )> = None;
+        let mut toggle_fav_key: Option<String> = None;
+
         egui::ScrollArea::vertical()
             .id_salt("genb_terceiros")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (idx, (bin, info)) in list.iter().enumerate() {
-                    let bin_s = bin.to_string_lossy().to_string();
-                    let spec = GenSpec::Ofx(neoveg_engine::model::OfxFxRef {
-                        binary: bin_s.clone(),
-                        plugin_id: info.identifier.clone(),
-                        label: info.identifier.clone(),
-                        params: Vec::new(),
-                    });
-                    ui.horizontal(|ui| {
-                        ui.dnd_drag_source(
-                            egui::Id::new(("genb_ofx_drag", idx, &info.identifier)),
-                            DndPayload::Generator(spec.clone()),
-                            |ui| {
-                                let ctx = ui.ctx().clone();
-                                match self.fx_browser.ofx.get(&ctx, &bin_s, &info.identifier) {
-                                    crate::fx_browser::OfxThumb::Ready(tex) => {
-                                        ui.image((tex.id(), thumb_sz));
+                if !ofx_list.is_empty() {
+                    ui.strong(tr(lang, "Geradores de vídeo OFX (Terceiros)"));
+                    let mut last_mod = String::new();
+                    for (idx, (bin, info)) in ofx_list.iter().enumerate() {
+                        let mod_name = bin
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "OFX".to_string());
+                        if mod_name != last_mod {
+                            last_mod = mod_name.clone();
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(&mod_name)
+                                    .small()
+                                    .strong()
+                                    .color(self.theme.accent),
+                            );
+                        }
+                        let bin_s = bin.to_string_lossy().to_string();
+                        let fav_key = format!("ofx_gen:{}", info.identifier);
+                        let is_fav = self.prefs.gen_favorites.contains(&fav_key);
+                        let spec = GenSpec::Ofx(neoveg_engine::model::OfxFxRef {
+                            binary: bin_s.clone(),
+                            plugin_id: info.identifier.clone(),
+                            label: info.identifier.clone(),
+                            params: Vec::new(),
+                        });
+                        ui.horizontal(|ui| {
+                            ui.dnd_drag_source(
+                                egui::Id::new(("genb_ofx_drag", idx, &info.identifier)),
+                                DndPayload::Generator(spec.clone()),
+                                |ui| {
+                                    let ctx = ui.ctx().clone();
+                                    match self.fx_browser.ofx.get(&ctx, &bin_s, &info.identifier) {
+                                        crate::fx_browser::OfxThumb::Ready(tex) => {
+                                            ui.image((tex.id(), thumb_sz));
+                                        }
+                                        crate::fx_browser::OfxThumb::Pending => {
+                                            let (r, _) = ui.allocate_exact_size(
+                                                thumb_sz,
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(r, 2.0, self.theme.extreme_bg);
+                                            ui.painter().text(
+                                                r.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                tr(lang, "Gerando prévia..."),
+                                                egui::FontId::proportional(9.0),
+                                                self.theme.text_muted,
+                                            );
+                                        }
+                                        crate::fx_browser::OfxThumb::Failed(e) => {
+                                            let e = e.clone();
+                                            let (r, resp) = ui.allocate_exact_size(
+                                                thumb_sz,
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(r, 2.0, self.theme.extreme_bg);
+                                            ui.painter().text(
+                                                r.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                tr(lang, "sem prévia"),
+                                                egui::FontId::proportional(9.0),
+                                                self.theme.text_muted,
+                                            );
+                                            resp.on_hover_text(e);
+                                        }
                                     }
-                                    crate::fx_browser::OfxThumb::Pending => {
-                                        let (r, _) =
-                                            ui.allocate_exact_size(thumb_sz, egui::Sense::hover());
-                                        ui.painter().rect_filled(r, 2.0, self.theme.extreme_bg);
-                                        ui.painter().text(
-                                            r.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            tr(lang, "Gerando prévia..."),
-                                            egui::FontId::proportional(9.0),
-                                            self.theme.text_muted,
-                                        );
+                                },
+                            );
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(is_fav, if is_fav { "★" } else { "☆" })
+                                        .clicked()
+                                    {
+                                        toggle_fav_key = Some(fav_key);
                                     }
-                                    crate::fx_browser::OfxThumb::Failed(e) => {
-                                        let e = e.clone();
-                                        let (r, resp) =
-                                            ui.allocate_exact_size(thumb_sz, egui::Sense::hover());
-                                        ui.painter().rect_filled(r, 2.0, self.theme.extreme_bg);
-                                        ui.painter().text(
-                                            r.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            tr(lang, "sem prévia"),
-                                            egui::FontId::proportional(9.0),
-                                            self.theme.text_muted,
-                                        );
-                                        resp.on_hover_text(e);
-                                    }
+                                    ui.label(egui::RichText::new(&info.identifier).small());
+                                });
+                                if ui
+                                    .add(egui::Button::new(tr(lang, "Inserir no cursor")).small())
+                                    .clicked()
+                                {
+                                    insert_spec = Some(spec);
                                 }
-                            },
-                        );
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(&info.identifier).small());
+                            });
+                        });
+                    }
+                }
+
+                if !vst_instruments.is_empty() {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.strong(tr(
+                        lang,
+                        "Instrumentos / Geradores de áudio VST3 (Terceiros)",
+                    ));
+                    for (bin, info) in &vst_instruments {
+                        let fav_key = format!("vst3_gen:{}", info.class_id);
+                        let is_fav = self.prefs.gen_favorites.contains(&fav_key);
+                        ui.horizontal(|ui| {
                             if ui
-                                .add(egui::Button::new(tr(lang, "Inserir no cursor")).small())
+                                .selectable_label(is_fav, if is_fav { "★" } else { "☆" })
                                 .clicked()
                             {
-                                insert_spec = Some(spec);
+                                toggle_fav_key = Some(fav_key);
+                            }
+                            ui.label(
+                                egui::RichText::new("[VST3]")
+                                    .small()
+                                    .color(self.theme.accent),
+                            );
+                            ui.label(egui::RichText::new(&info.name).small());
+                            if !info.vendor.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("({})", info.vendor))
+                                        .small()
+                                        .weak(),
+                                );
+                            }
+                            if ui
+                                .add(egui::Button::new(tr(lang, "Aplicar instrumento")).small())
+                                .clicked()
+                            {
+                                apply_vst = Some((bin.clone(), info.clone()));
                             }
                         });
-                    });
+                    }
                 }
             });
+
+        if let Some(key) = toggle_fav_key {
+            if let Some(pos) = self.prefs.gen_favorites.iter().position(|x| *x == key) {
+                self.prefs.gen_favorites.remove(pos);
+            } else {
+                self.prefs.gen_favorites.push(key);
+            }
+            let _ = self.prefs.save();
+        }
         if let Some(spec) = insert_spec {
             self.insert_generated(spec);
+        }
+        if let Some((bin, info)) = apply_vst {
+            self.apply_vst3_to_selection(&bin, &info);
         }
     }
 }
@@ -850,7 +1283,8 @@ mod tests {
         let fonts = generate::Fonts::default();
         for (name, spec) in gen_presets() {
             if matches!(spec, GenSpec::Text(_) | GenSpec::Ofx(_))
-                || (matches!(spec, GenSpec::CreditRoll(_)) && fonts.get("").is_none())
+                || (matches!(spec, GenSpec::CreditRoll(_) | GenSpec::Counter(_))
+                    && fonts.get("").is_none())
                 || name.contains("preto")
             {
                 continue;

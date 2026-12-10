@@ -1,7 +1,11 @@
 //! Geradores de mídia (Media Generators): cor sólida, gradientes, xadrez,
 //! barras de cor, ruído e títulos/texto com animação.
 
-use crate::model::{GenSpec, TextAlign, TextAnim, TextDirection, TextSpec};
+use crate::model::{
+    BroadcastBarsStandard, ColorGradientSpec, CounterFormat, CounterSpec, GenSpec, GradientKind,
+    ProNoiseSpec, ProNoiseStyle, ShapeKind, ShapeSpec, TextAlign, TextAnim, TextDirection,
+    TextSpec,
+};
 use ab_glyph::{point, Font, FontArc, PxScale, ScaleFont};
 use image::RgbaImage;
 use std::collections::HashMap;
@@ -232,7 +236,552 @@ pub fn render(spec: &GenSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImag
         GenSpec::Text(ts) => render_text(ts, t, w, h, fonts),
         GenSpec::CreditRoll(cr) => render_credit_roll(cr, t, w, h, fonts),
         GenSpec::Ofx(r) => render_ofx_generator(r, t, w, h),
+        GenSpec::Shape(sh) => render_shape(sh, w, h),
+        GenSpec::Counter(ct) => render_counter(ct, t, w, h, fonts),
+        GenSpec::BroadcastBars { standard } => render_broadcast_bars(*standard, w, h),
+        GenSpec::ColorGradient(cg) => render_color_gradient(cg, w, h),
+        GenSpec::ProNoise(pn) => render_pro_noise(pn, t, w, h),
     }
+}
+
+fn lerp_rgba(a: [f32; 4], b: [f32; 4], k: f32) -> [f32; 4] {
+    let k = k.clamp(0.0, 1.0);
+    [
+        a[0] + (b[0] - a[0]) * k,
+        a[1] + (b[1] - a[1]) * k,
+        a[2] + (b[2] - a[2]) * k,
+        a[3] + (b[3] - a[3]) * k,
+    ]
+}
+
+fn over_rgba(bg: [f32; 4], fg: [f32; 4], mask: f32) -> [f32; 4] {
+    let a = (fg[3] * mask).clamp(0.0, 1.0);
+    let out_a = a + bg[3] * (1.0 - a);
+    if out_a <= 1e-6 {
+        return [0.0; 4];
+    }
+    [
+        (fg[0] * a + bg[0] * bg[3] * (1.0 - a)) / out_a,
+        (fg[1] * a + bg[1] * bg[3] * (1.0 - a)) / out_a,
+        (fg[2] * a + bg[2] * bg[3] * (1.0 - a)) / out_a,
+        out_a,
+    ]
+}
+
+/// Distância com sinal (SDF) para retângulo arredondado centrado na origem.
+fn sdf_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
+    let r = r.min(bx).min(by).max(0.0);
+    let qx = px.abs() - (bx - r);
+    let qy = py.abs() - (by - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+/// Distância com sinal para segmento de reta de `(ax, ay)` até `(bx, by)`.
+fn sdf_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let denom = (bax * bax + bay * bay).max(1e-9);
+    let h = ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0);
+    (pax - bax * h).hypot(pay - bay * h)
+}
+
+/// Renderiza formas geométricas vetoriais anti-serrilhadas (`GenSpec::Shape`).
+fn render_shape(sh: &ShapeSpec, w: u32, h: u32) -> RgbaImage {
+    let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+    let min_dim = wf.min(hf).max(1.0);
+    let cx = if sh.x.is_finite() {
+        sh.x.clamp(0.0, 1.0)
+    } else {
+        0.5
+    } * wf;
+    let cy = if sh.y.is_finite() {
+        sh.y.clamp(0.0, 1.0)
+    } else {
+        0.5
+    } * hf;
+    let hw = (if sh.width.is_finite() {
+        sh.width.clamp(0.02, 1.0)
+    } else {
+        0.4
+    } * wf
+        * 0.5)
+        .max(1.0);
+    let hh = (if sh.height.is_finite() {
+        sh.height.clamp(0.02, 1.0)
+    } else {
+        0.3
+    } * hf
+        * 0.5)
+        .max(1.0);
+    let stroke_px = if sh.stroke_width.is_finite() {
+        sh.stroke_width.clamp(0.0, 0.15) * min_dim
+    } else {
+        0.0
+    };
+    let corner_px = if sh.corner_radius.is_finite() {
+        sh.corner_radius.clamp(0.0, 0.5) * hw.min(hh) * 2.0
+    } else {
+        0.0
+    };
+    let ang = if sh.rotation.is_finite() {
+        sh.rotation.to_radians()
+    } else {
+        0.0
+    };
+    let (sa, ca) = ang.sin_cos();
+    let sides = sh.sides.clamp(3, 12);
+
+    RgbaImage::from_fn(w, h, |x, y| {
+        let dx = x as f32 + 0.5 - cx;
+        let dy = y as f32 + 0.5 - cy;
+        let lx = dx * ca + dy * sa;
+        let ly = -dx * sa + dy * ca;
+        let d =
+            match sh.kind {
+                ShapeKind::Rect => sdf_rounded_box(lx, ly, hw, hh, 0.0),
+                ShapeKind::RoundedRect => sdf_rounded_box(lx, ly, hw, hh, corner_px),
+                ShapeKind::Ellipse => {
+                    let nx = lx / hw;
+                    let ny = ly / hh;
+                    (nx.hypot(ny) - 1.0) * hw.min(hh)
+                }
+                ShapeKind::Line => sdf_segment(lx, ly, -hw, 0.0, hw, 0.0) - (hh * 0.18).max(1.5),
+                ShapeKind::Arrow => {
+                    let shaft_end = hw * 0.35;
+                    let shaft = sdf_rounded_box(lx + hw * 0.325, ly, hw * 0.675, hh * 0.32, 0.0);
+                    // Cabeça triangular de `shaft_end` até `+hw`
+                    let head = if lx >= shaft_end && lx <= hw {
+                        let t = (lx - shaft_end) / (hw - shaft_end).max(1.0);
+                        ly.abs() - hh * (1.0 - t)
+                    } else {
+                        let e1 = sdf_segment(lx, ly, shaft_end, -hh, hw, 0.0);
+                        let e2 = sdf_segment(lx, ly, shaft_end, hh, hw, 0.0);
+                        let e3 = sdf_segment(lx, ly, shaft_end, -hh, shaft_end, hh);
+                        e1.min(e2).min(e3)
+                    };
+                    shaft.min(head)
+                }
+                ShapeKind::Star | ShapeKind::Polygon => {
+                    let r_outer = hw.min(hh).max(1.0);
+                    let n = sides as f32;
+                    let ang_p = ly.atan2(lx) + std::f32::consts::FRAC_PI_2;
+                    let sector = std::f32::consts::TAU / n;
+                    let a = (ang_p.rem_euclid(sector) - sector * 0.5).abs();
+                    let dist = lx.hypot(ly);
+                    if sh.kind == ShapeKind::Polygon {
+                        dist * a.cos() - r_outer * (sector * 0.5).cos()
+                    } else {
+                        let r_inner = r_outer * 0.45;
+                        let half = sector * 0.5;
+                        let t = (a / half).clamp(0.0, 1.0);
+                        let r_edge = r_outer * (1.0 - t) + r_inner * t;
+                        dist - r_edge
+                    }
+                }
+                ShapeKind::Callout => {
+                    let body_h = hh * 0.72;
+                    let body = sdf_rounded_box(lx, ly + hh * 0.22, hw, body_h, corner_px.max(4.0));
+                    // Perna do balão apontando para baixo-esquerda
+                    let tip_y = hh;
+                    let base_y = body_h - hh * 0.22;
+                    let tail =
+                        if ly >= base_y - 2.0 && ly <= tip_y {
+                            let t = ((ly - base_y) / (tip_y - base_y).max(1.0)).clamp(0.0, 1.0);
+                            let left_x = -hw * 0.45 - hw * 0.10 * t;
+                            let right_x = -hw * 0.15 - hw * 0.40 * t;
+                            if lx >= left_x && lx <= right_x {
+                                -2.0
+                            } else {
+                                (lx - left_x).abs().min((lx - right_x).abs())
+                            }
+                        } else {
+                            sdf_segment(lx, ly, -hw * 0.45, base_y, -hw * 0.55, tip_y)
+                                .min(sdf_segment(lx, ly, -hw * 0.15, base_y, -hw * 0.55, tip_y))
+                        };
+                    body.min(tail)
+                }
+            };
+        let fill_cov = (0.5 - d).clamp(0.0, 1.0);
+        let mut out = over_rgba(sh.background, sh.fill, fill_cov);
+        if stroke_px > 0.5 {
+            let stroke_cov = (stroke_px * 0.5 + 0.5 - d.abs()).clamp(0.0, 1.0);
+            out = over_rgba(out, sh.stroke, stroke_cov);
+        }
+        image::Rgba(rgba8(out))
+    })
+}
+
+/// Formata o valor do gerador `GenSpec::Counter` no instante `t`.
+pub fn format_counter_text(ct: &CounterSpec, t: f64) -> String {
+    let dur = if ct.duration.is_finite() && ct.duration > 0.01 {
+        f64::from(ct.duration)
+    } else {
+        10.0
+    };
+    let start = if ct.start_value.is_finite() {
+        f64::from(ct.start_value)
+    } else {
+        10.0
+    };
+    let end = if ct.end_value.is_finite() {
+        f64::from(ct.end_value)
+    } else {
+        0.0
+    };
+    let prog = (t.max(0.0) / dur).clamp(0.0, 1.0);
+    let val = start + (end - start) * prog;
+    let body = match ct.format {
+        CounterFormat::MmSs => {
+            let s = val.abs().round() as u64;
+            let sign = if val < -0.5 { "-" } else { "" };
+            format!("{sign}{:02}:{:02}", s / 60, s % 60)
+        }
+        CounterFormat::HhMmSs => {
+            let s = val.abs().round() as u64;
+            let sign = if val < -0.5 { "-" } else { "" };
+            format!("{sign}{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+        }
+        CounterFormat::SecondsDec => format!("{val:.1}"),
+        CounterFormat::Integer => format!("{}", val.round() as i64),
+    };
+    format!("{}{body}{}", ct.prefix, ct.suffix)
+}
+
+/// Renderiza o gerador Contador / Cronômetro reutilizando o motor tipográfico nativo.
+fn render_counter(ct: &CounterSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImage {
+    let ts = TextSpec {
+        text: format_counter_text(ct, t),
+        font_path: ct.font_path.clone(),
+        size: ct.size,
+        color: ct.color,
+        outline_color: ct.outline_color,
+        outline: ct.outline,
+        shadow: true,
+        background: ct.background,
+        align: TextAlign::Center,
+        x: ct.x,
+        y: ct.y,
+        anim: TextAnim::None,
+        ..TextSpec::default()
+    };
+    render_text(&ts, 0.0, w, h, fonts)
+}
+
+/// Renderiza barras de cor broadcast conforme padrões públicos SMPTE / EBU / ARIB.
+fn render_broadcast_bars(standard: BroadcastBarsStandard, w: u32, h: u32) -> RgbaImage {
+    const BARS_75: [[u8; 3]; 7] = [
+        [191, 191, 191],
+        [191, 191, 0],
+        [0, 191, 191],
+        [0, 191, 0],
+        [191, 0, 191],
+        [191, 0, 0],
+        [0, 0, 191],
+    ];
+    const EBU_8: [[u8; 3]; 8] = [
+        [235, 235, 235],
+        [191, 191, 0],
+        [0, 191, 191],
+        [0, 191, 0],
+        [191, 0, 191],
+        [191, 0, 0],
+        [0, 0, 191],
+        [16, 16, 16],
+    ];
+    const CAST: [[u8; 3]; 7] = [
+        [0, 0, 191],
+        [19, 19, 19],
+        [191, 0, 191],
+        [19, 19, 19],
+        [0, 191, 191],
+        [19, 19, 19],
+        [191, 191, 191],
+    ];
+    let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+    RgbaImage::from_fn(w, h, |x, y| {
+        let nx = (x as f32 + 0.5) / wf;
+        let ny = (y as f32 + 0.5) / hf;
+        let rgb = match standard {
+            BroadcastBarsStandard::Ebu75 => EBU_8[((nx * 8.0) as usize).min(7)],
+            BroadcastBarsStandard::Smpte75 => {
+                if ny < 0.67 {
+                    BARS_75[((nx * 7.0) as usize).min(6)]
+                } else if ny < 0.75 {
+                    CAST[((nx * 7.0) as usize).min(6)]
+                } else if nx < 5.0 / 28.0 {
+                    [0, 33, 76] // -I
+                } else if nx < 10.0 / 28.0 {
+                    [255, 255, 255] // 100% White
+                } else if nx < 15.0 / 28.0 {
+                    [50, 0, 106] // +Q
+                } else if nx < 20.0 / 28.0 {
+                    [19, 19, 19] // Black
+                } else if nx < 22.0 / 28.0 {
+                    [9, 9, 9] // PLUGE -4%
+                } else if nx < 24.0 / 28.0 {
+                    [19, 19, 19] // PLUGE 0%
+                } else if nx < 26.0 / 28.0 {
+                    [29, 29, 29] // PLUGE +4%
+                } else {
+                    [19, 19, 19]
+                }
+            }
+            BroadcastBarsStandard::AribStdB28 | BroadcastBarsStandard::SmpteRp219 => {
+                let side_gray = if standard == BroadcastBarsStandard::AribStdB28 {
+                    [104, 104, 104]
+                } else {
+                    [114, 114, 114]
+                };
+                if ny < 0.583 {
+                    if !(0.125..0.875).contains(&nx) {
+                        side_gray
+                    } else {
+                        let k = ((nx - 0.125) / 0.75 * 7.0) as usize;
+                        BARS_75[k.min(6)]
+                    }
+                } else if ny < 0.667 {
+                    if nx < 0.125 {
+                        [0, 191, 191]
+                    } else if nx < 0.875 {
+                        let k = ((nx - 0.125) / 0.75 * 7.0) as usize;
+                        if standard == BroadcastBarsStandard::AribStdB28 {
+                            if k == 0 {
+                                [235, 235, 235]
+                            } else {
+                                CAST[k.min(6)]
+                            }
+                        } else {
+                            let c = ((nx - 0.125) / 0.75 * 235.0).clamp(16.0, 235.0) as u8;
+                            [c, c, c]
+                        }
+                    } else {
+                        [0, 0, 191]
+                    }
+                } else if ny < 0.75 {
+                    if nx < 0.125 {
+                        [191, 191, 0]
+                    } else if nx < 0.875 {
+                        let ramp = ((nx - 0.125) / 0.75 * 235.0).clamp(16.0, 235.0) as u8;
+                        [ramp, ramp, ramp]
+                    } else {
+                        [191, 0, 0]
+                    }
+                } else if nx < 0.125 {
+                    [38, 38, 38]
+                } else if nx < 0.32 {
+                    [16, 16, 16]
+                } else if nx < 0.56 {
+                    [235, 235, 235]
+                } else if nx < 0.72 {
+                    [16, 16, 16]
+                } else if nx < 0.77 {
+                    [8, 8, 8]
+                } else if nx < 0.82 {
+                    [16, 16, 16]
+                } else if nx < 0.875 {
+                    [26, 26, 26]
+                } else {
+                    [38, 38, 38]
+                }
+            }
+        };
+        image::Rgba([rgb[0], rgb[1], rgb[2], 255])
+    })
+}
+
+/// Renderiza gradiente avançado multi-cor (`GenSpec::ColorGradient`).
+fn render_color_gradient(cg: &ColorGradientSpec, w: u32, h: u32) -> RgbaImage {
+    let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+    let cx = if cg.cx.is_finite() {
+        cg.cx.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let cy = if cg.cy.is_finite() {
+        cg.cy.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let ang = if cg.angle.is_finite() {
+        cg.angle.to_radians()
+    } else {
+        0.0
+    };
+    let (sa, ca) = ang.sin_cos();
+    let aspect = if cg.aspect.is_finite() {
+        cg.aspect.clamp(0.2, 5.0)
+    } else {
+        1.0
+    };
+    let mid = if cg.mid_pos.is_finite() {
+        cg.mid_pos.clamp(0.05, 0.95)
+    } else {
+        0.5
+    };
+
+    RgbaImage::from_fn(w, h, |x, y| {
+        let nx = (x as f32 + 0.5) / wf;
+        let ny = (y as f32 + 0.5) / hf;
+        let dx = nx - cx;
+        let dy = ny - cy;
+        let rx = dx * ca + dy * sa;
+        let ry = -dx * sa + dy * ca;
+        let k = match cg.kind {
+            GradientKind::Linear => (rx + 0.5).clamp(0.0, 1.0),
+            GradientKind::Radial => (rx.hypot(ry) * 2.0).clamp(0.0, 1.0),
+            GradientKind::Elliptical => ((rx / aspect).hypot(ry) * 2.0).clamp(0.0, 1.0),
+            GradientKind::Rectangular => ((rx.abs() / aspect).max(ry.abs()) * 2.0).clamp(0.0, 1.0),
+        };
+        let c = if cg.use_mid {
+            if k <= mid {
+                lerp_rgba(cg.a, cg.b, k / mid)
+            } else {
+                lerp_rgba(cg.b, cg.c, (k - mid) / (1.0 - mid))
+            }
+        } else {
+            lerp_rgba(cg.a, cg.c, k)
+        };
+        image::Rgba(rgba8(c))
+    })
+}
+
+fn value_noise2(x: f32, y: f32, seed: u32) -> f32 {
+    let x0 = x.floor();
+    let y0 = y.floor();
+    let sx = x - x0;
+    let sy = y - y0;
+    let tx = sx * sx * (3.0 - 2.0 * sx);
+    let ty = sy * sy * (3.0 - 2.0 * sy);
+    let ix = x0 as i32;
+    let iy = y0 as i32;
+    let lat = |cx: i32, cy: i32| -> f32 {
+        let h = hash32(
+            (cx as u32).wrapping_mul(73_856_093)
+                ^ (cy as u32).wrapping_mul(19_349_663)
+                ^ seed.wrapping_mul(83_492_791),
+        );
+        (h & 0xffff) as f32 / 65_535.0
+    };
+    let a0 = lat(ix, iy);
+    let a1 = lat(ix + 1, iy);
+    let b0 = lat(ix, iy + 1);
+    let b1 = lat(ix + 1, iy + 1);
+    let top = a0 + (a1 - a0) * tx;
+    let bot = b0 + (b1 - b0) * tx;
+    top + (bot - top) * ty
+}
+
+/// Renderiza texturas procedurais avançadas (`GenSpec::ProNoise`: Nuvens, Mármore, Madeira, Anéis, Plasma, Células).
+fn render_pro_noise(pn: &ProNoiseSpec, t: f64, w: u32, h: u32) -> RgbaImage {
+    let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+    let fx = if pn.freq_x.is_finite() {
+        pn.freq_x.clamp(0.5, 32.0)
+    } else {
+        4.0
+    };
+    let fy = if pn.freq_y.is_finite() {
+        pn.freq_y.clamp(0.5, 32.0)
+    } else {
+        4.0
+    };
+    let octs = pn.octaves.clamp(1, 8);
+    let phase = if pn.animated {
+        (t.max(0.0) as f32)
+            * (if pn.speed.is_finite() {
+                pn.speed.clamp(0.0, 10.0)
+            } else {
+                0.5
+            })
+    } else {
+        0.0
+    };
+
+    let fbm = |u: f32, v: f32| -> f32 {
+        let mut amp = 0.5_f32;
+        let mut f = 1.0_f32;
+        let mut sum = 0.0_f32;
+        let mut norm = 0.0_f32;
+        for o in 0..octs {
+            sum += value_noise2(u * f, v * f, o.wrapping_mul(131)) * amp;
+            norm += amp;
+            amp *= 0.5;
+            f *= 2.0;
+        }
+        if norm > 1e-6 {
+            sum / norm
+        } else {
+            0.5
+        }
+    };
+
+    RgbaImage::from_fn(w, h, |x, y| {
+        let nx = (x as f32 + 0.5) / wf;
+        let ny = (y as f32 + 0.5) / hf;
+        let u = nx * fx + phase * 0.35;
+        let v = ny * fy + phase * 0.20;
+        let k = match pn.style {
+            ProNoiseStyle::Clouds => fbm(u, v).powf(1.2),
+            ProNoiseStyle::Marble => {
+                let n = fbm(u, v);
+                0.5 + 0.5 * ((u * 2.5 + n * 6.0) * std::f32::consts::PI).sin()
+            }
+            ProNoiseStyle::Wood => {
+                let cx = (nx - 0.5) * fx;
+                let cy = (ny - 0.5) * fy;
+                let r = cx.hypot(cy) + fbm(u, v) * 0.65;
+                (r * 4.0).fract()
+            }
+            ProNoiseStyle::Rings => {
+                let cx = (nx - 0.5) * fx;
+                let cy = (ny - 0.5) * fy;
+                let r = cx.hypot(cy) - phase * 0.6;
+                0.5 + 0.5 * (r * std::f32::consts::TAU).sin()
+            }
+            ProNoiseStyle::Plasma => {
+                let p1 = (u * 1.8 + phase).sin();
+                let p2 = (v * 1.8 - phase * 0.8).cos();
+                let p3 = ((u + v) * 1.2 + phase * 0.5).sin();
+                let p4 = ((nx - 0.5) * fx)
+                    .hypot((ny - 0.5) * fy)
+                    .mul_add(2.0, -phase)
+                    .sin();
+                (0.5 + 0.125 * (p1 + p2 + p3 + p4)).clamp(0.0, 1.0)
+            }
+            ProNoiseStyle::Cellular => {
+                let gx = u.floor() as i32;
+                let gy = v.floor() as i32;
+                let mut best = 2.0_f32;
+                for oy in -1..=1 {
+                    for ox in -1..=1 {
+                        let cx = gx + ox;
+                        let cy = gy + oy;
+                        let h1 = hash32(
+                            (cx as u32).wrapping_mul(374_761_393)
+                                ^ (cy as u32).wrapping_mul(668_265_263),
+                        );
+                        let h2 = hash32(h1 ^ 0x9E37_79B9);
+                        let px = cx as f32
+                            + (h1 & 0xFFFF) as f32 / 65536.0
+                            + 0.15 * (phase + (h2 & 255) as f32).sin();
+                        let py = cy as f32
+                            + (h2 & 0xFFFF) as f32 / 65536.0
+                            + 0.15 * (phase + (h1 & 255) as f32).cos();
+                        best = best.min((u - px).hypot(v - py));
+                    }
+                }
+                best.clamp(0.0, 1.0)
+            }
+        }
+        .clamp(0.0, 1.0);
+        let col = if k < 0.5 {
+            lerp_rgba(pn.a, pn.b, k * 2.0)
+        } else {
+            lerp_rgba(pn.b, pn.c, (k - 0.5) * 2.0)
+        };
+        image::Rgba(rgba8(col))
+    })
 }
 
 /// Padrões técnicos para conferir geometria, níveis e nitidez.
@@ -864,6 +1413,64 @@ fn render_text(ts: &TextSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImag
                 1.0
             };
         }
+        TextAnim::PopIn => {
+            let k = (prog / 0.25).clamp(0.0, 1.0);
+            let ease_out_back = 1.0 - (1.0 - k).powi(3);
+            alpha = ease_out_back;
+            offset.1 = (1.0 - ease_out_back) * (h as f32 * 0.08);
+        }
+        TextAnim::SlideUp => {
+            let k = (prog / 0.3).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - k).powi(3);
+            alpha = ease;
+            offset.1 = (1.0 - ease) * (h as f32 * 0.18);
+        }
+        TextAnim::SlideLeft => {
+            let k = (prog / 0.3).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - k).powi(3);
+            alpha = ease;
+            offset.0 = (1.0 - ease) * (w as f32 * 0.22);
+        }
+        TextAnim::ZoomIn => {
+            let k = (prog / 0.3).clamp(0.0, 1.0);
+            alpha = k;
+        }
+        TextAnim::Glitch => {
+            let frame_seed = (t.max(0.0) * 24.0).floor() as u32;
+            let burst = hash32(frame_seed ^ 0x51A3) % 100;
+            if burst < 25 {
+                let jitter = ((hash32(frame_seed ^ 0x9C11) & 0xFF) as f32 / 128.0 - 1.0)
+                    * (w as f32 * 0.025);
+                offset.0 = jitter;
+            }
+            alpha = if prog < 0.08 { prog / 0.08 } else { 1.0 };
+        }
+        TextAnim::LowerThirdBar => {
+            let k = (prog / 0.28).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - k).powi(3);
+            alpha = ease;
+            offset.0 = -(1.0 - ease) * (w as f32 * 0.06);
+            // Desenha tarja animada de terço inferior no fundo antes do texto
+            let bar_w = (w as f32 * 0.42 * ease) as u32;
+            let bar_h = ((h as f32 * 0.14).max(12.0)) as u32;
+            let cy = (ts.y.clamp(0.0, 1.0) * h as f32) as i32;
+            let y0 = (cy - bar_h as i32 / 2).max(0) as u32;
+            let y1 = (y0 + bar_h).min(h);
+            let x0 = ((ts.x.clamp(0.0, 1.0) * w as f32) as u32).saturating_sub(bar_w / 2);
+            let x1 = (x0 + bar_w).min(w);
+            let accent_w = (w / 120).max(4);
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let is_accent = xx < x0 + accent_w;
+                    let px = if is_accent {
+                        [45, 165, 255, (230.0 * ease) as u8]
+                    } else {
+                        [18, 22, 30, (195.0 * ease) as u8]
+                    };
+                    img.put_pixel(xx, yy, image::Rgba(px));
+                }
+            }
+        }
     }
     let laid = layout_mask(ts, &text, &font, w, h, offset);
     let (wu, hu) = (laid.w, laid.h);
@@ -1182,5 +1789,81 @@ mod tests {
         );
         assert_eq!(arabic_lines.len(), 1);
         assert!(!arabic_lines[0].0.is_empty());
+    }
+
+    #[test]
+    fn novos_geradores_vegas_renderizam_e_toleram_entradas_hostis() {
+        let fonts = Fonts::default();
+        // Todas as formas geométricas
+        for kind in ShapeKind::ALL {
+            let sh = ShapeSpec {
+                kind,
+                ..ShapeSpec::default()
+            };
+            let img = render(&GenSpec::Shape(sh), 0.0, 96, 54, &fonts);
+            assert_eq!((img.width(), img.height()), (96, 54), "{kind:?}");
+            assert!(img.pixels().any(|p| p.0[3] > 0), "{kind:?} vazio");
+        }
+        // Contador / cronômetro
+        let ct = CounterSpec {
+            start_value: 65.0,
+            end_value: 0.0,
+            duration: 65.0,
+            format: CounterFormat::MmSs,
+            ..CounterSpec::default()
+        };
+        assert_eq!(format_counter_text(&ct, 0.0), "01:05");
+        assert_eq!(format_counter_text(&ct, 65.0), "00:00");
+        let c_img = render(&GenSpec::Counter(ct), 10.0, 96, 54, &fonts);
+        assert_eq!((c_img.width(), c_img.height()), (96, 54));
+
+        // Barras broadcast
+        for standard in BroadcastBarsStandard::ALL {
+            let img = render(&GenSpec::BroadcastBars { standard }, 0.0, 96, 54, &fonts);
+            assert_eq!((img.width(), img.height()), (96, 54), "{standard:?}");
+        }
+
+        // Gradientes avançados multi-cor
+        for kind in GradientKind::ALL {
+            let cg = ColorGradientSpec {
+                kind,
+                ..ColorGradientSpec::default()
+            };
+            let img = render(&GenSpec::ColorGradient(cg), 0.0, 64, 36, &fonts);
+            assert_eq!((img.width(), img.height()), (64, 36), "{kind:?}");
+        }
+
+        // Ruídos procedurais avançados
+        for style in ProNoiseStyle::ALL {
+            let pn = ProNoiseSpec {
+                style,
+                ..ProNoiseSpec::default()
+            };
+            let img = render(&GenSpec::ProNoise(pn), 1.5, 64, 36, &fonts);
+            assert_eq!((img.width(), img.height()), (64, 36), "{style:?}");
+        }
+
+        // Animações de texto novas (incluindo LowerThirdBar com tarja)
+        for anim in TextAnim::ALL {
+            let ts = TextSpec {
+                text: "Teste".into(),
+                anim,
+                ..TextSpec::default()
+            };
+            let img = render(&GenSpec::Text(ts), 1.0, 96, 54, &fonts);
+            assert_eq!((img.width(), img.height()), (96, 54), "{anim:?}");
+        }
+
+        // Entradas hostis (§0.4) nunca entram em pânico
+        let bad_shape = ShapeSpec {
+            x: f32::NAN,
+            y: f32::INFINITY,
+            width: -5.0,
+            height: f32::NAN,
+            rotation: f32::INFINITY,
+            sides: 0,
+            ..ShapeSpec::default()
+        };
+        let _ = render(&GenSpec::Shape(bad_shape), f64::NAN, 16, 16, &fonts);
     }
 }
