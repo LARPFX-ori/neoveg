@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pies y fotogramas 35 mm (16 fpp)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sincronizar roteiro na timeline (ScriptSync)": "Sincronizar guion en la línea de tiempo (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "Ninguna línea nueva del guion coincidió con la transcripción de la secuencia activa.",
+  "Roteiro sincronizado (ScriptSync)": "Guion sincronizado (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "Importar guion (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "Guion cargado para sincronización.",
+  "Marcar falas na timeline": "Marcar diálogos en la línea de tiempo",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "Crea regiones en la línea de tiempo de la secuencia activa para cada diálogo sincronizado",
+  "Limpar roteiro": "Limpiar guion",
+  "Texto do roteiro": "Texto del guion",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "Pega el guion aquí (texto plano, PERSONAJE: diálogo o formato Fountain)...",
+  "Nenhum roteiro carregado neste projeto.": "No hay ningún guion cargado en este proyecto.",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": "Importa un archivo .txt/.fountain o pega los diálogos arriba para alinearlos con las transcripciones.",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "Diálogos sincronizados: {synced}/{total} · Tomas encontradas: {takes}",
+  "Sem take correspondente nas transcrições": "Sin toma coincidente en las transcripciones",
+  "Transcrição": "Transcripción"
 }

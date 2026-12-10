@@ -2677,6 +2677,34 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "speech.sync_script_markers",
+        label: "Sincronizar roteiro na timeline (ScriptSync)",
+        menu_path: "Ferramentas/Sincronizar roteiro na timeline (ScriptSync)",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: |s, _| {
+            s.project
+                .script_text
+                .as_deref()
+                .is_some_and(|txt| !txt.trim().is_empty())
+                && s.project
+                    .transcript
+                    .as_ref()
+                    .is_some_and(|t| !t.segments.is_empty())
+        },
+        run: |s, h| {
+            let script = s.project.script_text.clone().unwrap_or_default();
+            if crate::speech::apply_script_markers(s, &script) == 0 {
+                return Err(tr(
+                    s.lang,
+                    "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.",
+                )
+                .into());
+            }
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
         id: "speech.animated_captions",
         label: "Legendas animadas palavra por palavra",
         menu_path: "Inserir/Legendas animadas palavra por palavra",
@@ -5593,6 +5621,40 @@ mod tests {
         run_command("edit.undo", &mut s, &mut h).unwrap();
         assert_eq!(s.project.tracks.len(), n_tracks);
         assert!(!s.project.tracks[ai].mute);
+    }
+
+    #[test]
+    fn comando_sincronizar_roteiro_cria_regioes_e_desfaz() {
+        use crate::speech::{Segment, Transcript, Word};
+        let ms = Ticks::from_millis_i64;
+        let mut p = Project::new_default();
+        let mut t = Transcript::new("pt");
+        t.segments.push(Segment {
+            id: 0,
+            start: ms(1_000),
+            end: ms(2_400),
+            speaker: Some(0),
+            text: "Bem vindo ao estúdio".into(),
+            words: vec![
+                Word::new("Bem", ms(1_000), ms(1_300), Some(0)),
+                Word::new("vindo", ms(1_350), ms(1_700), Some(0)),
+                Word::new("ao", ms(1_750), ms(1_900), Some(0)),
+                Word::new("estúdio", ms(1_950), ms(2_400), Some(0)),
+            ],
+        });
+        let mut s = EditorSession::new(p.clone());
+        let mut h = HeadlessHost;
+        assert!(!is_command_enabled("speech.sync_script_markers", &s, &h));
+
+        p.transcript = Some(t);
+        p.script_text = Some("MARIA: Bem vindo ao estúdio!\n".into());
+        s = EditorSession::new(p);
+        assert!(is_command_enabled("speech.sync_script_markers", &s, &h));
+        run_command("speech.sync_script_markers", &mut s, &mut h).unwrap();
+        assert_eq!(s.project.regions.len(), 1);
+        assert_eq!(s.project.regions[0].start, ms(1_000));
+        run_command("edit.undo", &mut s, &mut h).unwrap();
+        assert!(s.project.regions.is_empty());
     }
 
     /// Lift (três pontos do Premiere/Avid): apaga o que está na seleção de

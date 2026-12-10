@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Piedi e fotogrammi 35 mm (16 fpp)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sincronizar roteiro na timeline (ScriptSync)": "Sincronizza sceneggiatura nella timeline (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "Nessuna nuova battuta dello script corrisponde alla trascrizione della sequenza attiva.",
+  "Roteiro sincronizado (ScriptSync)": "Sceneggiatura sincronizzata (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "Importa sceneggiatura (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "Sceneggiatura caricata per la sincronizzazione.",
+  "Marcar falas na timeline": "Segna le battute nella timeline",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "Crea regioni nella timeline della sequenza attiva per ogni battuta sincronizzata",
+  "Limpar roteiro": "Cancella sceneggiatura",
+  "Texto do roteiro": "Testo della sceneggiatura",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "Incolla la sceneggiatura qui (testo semplice, PERSONAGGIO: battuta o formato Fountain)...",
+  "Nenhum roteiro carregado neste projeto.": "Nessuna sceneggiatura caricata in questo progetto.",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": "Importa un file .txt/.fountain o incolla le battute sopra per allinearle alle trascrizioni.",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "Battute sincronizzate: {synced}/{total} · Ciak trovati: {takes}",
+  "Sem take correspondente nas transcrições": "Nessun ciak corrispondente nelle trascrizioni",
+  "Transcrição": "Trascrizione"
 }

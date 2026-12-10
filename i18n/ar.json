@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sincronizar roteiro na timeline (ScriptSync)": "مزامنة النص مع الخط الزمني (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "لم تتطابق أي سطور جديدة من النص مع تفريغ التسلسل النشط.",
+  "Roteiro sincronizado (ScriptSync)": "النص المتزامن (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "استيراد نص (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "تم تحميل النص للمزامنة.",
+  "Marcar falas na timeline": "وضع علامات للسطور على الخط الزمني",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "ينشئ مناطق على الخط الزمني للتسلسل النشط لكل سطر نصي متطابق",
+  "Limpar roteiro": "مسح النص",
+  "Texto do roteiro": "نص السيناريو",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "الصق النص هنا (نص عادي، الشخصية: السطر أو تنسيق Fountain)...",
+  "Nenhum roteiro carregado neste projeto.": "لا يوجد نص محمّل في هذا المشروع.",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": "استورد ملف .txt/.fountain أو الصق السطور أعلاه لمطابقتها مع التفريغات.",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "السطور المتزامنة: {synced}/{total} · اللقطات التي عُثر عليها: {takes}",
+  "Sem take correspondente nas transcrições": "لا توجد لقطة مطابقة في التفريغات",
+  "Transcrição": "التفريغ الصوتي"
 }

@@ -9,6 +9,7 @@
 
 pub mod edit;
 pub mod model_cache;
+pub mod script_sync;
 pub mod transcript;
 
 pub use edit::{
@@ -17,6 +18,11 @@ pub use edit::{
 };
 pub use model_cache::{
     is_model_downloaded, models_dir, transcribe_audio_samples, SpeechConfig, WhisperModelSize,
+};
+pub use script_sync::{
+    apply_script_markers, clamp_script_text, load_script_file, parse_script_lines,
+    sync_script_to_project, ScriptLine, ScriptLineKind, ScriptSyncReport, ScriptTakeMatch,
+    SyncedScriptLine, DEFAULT_MIN_SCORE, MAX_SCRIPT_BYTES,
 };
 pub use transcript::{search_project, PhraseHit, Segment, Transcript, Word};
 

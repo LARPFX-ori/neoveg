@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "Sincronizar roteiro na timeline (ScriptSync)": "将剧本同步到时间线 (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "没有新的剧本台词与当前序列的转录匹配。",
+  "Roteiro sincronizado (ScriptSync)": "同步剧本 (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "导入剧本 (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "已加载剧本以供同步。",
+  "Marcar falas na timeline": "在时间线上标记台词",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "为每条匹配的剧本台词在当前序列时间线上创建区域",
+  "Limpar roteiro": "清除剧本",
+  "Texto do roteiro": "剧本正文",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "在此粘贴剧本（纯文本、角色: 台词或 Fountain 格式）...",
+  "Nenhum roteiro carregado neste projeto.": "此项目尚未加载剧本。",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": "导入 .txt/.fountain 文件或在上方粘贴台词以与转录对齐。",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "已同步台词：{synced}/{total} · 找到的镜头：{takes}",
+  "Sem take correspondente nas transcrições": "转录中未找到匹配的镜头",
+  "Transcrição": "转录"
 }

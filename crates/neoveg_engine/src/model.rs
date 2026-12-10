@@ -688,6 +688,9 @@ pub struct Project {
     /// Transcrição de fala por IA (AI Speech to Text / VEGAS Pro manual p. 674).
     #[serde(default)]
     pub transcript: Option<crate::speech::Transcript>,
+    /// Texto do roteiro vinculado ao projeto para alinhamento (*ScriptSync*).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_text: Option<String>,
     /// Mapeamento de pastas de trabalho do projeto (item 14 do roadmap).
     #[serde(default, skip_serializing_if = "WorkFolders::is_empty")]
     pub work_folders: WorkFolders,

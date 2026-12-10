@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Fuß und Frames 35 mm (16 F/Fuß)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sincronizar roteiro na timeline (ScriptSync)": "Skript mit Zeitleiste synchronisieren (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "Keine neuen Skriptzeilen stimmten mit dem Transkript der aktiven Sequenz überein.",
+  "Roteiro sincronizado (ScriptSync)": "Synchronisiertes Skript (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "Skript importieren (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "Skript zur Synchronisierung geladen.",
+  "Marcar falas na timeline": "Zeilen in der Zeitleiste markieren",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "Erstellt Regionen auf der Zeitleiste der aktiven Sequenz für jede zugeordnete Skriptzeile",
+  "Limpar roteiro": "Skript leeren",
+  "Texto do roteiro": "Skripttext",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "Skript hier einfügen (Klartext, FIGUR: Text oder Fountain-Format)...",
+  "Nenhum roteiro carregado neste projeto.": "Kein Skript in diesem Projekt geladen.",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": "Importieren Sie eine .txt/.fountain-Datei oder fügen Sie oben Zeilen ein, um sie mit den Transkripten abzugleichen.",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "Synchronisierte Zeilen: {synced}/{total} · Gefundene Takes: {takes}",
+  "Sem take correspondente nas transcrições": "Kein passender Take in den Transkripten",
+  "Transcrição": "Transkription"
 }
