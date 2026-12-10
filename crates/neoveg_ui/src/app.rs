@@ -6871,20 +6871,34 @@ impl App {
         // uma vez ficava para sempre e trocar de layout não mudava o dock.
         // A altura do Neoveg (`dock_height`) manda.
         let panel_id = egui::Id::new(if at_top { "dock_top" } else { "dock_bot" });
-        if let Some(mut st) = egui::containers::panel::PanelState::load(ctx, panel_id) {
-            if (st.rect.height() - eff_h).abs() > 0.5 {
-                st.rect.max.y = st.rect.min.y + eff_h;
-                ctx.data_mut(|d| d.insert_persisted(panel_id, st));
+        let resize_id = panel_id.with("__resize");
+        let resizing_before = ctx.is_being_dragged(resize_id)
+            || ctx.read_response(resize_id).is_some_and(|r| r.dragged());
+        if !resizing_before {
+            if let Some(mut st) = egui::containers::panel::PanelState::load(ctx, panel_id) {
+                if (st.rect.height() - eff_h).abs() > 0.5 {
+                    if at_top {
+                        st.rect.max.y = st.rect.min.y + eff_h;
+                    } else {
+                        st.rect.min.y = st.rect.max.y - eff_h;
+                    }
+                    ctx.data_mut(|d| d.insert_persisted(panel_id, st));
+                }
             }
         }
         let resp = panel
             .resizable(true)
             .default_height(eff_h)
-            .min_height(150.0)
+            .min_height(160.0)
             .max_height(max_h)
             .show(ctx, |ui| self.dock_area(ui));
         let h = resp.response.rect.height();
-        if resp.response.dragged() && h.is_finite() && h >= 150.0 {
+        let resized_now = resizing_before
+            || ctx.is_being_dragged(resize_id)
+            || ctx
+                .read_response(resize_id)
+                .is_some_and(|r| r.dragged() || r.drag_stopped());
+        if resized_now && h.is_finite() && h >= 160.0 {
             self.dock_height = h.clamp(160.0, 720.0);
         }
         if self.prefs.display.auto_hide_dock {

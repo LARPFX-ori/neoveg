@@ -3825,6 +3825,65 @@ fn kittest_altura_do_dock_segue_o_layout() {
     );
 }
 
+/// Regressão: arrastar a divisória horizontal do dock com o mouse e soltar deve
+/// manter a nova altura em `dock_height` (antes, `resp.response.dragged()` era
+/// sempre falso para o handle `__resize` e o painel voltava como elástico).
+#[test]
+fn kittest_arrastar_divisoria_do_dock_mantem_nova_altura() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(3);
+
+    let panel_id = egui::Id::new("dock_top");
+    let before_rect = egui::containers::panel::PanelState::load(&harness.ctx, panel_id)
+        .expect("estado inicial do dock_top")
+        .rect;
+    let before_h = harness.state().dock_height;
+
+    // Pressiona exatamente sobre a borda inferior do dock_top e arrasta 140 px para cima.
+    let start = egui::pos2(before_rect.center().x, before_rect.max.y);
+    let end = egui::pos2(before_rect.center().x, before_rect.max.y - 140.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(start));
+    harness.run_steps(1);
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(1);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(end));
+    harness.run_steps(2);
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(4);
+
+    let after_h = harness.state().dock_height;
+    let after_rect = egui::containers::panel::PanelState::load(&harness.ctx, panel_id)
+        .expect("estado final do dock_top")
+        .rect;
+    assert!(
+        after_h < before_h - 80.0,
+        "dock_height voltou ao valor antigo após soltar o arrasto: {before_h} -> {after_h}"
+    );
+    assert!(
+        (after_rect.height() - after_h).abs() < 4.0,
+        "altura visual do dock ({}) divergiu de dock_height ({after_h})",
+        after_rect.height()
+    );
+}
+
 #[test]
 fn escopos_cabem_inteiros_na_altura_do_dock() {
     use crate::panels::fit_scope_image;
