@@ -430,6 +430,8 @@ pub struct App {
     /// Estado de navegação do Explorer (histórico voltar/avançar, favoritos, modo lista/detalhes, p. 45).
     pub explorer_ui: crate::panels::ExplorerState,
     pub render_job: Option<RenderJob>,
+    /// Notificação flutuante no canto inferior direito ao concluir renderizações.
+    pub(crate) render_toast: Option<crate::render_notify::RenderToast>,
     pub(crate) script_job: Option<ScriptJob>,
     /// Sincronização das janelas de extensão em segundo plano.
     ext_sync: ExtSyncState,
@@ -1149,6 +1151,7 @@ impl App {
             explorer_filter: String::new(),
             explorer_ui: crate::panels::ExplorerState::default(),
             render_job: None,
+            render_toast: None,
             script_job: None,
             ext_sync: ExtSyncState::default(),
             extensions: Default::default(),
@@ -6351,9 +6354,9 @@ impl App {
                     error: err.clone(),
                 });
                 let secs_s = format!("{secs:.1}");
-                match err {
+                match &err {
                     Some(e) => {
-                        self.set_status(tr_args(lang, "Renderização falhou: {err}", &[("err", &e)]))
+                        self.set_status(tr_args(lang, "Renderização falhou: {err}", &[("err", e)]))
                     }
                     None => self.set_status(tr_args(
                         lang,
@@ -6362,6 +6365,32 @@ impl App {
                     )),
                 }
                 self.render_job = None;
+                if !canceled {
+                    let file_label = ok_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| p_s.clone());
+                    let (title, body) = match &err {
+                        Some(e) => (
+                            tr(lang, "Renderização falhou").to_string(),
+                            format!("{file_label} — {e}"),
+                        ),
+                        None => (
+                            tr(lang, "Renderização concluída").to_string(),
+                            tr_args(
+                                lang,
+                                "{file} ({secs} s)",
+                                &[("file", &file_label), ("secs", &secs_s)],
+                            ),
+                        ),
+                    };
+                    self.notify_render_finished(
+                        &title,
+                        &body,
+                        (!failed).then_some(ok_path.clone()),
+                        failed,
+                    );
+                }
                 if std::mem::take(&mut self.dlg.render_shutdown_when_done) && !failed && !canceled {
                     self.shutdown_after_render();
                 }
@@ -6379,6 +6408,29 @@ impl App {
                     self.dlg.render_done_path = (!failed).then_some(ok_path);
                 }
             }
+        }
+    }
+
+    /// Toca o efeito sonoro de conclusão e dispara a notificação push (SO + cartão
+    /// no canto da tela) conforme as preferências do usuário.
+    pub(crate) fn notify_render_finished(
+        &mut self,
+        title: &str,
+        body: &str,
+        output_path: Option<PathBuf>,
+        is_error: bool,
+    ) {
+        if self.prefs.render_notify_sound {
+            self.audio.play_render_chime(!is_error);
+        }
+        if self.prefs.render_notify_toast {
+            self.render_toast = Some(crate::render_notify::RenderToast::new(
+                title,
+                body,
+                output_path,
+                is_error,
+            ));
+            crate::render_notify::send_desktop_push_notification(title, body);
         }
     }
 }
@@ -6556,6 +6608,14 @@ impl App {
         if let Some(msg) = self.encoder.tick(ctx, dt, &self.media, lang) {
             self.set_status(msg);
         }
+        if std::mem::take(&mut self.encoder.pending_finish_notify) {
+            self.notify_render_finished(
+                tr(lang, "Codificação concluída"),
+                tr(lang, "Neoveg Encoder: fila de codificação concluída."),
+                None,
+                false,
+            );
+        }
         self.tick_capture(ctx);
         if self.startup_window {
             // tela de abertura na própria janela: a interface só aparece depois
@@ -6654,6 +6714,27 @@ impl App {
         self.recovery_window(ctx);
         self.show_welcome_overlay(ctx);
         self.show_splash_overlay(ctx);
+        let toast_lang = self.lang();
+        match crate::render_notify::draw_corner_toast(
+            ctx,
+            &mut self.render_toast,
+            &self.theme,
+            toast_lang,
+        ) {
+            crate::render_notify::ToastAction::None => {}
+            crate::render_notify::ToastAction::OpenFile(path) => {
+                if let Err(e) = crate::crash_report::open_folder(&path) {
+                    self.set_status(e);
+                }
+            }
+            crate::render_notify::ToastAction::OpenFolder(path) => {
+                if let Some(dir) = path.parent() {
+                    if let Err(e) = crate::crash_report::open_folder(dir) {
+                        self.set_status(e);
+                    }
+                }
+            }
+        }
         self.autosave();
         let jobs = format!(
             "carregando={} render={} prerender={} loudness={} sondagem={} blender={}",

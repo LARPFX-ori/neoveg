@@ -50,6 +50,7 @@ mod preview_overlays;
 mod preview_toolbar;
 mod project_media;
 mod project_notes;
+mod render_notify;
 mod render_templates;
 mod script_forms;
 mod scrollbars;

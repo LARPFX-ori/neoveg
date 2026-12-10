@@ -3563,5 +3563,16 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Codificação concluída": "اكتمل الترميز",
+  "Fechar notificação": "إغلاق الإشعار",
+  "Mostrar notificação push no canto da tela ao concluir a renderização": "إظهار إشعار في زاوية الشاشة عند انتهاء التصيير",
+  "Mostrar notificação push no canto da tela ao terminar": "إظهار إشعار في زاوية الشاشة عند الانتهاء",
+  "Prévia da notificação e do som de conclusão": "معاينة صوت وإشعار الاكتمال",
+  "Renderização concluída": "اكتمل التصيير",
+  "Renderização falhou": "فشل التصيير",
+  "Testar": "اختبار",
+  "Tocar efeito sonoro ao concluir a renderização": "تشغيل مؤثر صوتي عند انتهاء التصيير",
+  "Tocar efeito sonoro ao terminar a renderização": "تشغيل مؤثر صوتي عند انتهاء التصيير",
+  "{file} ({secs} s)": "{file} ({secs} ث)"
 }

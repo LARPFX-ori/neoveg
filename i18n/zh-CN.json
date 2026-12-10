@@ -3563,5 +3563,16 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "Codificação concluída": "编码完成",
+  "Fechar notificação": "关闭通知",
+  "Mostrar notificação push no canto da tela ao concluir a renderização": "渲染完成时在屏幕角落显示推送通知",
+  "Mostrar notificação push no canto da tela ao terminar": "完成时在屏幕角落显示推送通知",
+  "Prévia da notificação e do som de conclusão": "完成音效与通知预览",
+  "Renderização concluída": "渲染完成",
+  "Renderização falhou": "渲染失败",
+  "Testar": "测试",
+  "Tocar efeito sonoro ao concluir a renderização": "渲染完成时播放提示音效",
+  "Tocar efeito sonoro ao terminar a renderização": "渲染结束时播放提示音效",
+  "{file} ({secs} s)": "{file} ({secs} 秒)"
 }
