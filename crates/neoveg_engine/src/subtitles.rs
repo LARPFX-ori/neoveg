@@ -545,6 +545,81 @@ pub fn import_subtitles_into_project(
     inserted
 }
 
+/// Legendas animadas palavra por palavra (DaVinci Resolve 20): um evento de
+/// texto por palavra falada, com a frase inteira e só a palavra atual em
+/// destaque. Usa os tempos por palavra da transcrição. Devolve quantos eventos
+/// criou, numa trilha nova no topo.
+pub fn animated_captions_from_transcript(project: &mut Project, track_name: &str) -> usize {
+    let Some(tr) = project.transcript.clone() else {
+        return 0;
+    };
+    let mut track = Track::new(TrackKind::Video, track_name);
+    for seg in &tr.segments {
+        let words: Vec<_> = seg
+            .words
+            .iter()
+            .filter(|w| !w.text.trim().is_empty())
+            .collect();
+        // o texto sai das próprias palavras para o índice do destaque bater
+        let line = words
+            .iter()
+            .map(|w| w.text.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        for (i, w) in words.iter().enumerate() {
+            if track.events.len() >= MAX_SUBTITLE_CUES {
+                break;
+            }
+            // a palavra fica acesa até a próxima começar (sem piscar nas pausas curtas)
+            let end = words
+                .get(i + 1)
+                .map(|n| n.start)
+                .unwrap_or(seg.end)
+                .max(w.end);
+            if end <= w.start {
+                continue;
+            }
+            let len = end - w.start;
+            let spec = TextSpec {
+                text: line.clone(),
+                size: 5.5,
+                outline: 0.4,
+                shadow: true,
+                background: [0.0, 0.0, 0.0, 0.0],
+                y: 0.84,
+                wrap: true,
+                highlight_word: u32::try_from(i).ok(),
+                ..TextSpec::default()
+            };
+            let item = MediaItem {
+                id: new_id(),
+                name: format!("Legenda: {}", w.text.trim()),
+                source: MediaSource::Generated(GenSpec::Text(spec)),
+                duration: Some(len),
+                has_video: true,
+                has_audio: false,
+                width: project.settings.width,
+                height: project.settings.height,
+                fps: Some(project.settings.fps),
+                info: "Legenda animada".into(),
+                proxy_path: None,
+            };
+            let mut ev = Event::new(&item, w.start, len);
+            ev.name = item.name.clone();
+            ev.looped = false;
+            project.media.push(item);
+            track.events.push(ev);
+        }
+    }
+    let n = track.events.len();
+    if n > 0 {
+        track.events.sort_by_key(|e| (e.start, e.id));
+        project.tracks.insert(0, track);
+        project.sort_events();
+    }
+    n
+}
+
 /// Converte todas as regiões nomeadas do projeto (`project.regions`) em eventos de
 /// legenda (`GenSpec::Text`) no terço inferior de uma nova trilha de vídeo (p. 722).
 pub fn regions_to_subtitles(project: &mut Project, track_prefix: &str) -> usize {

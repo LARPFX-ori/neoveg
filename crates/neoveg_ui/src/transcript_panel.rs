@@ -96,6 +96,30 @@ impl App {
                     self.changed();
                 }
 
+                if ui
+                    .add_enabled(
+                        has_transcript,
+                        egui::Button::new(tr(lang, "Legendas animadas palavra por palavra")),
+                    )
+                    .clicked()
+                {
+                    self.exec_cmd(Some(ui.ctx()), "speech.animated_captions");
+                }
+
+                if ui
+                    .add_enabled(
+                        self.cmd_enabled("speech.split_by_speaker"),
+                        egui::Button::new(tr(lang, "Separar diálogo por locutor")),
+                    )
+                    .on_hover_text(tr(
+                        lang,
+                        "Uma trilha de áudio por locutor, com só os trechos em que ele fala",
+                    ))
+                    .clicked()
+                {
+                    self.exec_cmd(Some(ui.ctx()), "speech.split_by_speaker");
+                }
+
                 if has_transcript && ui.button(tr(lang, "Limpar")).clicked() {
                     self.checkpoint();
                     self.project.transcript = None;
@@ -103,6 +127,8 @@ impl App {
                 }
             });
 
+            ui.separator();
+            self.phrase_search(ui);
             ui.separator();
 
             // Conteúdo da transcrição
@@ -225,6 +251,67 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Busca por frase em todas as transcrições do projeto (PhraseFind do
+    /// Avid). Clicar num resultado abre a sequência, leva o cursor e seleciona
+    /// o trecho falado.
+    fn phrase_search(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
+        let id = egui::Id::new("transcript_phrase_query");
+        let mut q = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+        ui.horizontal(|ui| {
+            ui.label(tr(lang, "Buscar frase:"));
+            ui.add(
+                egui::TextEdit::singleline(&mut q)
+                    .hint_text(tr(lang, "em todas as sequências"))
+                    .desired_width(260.0),
+            );
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(id, q.clone()));
+        if q.trim().is_empty() {
+            return;
+        }
+        let hits = speech::search_project(&self.project, &q, 200);
+        if hits.is_empty() {
+            ui.small(tr(lang, "Nenhum trecho encontrado."));
+            return;
+        }
+        let (fps, sr, fmt) = (
+            self.project.settings.fps,
+            self.project.settings.sample_rate,
+            self.opts.time_format,
+        );
+        let mut pick = None;
+        egui::ScrollArea::vertical()
+            .id_salt("phrase_hits")
+            .max_height(160.0)
+            .show(ui, |ui| {
+                for h in &hits {
+                    let label = format!(
+                        "{}  {}  {}",
+                        h.sequence_name,
+                        format_ticks(h.start, fps, sr, fmt),
+                        h.context
+                    );
+                    if ui.selectable_label(false, label).clicked() {
+                        pick = Some(h.clone());
+                    }
+                }
+            });
+        if let Some(h) = pick {
+            if let Some(seq) = h.sequence {
+                if !self.session.switch_sequence(seq) {
+                    return;
+                }
+                self.sync_after_session();
+            }
+            self.session.cursor = h.start;
+            self.session.time_sel = Some((h.start, h.end));
+            self.sync_after_session();
+        }
     }
 
     /// Executa transcrição de fala nas trilhas de áudio do projeto.

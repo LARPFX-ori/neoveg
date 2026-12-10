@@ -2199,6 +2199,18 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "edit.lift_range",
+        label: "Apagar intervalo selecionado (deixar o espaço)",
+        menu_path: "Editar/Apagar intervalo selecionado (deixar o espaço)",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: has_time_selection,
+        run: |s, h| {
+            s.lift_time_range();
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
         id: "edit.insert_time",
         label: "Inserir tempo na seleção",
         menu_path: "Editar/Inserir tempo na seleção",
@@ -2643,6 +2655,51 @@ pub static COMMANDS: &[CommandDef] = &[
         },
         run: |s, h| {
             crate::speech::generate_regions_from_transcript(s);
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
+        id: "speech.split_by_speaker",
+        label: "Separar diálogo por locutor",
+        menu_path: "Ferramentas/Separar diálogo por locutor",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: |s, _| {
+            s.project
+                .transcript
+                .as_ref()
+                .is_some_and(|t| t.segments.iter().any(|g| g.speaker.is_some()))
+        },
+        run: |s, h| {
+            if crate::speech::split_dialogue_by_speaker(s) == 0 {
+                return Err(tr(s.lang, "Não há fala com locutor sobre trilhas de áudio.").into());
+            }
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
+        id: "speech.animated_captions",
+        label: "Legendas animadas palavra por palavra",
+        menu_path: "Inserir/Legendas animadas palavra por palavra",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: |s, _| {
+            s.project
+                .transcript
+                .as_ref()
+                .is_some_and(|t| t.segments.iter().any(|g| !g.words.is_empty()))
+        },
+        run: |s, h| {
+            s.checkpoint();
+            let n = crate::subtitles::animated_captions_from_transcript(
+                &mut s.project,
+                "Legendas animadas",
+            );
+            if n == 0 {
+                s.undo.pop();
+                return Err(tr(s.lang, "A transcrição não tem tempos por palavra.").into());
+            }
+            s.changed();
             ok_mutated(s, h)
         },
     },
@@ -4740,6 +4797,60 @@ pub fn run_command(
 }
 
 /// Resolve o atalho efetivo de um comando considerando regravações das preferências.
+/// Conjuntos de atalhos de outros editores (como os mapas de teclado do VEGAS
+/// Pro e de outros editores): só as teclas que esses editores usam de outro
+/// jeito; o resto fica como no Neoveg.
+pub const KEYMAP_PRESETS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Premiere Pro",
+        &[
+            ("edit.split", "Ctrl+K"),
+            ("edit.redo", "Ctrl+Shift+Z"),
+            ("edit.set_in", "I"),
+            ("edit.set_out", "O"),
+            ("edit.trim_start", "Q"),
+            ("edit.trim_end", "W"),
+            ("edit.tool.normal", "V"),
+            ("timeline.zoom_in", "plus"),
+            ("timeline.zoom_out", "minus"),
+        ],
+    ),
+    (
+        "Media Composer",
+        &[
+            ("edit.set_in", "I"),
+            ("edit.set_out", "O"),
+            ("edit.lift_range", "Z"),
+            ("edit.delete_range_ripple", "X"),
+            ("edit.redo", "Ctrl+R"),
+        ],
+    ),
+];
+
+/// Trocas de atalho que aplicam a predefinição `name` sobre os padrões do
+/// Neoveg. Um comando que usava a mesma tecla fica sem atalho, para não haver
+/// duas ações na mesma tecla. `None` se o nome não existe.
+pub fn keymap_preset_overrides(name: &str) -> Option<HashMap<String, Option<String>>> {
+    let (_, keys) = KEYMAP_PRESETS.iter().find(|(n, _)| *n == name)?;
+    let mut out: HashMap<String, Option<String>> = HashMap::new();
+    let mut taken = Vec::new();
+    for (id, spec) in keys.iter() {
+        if let Some(sc) = Shortcut::parse(spec) {
+            out.insert((*id).to_string(), Some((*spec).to_string()));
+            taken.push((*id, sc));
+        }
+    }
+    for cmd in COMMANDS {
+        let Some(def) = cmd.default_shortcut else {
+            continue;
+        };
+        if taken.iter().any(|(id, sc)| *sc == def && *id != cmd.id) && !out.contains_key(cmd.id) {
+            out.insert(cmd.id.to_string(), None);
+        }
+    }
+    Some(out)
+}
+
 pub fn resolved_shortcut(
     cmd: &CommandDef,
     overrides: &HashMap<String, Option<String>>,
@@ -5291,6 +5402,244 @@ mod tests {
         assert_eq!(s.project.event(idc).unwrap().start, secs(2));
         assert_eq!(s.project.event(id_outra).unwrap().start, secs(3));
         assert_eq!(s.project.markers[0].t, secs(3));
+    }
+
+    /// Histórico de desfazer (seta do Desfazer no VEGAS Pro): cada passo com
+    /// o nome da mudança, do mais recente ao mais antigo; desfazer até um
+    /// passo volta vários de uma vez, e refazer anda de volta.
+    #[test]
+    fn historico_de_desfazer_nomeia_os_passos_e_volta_varios() {
+        let secs = Ticks::from_secs_i64;
+        let m = midia_teste();
+        let mut p = Project::new_default();
+        let a = Event::new(&m, secs(0), secs(2));
+        let ida = a.id;
+        p.media.push(m);
+        p.tracks[0].events = vec![a];
+        let mut s = EditorSession::new(p);
+        let mut h = HeadlessHost;
+        s.checkpoint();
+        s.project.event_mut(ida).unwrap().start = secs(1);
+        s.checkpoint();
+        s.project
+            .markers
+            .push(Marker::new(secs(3), MarkerKind::default(), "m"));
+        s.sel_events.insert(ida);
+        run_command("edit.delete", &mut s, &mut h).unwrap();
+        assert_eq!(
+            s.undo_history(),
+            vec![
+                "Excluir eventos",
+                "Marcadores e regiões",
+                "Mover ou aparar eventos"
+            ]
+        );
+        assert!(s.redo_history().is_empty());
+        assert_eq!(s.undo_many(2), 2);
+        assert_eq!(s.project.event(ida).unwrap().start, secs(1));
+        assert!(s.project.markers.is_empty());
+        assert_eq!(
+            s.redo_history(),
+            vec!["Marcadores e regiões", "Excluir eventos"]
+        );
+        assert_eq!(s.redo_many(5), 2, "só refaz o que existe");
+        assert!(s.project.event(ida).is_none());
+    }
+
+    /// Predefinições de atalhos de outros editores: as teclas da predefinição
+    /// valem, um comando que usava a mesma tecla fica sem atalho e nenhuma
+    /// tecla fica com dois comandos.
+    #[test]
+    fn predefinicoes_de_atalhos_sem_conflito() {
+        assert!(keymap_preset_overrides("Inexistente").is_none());
+        for (name, keys) in KEYMAP_PRESETS {
+            let ov = keymap_preset_overrides(name).unwrap();
+            for (id, spec) in keys.iter() {
+                assert!(
+                    COMMANDS.iter().any(|c| c.id == *id),
+                    "{name}: comando {id} não existe"
+                );
+                assert!(
+                    Shortcut::parse(spec).is_some(),
+                    "{name}: tecla {spec} inválida"
+                );
+                let c = COMMANDS.iter().find(|c| c.id == *id).unwrap();
+                assert_eq!(resolved_shortcut(c, &ov), Shortcut::parse(spec));
+            }
+            let mut seen = std::collections::HashMap::new();
+            for c in COMMANDS {
+                if let Some(sc) = resolved_shortcut(c, &ov) {
+                    if let Some(prev) = seen.insert(sc, c.id) {
+                        // padrões do Neoveg que já repetiam tecla não contam
+                        let base = COMMANDS.iter().find(|x| x.id == prev).unwrap();
+                        assert!(
+                            base.default_shortcut == Some(sc) && c.default_shortcut == Some(sc),
+                            "{name}: {prev} e {} na mesma tecla",
+                            c.id
+                        );
+                    }
+                }
+            }
+        }
+        // no Media Composer, Z e X saem de mudo/solo e vão para Lift/Extract
+        let ov = keymap_preset_overrides("Media Composer").unwrap();
+        let z = Shortcut::parse("Z").unwrap();
+        let owners: Vec<_> = COMMANDS
+            .iter()
+            .filter(|c| resolved_shortcut(c, &ov) == Some(z))
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(owners, vec!["edit.lift_range"]);
+    }
+
+    /// Legendas animadas: um evento por palavra, a frase inteira em cada um e
+    /// só a palavra falada em destaque; a palavra fica até a próxima começar.
+    #[test]
+    fn legendas_animadas_destacam_a_palavra_falada() {
+        use crate::speech::{Segment, Transcript, Word};
+        let ms = Ticks::from_millis_i64;
+        let p = Project::new_default();
+        let words: Vec<Word> = ["Olá", "", "mundo", "lindo"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Word {
+                text: t.to_string(),
+                start: ms(i as i64 * 1000),
+                end: ms(i as i64 * 1000 + 600),
+                speaker: None,
+                confidence: 1.0,
+            })
+            .collect();
+        let mut t = Transcript::new("pt");
+        t.segments.push(Segment {
+            id: 0,
+            start: ms(0),
+            end: ms(4000),
+            speaker: None,
+            text: "Olá mundo lindo".into(),
+            words,
+        });
+        let n_tracks = p.tracks.len();
+        let mut s = EditorSession::new(p);
+        let mut h = HeadlessHost;
+        assert!(!is_command_enabled("speech.animated_captions", &s, &h));
+        s.project.transcript = Some(t);
+        run_command("speech.animated_captions", &mut s, &mut h).unwrap();
+        assert_eq!(s.project.tracks.len(), n_tracks + 1);
+        let evs = &s.project.tracks[0].events;
+        let got: Vec<_> = evs
+            .iter()
+            .map(|e| {
+                let m = s.project.media.iter().find(|m| m.id == e.media_id).unwrap();
+                let MediaSource::Generated(GenSpec::Text(ts)) = &m.source else {
+                    panic!("não é texto");
+                };
+                (e.start, e.length, ts.text.clone(), ts.highlight_word)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (ms(0), ms(2000), "Olá mundo lindo".to_string(), Some(0)),
+                (ms(2000), ms(1000), "Olá mundo lindo".to_string(), Some(1)),
+                (ms(3000), ms(1000), "Olá mundo lindo".to_string(), Some(2)),
+            ]
+        );
+        assert_eq!(s.undo.len(), 1);
+    }
+
+    /// Separar diálogo por locutor: uma trilha por locutor com só os trechos
+    /// em que ele fala (mídia sincronizada), as trilhas de origem ficam mudas,
+    /// nada é apagado e tudo volta num desfazer.
+    #[test]
+    fn separar_dialogo_cria_uma_trilha_por_locutor() {
+        use crate::speech::{Segment, Transcript};
+        let secs = Ticks::from_secs_i64;
+        let m = midia_teste();
+        let mut p = Project::new_default();
+        let a = Event::new(&m, secs(0), secs(10));
+        let ida = a.id;
+        p.media.push(m);
+        let ai = p
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Audio)
+            .unwrap();
+        p.tracks[ai].events = vec![a];
+        let seg = |spk, a, b| Segment {
+            id: 0,
+            start: secs(a),
+            end: secs(b),
+            speaker: Some(spk),
+            text: "x".into(),
+            words: vec![],
+        };
+        let mut t = Transcript::new("pt");
+        t.segments = vec![seg(0, 1, 3), seg(1, 3, 6), seg(0, 7, 12)];
+        p.transcript = Some(t);
+        let n_tracks = p.tracks.len();
+        let mut s = EditorSession::new(p);
+        let mut h = HeadlessHost;
+        run_command("speech.split_by_speaker", &mut s, &mut h).unwrap();
+        let tr = &s.project.tracks;
+        assert_eq!(tr.len(), n_tracks + 2);
+        assert!(tr[ai].mute, "a origem fica muda");
+        assert_eq!(tr[ai].events.len(), 1, "nada é apagado");
+        let orig = s.project.event(ida).unwrap().offset;
+        let l1 = &tr[n_tracks];
+        assert_eq!(l1.name, "Locutor 1");
+        let got: Vec<_> = l1
+            .events
+            .iter()
+            .map(|e| (e.start, e.length, e.offset - orig))
+            .collect();
+        // a fala que passa do fim do evento é cortada no fim (10 s)
+        assert_eq!(
+            got,
+            vec![(secs(1), secs(2), secs(1)), (secs(7), secs(3), secs(7))]
+        );
+        assert_eq!(tr[n_tracks + 1].name, "Locutor 2");
+        assert_eq!(tr[n_tracks + 1].events.len(), 1);
+        run_command("edit.undo", &mut s, &mut h).unwrap();
+        assert_eq!(s.project.tracks.len(), n_tracks);
+        assert!(!s.project.tracks[ai].mute);
+    }
+
+    /// Lift (três pontos do Premiere/Avid): apaga o que está na seleção de
+    /// tempo e deixa o buraco; Extract (`edit.delete_range_ripple`) fecha.
+    #[test]
+    fn lift_apaga_o_intervalo_e_deixa_o_buraco() {
+        let secs = Ticks::from_secs_i64;
+        let m = midia_teste();
+        let mut p = Project::new_default();
+        let a = Event::new(&m, secs(0), secs(4));
+        let b = Event::new(&m, secs(6), secs(2));
+        let (ida, idb) = (a.id, b.id);
+        p.media.push(m);
+        p.tracks[0].events = vec![a, b];
+        p.markers
+            .push(Marker::new(secs(7), MarkerKind::default(), "m"));
+        let mut s = EditorSession::new(p);
+        let mut h = HeadlessHost;
+        assert!(!is_command_enabled("edit.lift_range", &s, &h));
+        s.time_sel = Some((secs(2), secs(7)));
+        run_command("edit.lift_range", &mut s, &mut h).unwrap();
+        let evs = &s.project.tracks[0].events;
+        // o primeiro perde o fim; do segundo sobra 7..8, sem andar
+        assert_eq!(s.project.event(ida).unwrap().length, secs(2));
+        let rest = evs.iter().find(|e| e.id == idb).unwrap();
+        assert_eq!((rest.start, rest.length), (secs(7), secs(1)));
+        assert_eq!(evs.len(), 2);
+        assert_eq!(s.project.markers[0].t, secs(7), "marcador fica");
+        assert_eq!(s.time_sel, Some((secs(2), secs(7))), "a seleção fica");
+        assert_eq!(s.undo.len(), 1);
+
+        // Extract no mesmo ponto fecha o buraco
+        run_command("edit.undo", &mut s, &mut h).unwrap();
+        s.time_sel = Some((secs(2), secs(7)));
+        run_command("edit.delete_range_ripple", &mut s, &mut h).unwrap();
+        let rest = s.project.event(idb).unwrap();
+        assert_eq!((rest.start, rest.length), (secs(2), secs(1)));
     }
 
     /// Ripple automático com escopo (VEGAS Pro, botão ▾ do Auto Ripple):
