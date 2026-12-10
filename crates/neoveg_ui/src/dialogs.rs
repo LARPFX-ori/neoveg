@@ -1380,6 +1380,7 @@ pub struct Dialogs {
     pub relink: crate::dlg_relink::RelinkUiState,
     pub slideshow: crate::dlg_slideshow::SlideshowUiState,
     pub audio_tools: crate::dlg_audio_tools::AudioToolsUiState,
+    pub timeline_snapshot: crate::dlg_timeline_snapshot::TimelineSnapshotUiState,
 }
 
 const PRESETS: [(&str, u32, u32, FrameRate); 12] = [
@@ -1825,6 +1826,7 @@ impl App {
         crate::dlg_advanced_save::show_advanced_save_windows(self, ctx);
         crate::dlg_slideshow::show_slideshow_window(self, ctx);
         crate::dlg_audio_tools::show_audio_tools_windows(self, ctx);
+        crate::dlg_timeline_snapshot::show_timeline_snapshot_window(self, ctx);
         self.misc_windows(ctx);
     }
 

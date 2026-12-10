@@ -3920,6 +3920,9 @@ impl App {
             UiAction::OpenFxMasterAudio => self.open_fx_target(FxTarget::MasterAudio),
             UiAction::OpenFxMasterVideo => self.open_fx_target(FxTarget::MasterVideo),
             UiAction::OpenMotionTrackDialog => self.open_motion_track_dialog(),
+            UiAction::OpenTimelineSnapshotDialog => {
+                crate::dlg_timeline_snapshot::open_timeline_snapshot_dialog(self);
+            }
             UiAction::OpenBurnDiscDialog => {
                 if self.dlg.burn_disc_volume.is_empty() {
                     self.dlg.burn_disc_volume = "NEOVEG_DISC".into();
@@ -4579,6 +4582,7 @@ impl App {
                 self.cmd_menu_btn(ui, "file.render");
                 self.cmd_menu_btn(ui, "file.send_to_encoder");
                 self.cmd_menu_btn(ui, "file.snapshot");
+                self.cmd_menu_btn(ui, "timeline.export_screenshot");
                 ui.separator();
                 self.cmd_menu_btn(ui, "file.project_props");
                 self.cmd_menu_btn(ui, "file.work_folders");
@@ -5251,7 +5255,7 @@ impl App {
             "insert.input_bus" => (Icon::BusTrack, None, None),
             "file.advanced_save" => (Icon::LiveSave, None, None),
             "file.archive_project" => (Icon::ArchiveProject, None, None),
-            "file.snapshot" => (Icon::CameraSnap, None, None),
+            "file.snapshot" | "timeline.export_screenshot" => (Icon::CameraSnap, None, None),
             "file.open_nested_tab" => (Icon::OpenNestedTimeline, None, None),
             "timeline.open_parent" => (Icon::OpenParentTimeline, None, None),
             "sequence.nest_selection" => (Icon::CreateNestedTimeline, None, None),
@@ -5750,6 +5754,8 @@ impl App {
                         self.exec_cmd(Some(ui.ctx()), "timeline.zoom_out");
                     }
                     icons::paint_inline(ui, Icon::ZoomGlass, 13.0, &self.theme);
+                    ui.separator();
+                    self.cmd_tool_btn(ui, Icon::CameraSnap, None, "timeline.export_screenshot");
                 });
             }
         });

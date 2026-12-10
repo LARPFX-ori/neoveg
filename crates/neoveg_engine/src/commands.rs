@@ -583,6 +583,7 @@ pub enum UiAction {
     CycleStereo3dMode,
     OpenMotionTrackDialog,
     OpenBurnDiscDialog,
+    OpenTimelineSnapshotDialog,
     ApplyAudioFxNonRealtime,
     OpenCustomizeToolbar,
     OpenCommandMarkerDialog,
@@ -1475,6 +1476,15 @@ pub static COMMANDS: &[CommandDef] = &[
         needs_ui: true,
         enabled: ui_enabled,
         run: |_s, h| ui_action(UiAction::ImportCaptureProjectDialog, h),
+    },
+    CommandDef {
+        id: "timeline.export_screenshot",
+        label: "Capturar imagem da timeline...",
+        menu_path: "Arquivo/Capturar imagem da timeline...",
+        default_shortcut: None,
+        needs_ui: true,
+        enabled: ui_enabled,
+        run: |_s, h| ui_action(UiAction::OpenTimelineSnapshotDialog, h),
     },
     CommandDef {
         id: "file.snapshot",
