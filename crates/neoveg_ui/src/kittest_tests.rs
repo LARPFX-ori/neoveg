@@ -4106,3 +4106,62 @@ fn kittest_letras_num_painel_de_lista_nao_viram_atalho() {
     type_s(&mut harness);
     assert_eq!(count(&harness), before + 1, "na timeline o S divide");
 }
+
+/// Regressão: quando o verificador de inicialização encontra uma nova versão,
+/// abre automaticamente a janela perguntando se o usuário deseja atualizar,
+/// e clicar em "Ignorar esta versão" grava a versão e impede reabertura silenciosa.
+#[test]
+fn kittest_janela_de_atualizacao_ao_abrir_e_ignorar_versao() {
+    use neoveg_engine::updater::{UpdateCheckResult, UpdateInfo};
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+    assert!(!harness.state().dlg.updater.open);
+
+    let info = UpdateInfo {
+        version: "9.9.0".into(),
+        tag_name: "v9.9.0".into(),
+        title: "Neoveg 9.9.0".into(),
+        notes: "Melhorias gerais de desempenho.".into(),
+        html_url: "https://github.com/LARPFX-ori/neoveg/releases/tag/v9.9.0".into(),
+        installer_name: Some("Neoveg-Setup-9.9.0.exe".into()),
+        installer_url: Some(
+            "https://github.com/LARPFX-ori/neoveg/releases/download/v9.9.0/Neoveg-Setup-9.9.0.exe"
+                .into(),
+        ),
+        checksums_url: Some(
+            "https://github.com/LARPFX-ori/neoveg/releases/download/v9.9.0/SHA256SUMS.txt".into(),
+        ),
+    };
+
+    crate::dlg_updater::apply_check_result(
+        harness.state_mut(),
+        true,
+        Ok(UpdateCheckResult::Available(Box::new(info.clone()))),
+    );
+    harness.run_steps(2);
+
+    assert!(harness.state().dlg.updater.open);
+    assert!(harness
+        .query_by_label_contains("Deseja atualizar agora?")
+        .is_some());
+    assert!(harness.query_by_label("Atualizar agora").is_some());
+    assert!(harness.query_by_label("Abrir página de download").is_some());
+    assert!(harness.query_by_label("Lembrar depois").is_some());
+
+    harness.get_by_label("Ignorar esta versão").click();
+    harness.run_steps(2);
+    assert!(!harness.state().dlg.updater.open);
+    assert_eq!(harness.state().prefs.ignored_update_version, "9.9.0");
+
+    // Na próxima verificação silenciosa ao abrir, a versão ignorada não reabre a janela.
+    crate::dlg_updater::apply_check_result(
+        harness.state_mut(),
+        true,
+        Ok(UpdateCheckResult::Available(Box::new(info))),
+    );
+    harness.run_steps(1);
+    assert!(!harness.state().dlg.updater.open);
+}

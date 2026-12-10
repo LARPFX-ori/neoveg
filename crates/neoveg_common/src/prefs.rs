@@ -1121,6 +1121,12 @@ pub struct Preferences {
     /// retornando ao ponto inicial (*Spacebar button* da Prévia de Vídeo).
     #[serde(default = "default_true")]
     pub spacebar_play_pause: bool,
+    /// Verifica automaticamente se há novas versões do Neoveg ao abrir o programa.
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
+    /// Versão ignorada pelo usuário na janela de atualização automática (ex.: `"0.7.0"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ignored_update_version: String,
 }
 
 /// Guias extras das áreas seguras da Prévia de Vídeo: cruz central, grade dos
@@ -1802,6 +1808,8 @@ impl Default for Preferences {
             plugin_folders: Vec::new(),
             advanced_save: AdvancedSavePrefs::default(),
             spacebar_play_pause: true,
+            check_updates_on_startup: true,
+            ignored_update_version: String::new(),
         }
     }
 }
@@ -1951,6 +1959,16 @@ impl Preferences {
             MAX_PLUGIN_FOLDER_LEN,
             cfg!(windows),
         );
+        let ign = self.ignored_update_version.trim();
+        if ign.len() > 32
+            || !ign
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+        {
+            self.ignored_update_version.clear();
+        } else {
+            self.ignored_update_version = ign.to_string();
+        }
     }
 
     /// Mapeia uma pasta de plug-ins. Devolve `false` se o caminho é inválido,

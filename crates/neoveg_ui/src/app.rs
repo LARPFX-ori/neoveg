@@ -1226,6 +1226,9 @@ impl App {
                 app.import_paths(vec![p], Some(Ticks::ZERO));
             }
         }
+        if !cfg!(test) && app.prefs.check_updates_on_startup {
+            crate::dlg_updater::start_update_check(&mut app, true, Some(egui_ctx.clone()));
+        }
         app
     }
 
@@ -3950,6 +3953,9 @@ impl App {
             UiAction::OpenSplash => self.open_splash(),
             UiAction::OpenWelcome => self.open_welcome(),
             UiAction::OpenAbout => self.dlg.about = true,
+            UiAction::CheckForUpdates => {
+                crate::dlg_updater::start_update_check(self, false, ctx.cloned());
+            }
             UiAction::BuildProxySelected => self.build_proxy_selected(),
             UiAction::PrerenderRegion => self.prerender_region(),
             UiAction::RunScriptDialog => self.run_script_dialog(),
@@ -5070,6 +5076,7 @@ impl App {
                 self.cmd_menu_btn(ui, "help.welcome");
                 self.cmd_menu_btn(ui, "help.splash");
                 self.cmd_menu_btn(ui, "help.shortcuts");
+                self.cmd_menu_btn(ui, "help.check_updates");
                 self.cmd_menu_btn(ui, "help.about");
             });
         });

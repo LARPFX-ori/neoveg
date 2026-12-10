@@ -88,6 +88,8 @@ pub mod subtitles;
 pub mod takes;
 #[forbid(unsafe_code)]
 pub mod track_keyframes;
+#[forbid(unsafe_code)]
+pub mod updater;
 
 #[cfg(test)]
 #[forbid(unsafe_code)]

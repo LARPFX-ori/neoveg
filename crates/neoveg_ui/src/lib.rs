@@ -23,6 +23,7 @@ mod dlg_advanced_save;
 mod dlg_audio_tools;
 mod dlg_relink;
 mod dlg_slideshow;
+mod dlg_updater;
 mod dlg_work_folders;
 mod doc_tabs;
 mod dock;
