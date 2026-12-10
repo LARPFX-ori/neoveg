@@ -3563,5 +3563,8 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "Aparo seguro (evitar colisões e limites)": "安全修剪（防止碰撞与越界）",
+  "Aparo seguro ativado: bloqueia colisões e limites da mídia.": "安全修剪已启用：阻止碰撞与媒体边界越界。",
+  "Aparo seguro desativado.": "已关闭安全修剪。"
 }

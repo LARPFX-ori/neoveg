@@ -5074,6 +5074,7 @@ impl App {
                 });
                 self.cmd_menu_chk(ui, self.opts.quantize, "options.quantize");
                 self.cmd_menu_chk(ui, self.opts.lock_envelopes, "options.lock_envelopes");
+                self.cmd_menu_chk(ui, self.opts.safe_trim, "options.safe_trim");
                 self.cmd_menu_chk(ui, self.opts.auto_ripple, "options.auto_ripple");
                 ui.menu_button(tr(lang, "Escopo do ripple automático"), |ui| {
                     use neoveg_engine::session::PostEditRipple as R;
@@ -5213,6 +5214,7 @@ impl App {
                 (Icon::AutoCrossfades, None, Some(self.opts.auto_crossfades))
             }
             "options.auto_ripple" => (Icon::AutoRipple, None, Some(self.opts.auto_ripple)),
+            "options.safe_trim" => (Icon::TrimSelection, None, Some(self.opts.safe_trim)),
             "options.lock_envelopes" => (Icon::LockEnvelopes, None, Some(self.opts.lock_envelopes)),
             "view.envelopes" => (Icon::Envelopes, None, Some(self.opts.show_envelopes)),
             "options.ignore_grouping" => {

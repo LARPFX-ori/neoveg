@@ -3563,5 +3563,8 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pieds et images 35 mm (16 i/p)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 i/s)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 i/s)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)",
+  "Aparo seguro (evitar colisões e limites)": "Rognage sécurisé (éviter les collisions et limites)",
+  "Aparo seguro ativado: bloqueia colisões e limites da mídia.": "Rognage sécurisé activé : bloque les collisions et les limites du média.",
+  "Aparo seguro desativado.": "Rognage sécurisé désactivé."
 }
