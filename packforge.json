@@ -1,0 +1,83 @@
+{
+  "name": "neoveg",
+  "display_name": "Neoveg",
+  "app_id": "io.github.larpfx.Neoveg",
+  "version": "0.6.0",
+  "publisher": "LARPFX",
+  "description": "Editor de vídeo e áudio nativo em Rust com fluxo de trabalho inspirado no VEGAS Pro",
+  "maintainer": "Neoveg Contributors <maintainers@neoveg.org>",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/LARPFX-ori/neoveg",
+  "release_base_url": "https://github.com/LARPFX-ori/neoveg/releases/download/v0.6.0",
+  "icon": "",
+  "gui": true,
+  "categories": "AudioVideo;Video;AudioVideoEditing;",
+  "language": "rust",
+  "build_cmd": "cargo build --release -p neoveg --target {rust_target}",
+  "extra_files": [
+    "assets",
+    "i18n",
+    "scripts",
+    "extensions",
+    "ATTRIBUTION.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "README.md",
+    "ROADMAP.md"
+  ],
+  "signing": {
+    "enabled": false,
+    "gpg_key_id": "",
+    "apple_identity": "",
+    "apple_notary_profile": "",
+    "win_pfx_path": ""
+  },
+  "targets": [
+    {
+      "os": "linux",
+      "arch": "amd64",
+      "formats": [
+        "deb",
+        "rpm",
+        "AppImage",
+        "flatpak",
+        "snap",
+        "tar.gz"
+      ]
+    },
+    {
+      "os": "linux",
+      "arch": "arm64",
+      "formats": [
+        "deb",
+        "rpm",
+        "tar.gz"
+      ]
+    },
+    {
+      "os": "windows",
+      "arch": "amd64",
+      "formats": [
+        "exe",
+        "msi",
+        "zip"
+      ]
+    },
+    {
+      "os": "macos",
+      "arch": "arm64",
+      "formats": [
+        "dmg",
+        "tar.gz"
+      ]
+    },
+    {
+      "os": "macos",
+      "arch": "amd64",
+      "formats": [
+        "dmg",
+        "tar.gz"
+      ]
+    }
+  ]
+}
