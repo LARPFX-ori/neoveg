@@ -1470,6 +1470,468 @@ pub(crate) fn apply_with_fps(
                 });
             }
         }
+        FxKind::FillLight => {
+            let amt = g(v, 0, 0.35).clamp(0.0, 1.0);
+            let range = g(v, 1, 0.55).clamp(0.1, 1.0);
+            let black_floor = g(v, 2, 0.05).clamp(0.0, 0.3);
+            if amt > 1e-4 {
+                map_color(f, |c| {
+                    let y = luma(c);
+                    let w = ((1.0 - (y / range).clamp(0.0, 1.0)).powi(2))
+                        * smoothstep(black_floor * 0.5, black_floor + 0.08, y);
+                    let lift = 1.0 + amt * 1.8 * w;
+                    [
+                        (c[0] * lift).clamp(0.0, 1.0),
+                        (c[1] * lift).clamp(0.0, 1.0),
+                        (c[2] * lift).clamp(0.0, 1.0),
+                    ]
+                });
+            }
+        }
+        FxKind::LayerDimensionality => {
+            let ox = g(v, 0, 6.0).clamp(-40.0, 40.0);
+            let oy = g(v, 1, 6.0).clamp(-40.0, 40.0);
+            let blur_r = g(v, 2, 6.0).clamp(0.0, 24.0).round() as usize;
+            let sh_op = g(v, 3, 0.6).clamp(0.0, 1.0);
+            let glow_op = g(v, 4, 0.0).clamp(0.0, 1.0);
+            let bevel = g(v, 5, 0.2).clamp(0.0, 1.0);
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 {
+                let src = f.clone();
+                let mut shadow_mask = Frame::new(w, h);
+                for y in 0..h {
+                    for x in 0..w {
+                        let s = src.sample(x as f32 + 0.5 - ox, y as f32 + 0.5 - oy);
+                        shadow_mask.px[y * w + x] = [0.0, 0.0, 0.0, s[3]];
+                    }
+                }
+                if blur_r > 0 {
+                    box_blur_frame(&mut shadow_mask, blur_r, blur_r);
+                }
+                let glow_mask = if glow_op > 1e-4 {
+                    let mut gm = Frame::new(w, h);
+                    for i in 0..src.px.len() {
+                        gm.px[i] = [1.0, 0.95, 0.85, src.px[i][3]];
+                    }
+                    let gr = blur_r.max(3);
+                    box_blur_frame(&mut gm, gr, gr);
+                    Some(gm)
+                } else {
+                    None
+                };
+
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let idx = y * w + x;
+                        let fg = src.px[idx];
+                        let fa = fg[3].clamp(0.0, 1.0);
+                        // Sombra projetada atrás da camada
+                        let sa = (shadow_mask.px[idx][3] * sh_op).clamp(0.0, 1.0);
+                        let mut bg = [0.0_f32, 0.0, 0.0, sa];
+                        if let Some(ref gm) = glow_mask {
+                            let ga = (gm.px[idx][3] * glow_op).clamp(0.0, 1.0);
+                            bg[0] = bg[0] * (1.0 - ga) + ga;
+                            bg[1] = bg[1] * (1.0 - ga) + ga * 0.95;
+                            bg[2] = bg[2] * (1.0 - ga) + ga * 0.85;
+                            bg[3] = (bg[3] + ga * (1.0 - bg[3])).clamp(0.0, 1.0);
+                        }
+                        // Chanfro (bevel) pelo gradiente do canal alfa
+                        let mut fr = fg[0];
+                        let mut fg_g = fg[1];
+                        let mut fb = fg[2];
+                        if bevel > 1e-4 && fa > 1e-4 {
+                            let a_l = src.sample(x as f32 - 0.5, y as f32 + 0.5)[3];
+                            let a_r = src.sample(x as f32 + 1.5, y as f32 + 0.5)[3];
+                            let a_u = src.sample(x as f32 + 0.5, y as f32 - 0.5)[3];
+                            let a_d = src.sample(x as f32 + 0.5, y as f32 + 1.5)[3];
+                            let shade = ((a_l - a_r) + (a_u - a_d)) * 0.35 * bevel;
+                            fr = (fr + shade * fa).clamp(0.0, fa);
+                            fg_g = (fg_g + shade * fa).clamp(0.0, fa);
+                            fb = (fb + shade * fa).clamp(0.0, fa);
+                        }
+                        let inv_fa = 1.0 - fa;
+                        *p = [
+                            (fr + bg[0] * inv_fa).clamp(0.0, 1.0),
+                            (fg_g + bg[1] * inv_fa).clamp(0.0, 1.0),
+                            (fb + bg[2] * inv_fa).clamp(0.0, 1.0),
+                            (fa + bg[3] * inv_fa).clamp(0.0, 1.0),
+                        ];
+                    }
+                });
+            }
+        }
+        FxKind::LutFilter => {
+            let style = g(v, 0, 0.0).round().clamp(0.0, 5.0) as u32;
+            let amt = g(v, 1, 0.8).clamp(0.0, 1.0);
+            let ctr = g(v, 2, 1.0).clamp(0.5, 1.8);
+            let sat = g(v, 3, 1.0).clamp(0.0, 2.0);
+            if amt > 1e-4 {
+                map_color(f, |c| {
+                    let y = luma(c);
+                    let mut looked = match style {
+                        // 0: Teal & Orange cinematográfico
+                        0 => [
+                            (c[0] * 1.08 + y * 0.06 - (1.0 - y) * 0.06).clamp(0.0, 1.0),
+                            (c[1] * 1.01 + (1.0 - y) * 0.02).clamp(0.0, 1.0),
+                            (c[2] * 0.92 + (1.0 - y) * 0.12 - y * 0.04).clamp(0.0, 1.0),
+                        ],
+                        // 1: Cinema quente dourado
+                        1 => [
+                            (c[0] * 1.12 + 0.03).clamp(0.0, 1.0),
+                            (c[1] * 1.04 + 0.01).clamp(0.0, 1.0),
+                            (c[2] * 0.88).clamp(0.0, 1.0),
+                        ],
+                        // 2: Frio nórdico
+                        2 => [
+                            (c[0] * 0.90).clamp(0.0, 1.0),
+                            (c[1] * 1.02 + 0.01).clamp(0.0, 1.0),
+                            (c[2] * 1.14 + 0.03).clamp(0.0, 1.0),
+                        ],
+                        // 3: Filme clássico (curva S suave + sombras elevadas)
+                        3 => {
+                            let s_curve =
+                                |u: f32| (0.04 + 0.94 * (u * u * (3.0 - 2.0 * u))).clamp(0.0, 1.0);
+                            [s_curve(c[0] * 1.03), s_curve(c[1]), s_curve(c[2] * 0.96)]
+                        }
+                        // 4: Bleach Bypass (alto contraste dessaturado)
+                        4 => {
+                            let desat = mix3(c, [y, y, y], 0.55);
+                            [
+                                ((desat[0] - 0.5) * 1.35 + 0.5).clamp(0.0, 1.0),
+                                ((desat[1] - 0.5) * 1.35 + 0.5).clamp(0.0, 1.0),
+                                ((desat[2] - 0.5) * 1.35 + 0.5).clamp(0.0, 1.0),
+                            ]
+                        }
+                        // 5: Vintage esmaecido
+                        _ => [
+                            (0.06 + c[0] * 0.92).clamp(0.0, 1.0),
+                            (0.05 + c[1] * 0.90).clamp(0.0, 1.0),
+                            (0.08 + c[2] * 0.82).clamp(0.0, 1.0),
+                        ],
+                    };
+                    for ch in &mut looked {
+                        *ch = ((*ch - 0.5) * ctr + 0.5).clamp(0.0, 1.0);
+                    }
+                    let ly = luma(looked);
+                    for ch in &mut looked {
+                        *ch = (ly + (*ch - ly) * sat).clamp(0.0, 1.0);
+                    }
+                    mix3(c, looked, amt)
+                });
+            }
+        }
+        FxKind::ColorMatch => {
+            let target_luma = g(v, 0, 0.5).clamp(0.1, 0.9);
+            let target_std = g(v, 1, 0.22).clamp(0.05, 0.5);
+            let target_temp = g(v, 2, 0.0).clamp(-1.0, 1.0);
+            let target_tint = g(v, 3, 0.0).clamp(-1.0, 1.0);
+            let amt = g(v, 4, 0.75).clamp(0.0, 1.0);
+            if amt > 1e-4 && !f.px.is_empty() {
+                let mut sum_y = 0.0_f64;
+                let mut sum_y2 = 0.0_f64;
+                let mut count = 0u64;
+                for p in &f.px {
+                    let al = p[3];
+                    if al > 1e-4 {
+                        let y = luma([p[0] / al, p[1] / al, p[2] / al]) as f64;
+                        sum_y += y;
+                        sum_y2 += y * y;
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    let mean = (sum_y / count as f64) as f32;
+                    let var = (sum_y2 / count as f64 - (mean as f64) * (mean as f64)).max(1e-4);
+                    let std_dev = (var.sqrt() as f32).max(0.04);
+                    let scale = (target_std / std_dev).clamp(0.4, 2.5);
+                    map_color(f, |c| {
+                        let matched = [
+                            ((c[0] - mean) * scale + target_luma + target_temp * 0.12
+                                - target_tint * 0.04)
+                                .clamp(0.0, 1.0),
+                            ((c[1] - mean) * scale + target_luma + target_tint * 0.10)
+                                .clamp(0.0, 1.0),
+                            ((c[2] - mean) * scale + target_luma
+                                - target_temp * 0.12
+                                - target_tint * 0.04)
+                                .clamp(0.0, 1.0),
+                        ];
+                        mix3(c, matched, amt)
+                    });
+                }
+            }
+        }
+        FxKind::Dehaze => {
+            let amt = g(v, 0, 0.5).clamp(0.0, 1.0);
+            let color_rec = g(v, 1, 0.35).clamp(0.0, 1.5);
+            if amt > 1e-4 && !f.px.is_empty() {
+                // Estima luz atmosférica (média dos pixels mais claros) e canal escuro por pixel.
+                let mut air = [0.92_f32; 3];
+                let mut max_lum = 0.0_f32;
+                for p in f.px.iter().step_by((f.px.len() / 2048).max(1)) {
+                    let al = p[3];
+                    if al > 0.5 {
+                        let c = [p[0] / al, p[1] / al, p[2] / al];
+                        let y = luma(c);
+                        if y > max_lum {
+                            max_lum = y;
+                            air = [c[0].max(0.6), c[1].max(0.6), c[2].max(0.6)];
+                        }
+                    }
+                }
+                map_color(f, |c| {
+                    let dark = (c[0] / air[0]).min(c[1] / air[1]).min(c[2] / air[2]);
+                    let trans = (1.0 - amt * 0.85 * dark).clamp(0.18, 1.0);
+                    let mut out = [
+                        ((c[0] - air[0]) / trans + air[0]).clamp(0.0, 1.0),
+                        ((c[1] - air[1]) / trans + air[1]).clamp(0.0, 1.0),
+                        ((c[2] - air[2]) / trans + air[2]).clamp(0.0, 1.0),
+                    ];
+                    if color_rec > 1e-4 {
+                        let y = luma(out);
+                        let sat = 1.0 + color_rec * amt * 0.5;
+                        for ch in &mut out {
+                            *ch = (y + (*ch - y) * sat).clamp(0.0, 1.0);
+                        }
+                    }
+                    out
+                });
+            }
+        }
+        FxKind::FlickerControl => {
+            let mode = g(v, 0, 0.0).round().clamp(0.0, 1.0) as u32;
+            let amt = g(v, 1, 0.4).clamp(0.0, 1.0);
+            let freq = g(v, 2, 12.0).clamp(1.0, 30.0);
+            if amt > 1e-4 && !f.px.is_empty() {
+                if mode == 0 {
+                    // Modo Reduzir cintilação: puxa a luminância média do quadro em direção ao alvo neutro (0.45).
+                    let mut sum = 0.0_f64;
+                    let mut n = 0u64;
+                    for p in &f.px {
+                        if p[3] > 1e-4 {
+                            sum += luma([p[0] / p[3], p[1] / p[3], p[2] / p[3]]) as f64;
+                            n += 1;
+                        }
+                    }
+                    if n > 0 {
+                        let avg = (sum / n as f64) as f32;
+                        let target = 0.45;
+                        let gain =
+                            (1.0 + ((target / avg.max(0.08)) - 1.0) * amt * 0.5).clamp(0.6, 1.6);
+                        map_color(f, |c| {
+                            [
+                                (c[0] * gain).clamp(0.0, 1.0),
+                                (c[1] * gain).clamp(0.0, 1.0),
+                                (c[2] * gain).clamp(0.0, 1.0),
+                            ]
+                        });
+                    }
+                } else {
+                    // Modo Simular cintilação temporal determinística baseada em `t`.
+                    let secs = t.as_secs_f64() as f32;
+                    let wave = (secs * freq * std::f32::consts::TAU).sin();
+                    let gain = (1.0 + wave * amt * 0.35).clamp(0.25, 1.5);
+                    map_color(f, |c| {
+                        [
+                            (c[0] * gain).clamp(0.0, 1.0),
+                            (c[1] * gain).clamp(0.0, 1.0),
+                            (c[2] * gain).clamp(0.0, 1.0),
+                        ]
+                    });
+                }
+            }
+        }
+        FxKind::MeshWarp => {
+            let curv_h = g(v, 0, 0.0).clamp(-0.5, 0.5);
+            let curv_v = g(v, 1, 0.0).clamp(-0.5, 0.5);
+            let persp_h = g(v, 2, 0.0).clamp(-0.5, 0.5);
+            let persp_v = g(v, 3, 0.0).clamp(-0.5, 0.5);
+            let (w, h) = (f.w, f.h);
+            if w > 0
+                && h > 0
+                && (curv_h.abs() > 1e-4
+                    || curv_v.abs() > 1e-4
+                    || persp_h.abs() > 1e-4
+                    || persp_v.abs() > 1e-4)
+            {
+                let src = f.clone();
+                let wf = w as f32;
+                let hf = h as f32;
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    let ny = ((y as f32 + 0.5) / hf) * 2.0 - 1.0;
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let nx = ((x as f32 + 0.5) / wf) * 2.0 - 1.0;
+                        let sx = nx * (1.0 + persp_h * ny) + curv_h * (1.0 - ny * ny);
+                        let sy = ny * (1.0 + persp_v * nx) + curv_v * (1.0 - nx * nx);
+                        if !(-1.0..=1.0).contains(&sx) || !(-1.0..=1.0).contains(&sy) {
+                            *p = [0.0; 4];
+                        } else {
+                            let u = (sx * 0.5 + 0.5) * wf;
+                            let vv = (sy * 0.5 + 0.5) * hf;
+                            *p = src.sample(u, vv);
+                        }
+                    }
+                });
+            }
+        }
+        FxKind::SceneRotation360 => {
+            let yaw = g(v, 0, 0.0).clamp(-180.0, 180.0).to_radians();
+            let pitch = g(v, 1, 0.0).clamp(-90.0, 90.0).to_radians();
+            let roll = g(v, 2, 0.0).clamp(-180.0, 180.0).to_radians();
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 && (yaw.abs() > 1e-4 || pitch.abs() > 1e-4 || roll.abs() > 1e-4) {
+                let src = f.clone();
+                let wf = w as f32;
+                let hf = h as f32;
+                let (sy, cy) = yaw.sin_cos();
+                let (sp, cp) = pitch.sin_cos();
+                let (sr, cr) = roll.sin_cos();
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    let theta = ((y as f32 + 0.5) / hf - 0.5) * std::f32::consts::PI;
+                    let (st, ct) = theta.sin_cos();
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let phi = ((x as f32 + 0.5) / wf - 0.5) * std::f32::consts::TAU;
+                        let (sph, cph) = phi.sin_cos();
+                        // Vetor unitário 3D da esfera equiretangular
+                        let vx = ct * sph;
+                        let vy = st;
+                        let vz = ct * cph;
+                        // Roll (eixo Z)
+                        let x1 = vx * cr - vy * sr;
+                        let y1 = vx * sr + vy * cr;
+                        let z1 = vz;
+                        // Pitch (eixo X)
+                        let x2 = x1;
+                        let y2 = y1 * cp - z1 * sp;
+                        let z2 = y1 * sp + z1 * cp;
+                        // Yaw (eixo Y)
+                        let x3 = x2 * cy + z2 * sy;
+                        let y3 = y2;
+                        let z3 = -x2 * sy + z2 * cy;
+                        let phi_out = x3.atan2(z3);
+                        let theta_out = y3.clamp(-1.0, 1.0).asin();
+                        let u = ((phi_out / std::f32::consts::TAU) + 0.5).rem_euclid(1.0) * wf;
+                        let vv = ((theta_out / std::f32::consts::PI) + 0.5).clamp(0.0, 0.9999) * hf;
+                        *p = src.sample(u, vv);
+                    }
+                });
+            }
+        }
+        FxKind::Stereoscopic3D => {
+            let mode = g(v, 0, 0.0).round().clamp(0.0, 2.0) as u32;
+            let parallax = g(v, 1, 8.0).clamp(-40.0, 40.0);
+            let conv = g(v, 2, 0.0).clamp(-0.5, 0.5);
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 {
+                let src = f.clone();
+                let wf = w as f32;
+                let hf = h as f32;
+                let shift = parallax + conv * wf * 0.08;
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    let fy = y as f32 + 0.5;
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let fx = x as f32 + 0.5;
+                        match mode {
+                            // 0: Anáglifo Vermelho (olho esquerdo) / Ciano (olho direito)
+                            0 => {
+                                let left = src.sample(fx - shift * 0.5, fy);
+                                let right = src.sample(fx + shift * 0.5, fy);
+                                *p = [left[0], right[1], right[2], left[3].max(right[3])];
+                            }
+                            // 1: Lado a Lado (Side-by-Side)
+                            1 => {
+                                if x < w / 2 {
+                                    *p = src.sample(fx * 2.0 - shift * 0.5, fy);
+                                } else {
+                                    *p = src.sample((fx - wf * 0.5) * 2.0 + shift * 0.5, fy);
+                                }
+                            }
+                            // 2: Cima / Baixo (Top-Bottom)
+                            _ => {
+                                if y < h / 2 {
+                                    *p = src.sample(fx - shift * 0.5, fy * 2.0);
+                                } else {
+                                    *p = src.sample(fx + shift * 0.5, (fy - hf * 0.5) * 2.0);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        FxKind::Cartoon => {
+            let levels = g(v, 0, 6.0).clamp(2.0, 16.0).round();
+            let edge_thr = g(v, 1, 0.22).clamp(0.05, 0.8);
+            let ink_str = g(v, 2, 0.85).clamp(0.0, 1.0);
+            let (w, h) = (f.w, f.h);
+            if w > 1 && h > 1 {
+                let src = f.clone();
+                let mut smooth = f.clone();
+                box_blur_frame(&mut smooth, 1, 1);
+                f.px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+                    for (x, p) in row.iter_mut().enumerate() {
+                        let idx = y * w + x;
+                        let sp = smooth.px[idx];
+                        let al = sp[3];
+                        if al <= 1e-6 {
+                            continue;
+                        }
+                        let q = |u: f32| {
+                            (((u / al).clamp(0.0, 1.0) * levels).floor() / levels).clamp(0.0, 1.0)
+                        };
+                        let lum_at = |dx: f32, dy: f32| {
+                            let s = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                            if s[3] > 1e-5 {
+                                luma([s[0] / s[3], s[1] / s[3], s[2] / s[3]])
+                            } else {
+                                0.0
+                            }
+                        };
+                        let gx = (lum_at(1.0, -1.0) + 2.0 * lum_at(1.0, 0.0) + lum_at(1.0, 1.0))
+                            - (lum_at(-1.0, -1.0) + 2.0 * lum_at(-1.0, 0.0) + lum_at(-1.0, 1.0));
+                        let gy = (lum_at(-1.0, 1.0) + 2.0 * lum_at(0.0, 1.0) + lum_at(1.0, 1.0))
+                            - (lum_at(-1.0, -1.0) + 2.0 * lum_at(0.0, -1.0) + lum_at(1.0, -1.0));
+                        let mag = gx.hypot(gy);
+                        let edge = smoothstep(edge_thr * 0.6, edge_thr * 1.4, mag) * ink_str;
+                        let k = 1.0 - edge;
+                        *p = [q(sp[0]) * k * al, q(sp[1]) * k * al, q(sp[2]) * k * al, al];
+                    }
+                });
+            }
+        }
+        FxKind::SkinSmoothen => {
+            let amt = g(v, 0, 0.55).clamp(0.0, 1.0);
+            let rad = g(v, 1, 4.0).clamp(1.0, 12.0).round() as usize;
+            let detail_thr = g(v, 2, 0.12).clamp(0.02, 0.4);
+            let (w, h) = (f.w, f.h);
+            if w > 0 && h > 0 && amt > 1e-4 {
+                let mut soft = f.clone();
+                box_blur_frame(&mut soft, rad, rad);
+                f.px.par_iter_mut()
+                    .zip(soft.px.par_iter())
+                    .for_each(|(p, s)| {
+                        let (al, sa) = (p[3], s[3]);
+                        if al <= 1e-6 || sa <= 1e-6 {
+                            return;
+                        }
+                        let c = [p[0] / al, p[1] / al, p[2] / al];
+                        let cs = [s[0] / sa, s[1] / sa, s[2] / sa];
+                        // Máscara seletiva de tom de pele em YCbCr (Cb ~ 0.30..0.50, Cr ~ 0.52..0.68).
+                        let cb = -0.1687 * c[0] - 0.3313 * c[1] + 0.5 * c[2] + 0.5;
+                        let cr = 0.5 * c[0] - 0.4187 * c[1] - 0.0813 * c[2] + 0.5;
+                        let skin_cb =
+                            smoothstep(0.28, 0.34, cb) * (1.0 - smoothstep(0.47, 0.53, cb));
+                        let skin_cr =
+                            smoothstep(0.50, 0.54, cr) * (1.0 - smoothstep(0.66, 0.72, cr));
+                        let diff =
+                            (c[0] - cs[0]).abs() + (c[1] - cs[1]).abs() + (c[2] - cs[2]).abs();
+                        let preserve = 1.0 - smoothstep(detail_thr, detail_thr * 2.5, diff);
+                        let blend = (amt * skin_cb * skin_cr * preserve).clamp(0.0, 1.0);
+                        let out = mix3(c, cs, blend);
+                        *p = [out[0] * al, out[1] * al, out[2] * al, al];
+                    });
+            }
+        }
         _ => return false,
     }
     true
@@ -2125,6 +2587,17 @@ mod tests {
             FxKind::ChromaticAberration,
             FxKind::Glitch,
             FxKind::Halftone,
+            FxKind::FillLight,
+            FxKind::LayerDimensionality,
+            FxKind::LutFilter,
+            FxKind::ColorMatch,
+            FxKind::Dehaze,
+            FxKind::FlickerControl,
+            FxKind::MeshWarp,
+            FxKind::SceneRotation360,
+            FxKind::Stereoscopic3D,
+            FxKind::Cartoon,
+            FxKind::SkinSmoothen,
         ];
         for kind in kinds {
             assert!(

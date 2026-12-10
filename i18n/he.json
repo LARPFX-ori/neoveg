@@ -3563,5 +3563,16 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Luz de preenchimento": "אור מילוי",
+  "Dimensionalidade de camada": "ממדיות שכבה",
+  "Filtro LUT": "מסנן LUT",
+  "Igualar cor": "התאמת צבעים",
+  "Desembaçar (Dehaze)": "הסרת ערפל (Dehaze)",
+  "Controle de cintilação": "בקרת הבהוב",
+  "Deformação em malha": "עיוות רשת",
+  "Rotação de cena 360°": "סיבוב סצנה 360°",
+  "Ajuste estéreo 3D": "כוונון סטריאו 3D",
+  "Desenho (Cartoon)": "קריקטורה (Cartoon)",
+  "Suavização de pele": "החלקת עור"
 }
