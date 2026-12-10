@@ -5485,6 +5485,8 @@ pub enum FxKind {
     Reverb,
     Chorus,
     Distortion,
+    /// Removedor de zumbido da rede elétrica (50/60 Hz e harmônicos).
+    DeHummer,
     Limiter,
     /// Efeito de vídeo OpenFX de terceiros (ver `FxInstance::ofx`), processado
     /// no host isolado `neoveg --plugin-host`.
@@ -5930,6 +5932,7 @@ impl FxKind {
             | FxKind::Reverb
             | FxKind::Chorus
             | FxKind::Distortion
+            | FxKind::DeHummer
             | FxKind::Limiter
             | FxKind::Ofx
             | FxKind::Vst3 => None,
@@ -6067,7 +6070,7 @@ impl FxKind {
         FxKind::Glitch,
         FxKind::Halftone,
     ];
-    pub const AUDIO: [FxKind; 11] = [
+    pub const AUDIO: [FxKind; 12] = [
         FxKind::Gain,
         FxKind::ParametricEq,
         FxKind::HighPass,
@@ -6079,6 +6082,7 @@ impl FxKind {
         FxKind::Reverb,
         FxKind::Chorus,
         FxKind::Distortion,
+        FxKind::DeHummer,
     ];
 
     pub fn is_audio(self) -> bool {
@@ -6170,6 +6174,7 @@ impl FxKind {
             FxKind::Reverb => "Reverb",
             FxKind::Chorus => "Chorus",
             FxKind::Distortion => "Distortion",
+            FxKind::DeHummer => "DeHummer",
             FxKind::Limiter => "Limiter",
             FxKind::Ofx => "Ofx",
             FxKind::Vst3 => "Vst3",
@@ -6269,6 +6274,7 @@ impl FxKind {
             FxKind::Reverb => "Reverb",
             FxKind::Chorus => "Chorus",
             FxKind::Distortion => "Distorção",
+            FxKind::DeHummer => "Removedor de zumbido",
             FxKind::Limiter => "Limiter",
             FxKind::Ofx => "Plug-in OFX",
             FxKind::Vst3 => "Plug-in VST3",
@@ -6991,6 +6997,15 @@ impl FxKind {
                 }
             }
             FxKind::Distortion => const { &[p("Drive", 1.0, 50.0, 5.0), p("Mix", 0.0, 1.0, 1.0)] },
+            FxKind::DeHummer => {
+                const {
+                    &[
+                        p("Frequência da rede (Hz)", 40.0, 70.0, 60.0),
+                        p("Harmônicos", 1.0, 8.0, 4.0),
+                        p("Q", 5.0, 60.0, 30.0),
+                    ]
+                }
+            }
             FxKind::Limiter => {
                 const {
                     &[
