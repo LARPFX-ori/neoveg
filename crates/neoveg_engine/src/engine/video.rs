@@ -724,6 +724,41 @@ fn event_layer_opts(
     event_layer_eye(p, media, e, t, w, h, opts, StereoEye::Center)
 }
 
+/// Aplica efeitos de evento marcados como Pré Pan/Crop diretamente sobre o quadro
+/// de origem antes da transformação de Pan/Crop (VEGAS Pro Pre/Post Pan/Crop chain).
+fn apply_pre_pan_crop_fx(
+    src: &RgbaImage,
+    fx_chain: &[FxInstance],
+    local: Ticks,
+    fps: FrameRate,
+    bypass_fx: bool,
+) -> Option<RgbaImage> {
+    if bypass_fx || !fx_chain.iter().any(|fx| fx.enabled && fx.pre_pan_crop) {
+        return None;
+    }
+    let sw = src.width() as usize;
+    let sh = src.height() as usize;
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let mut frame = Frame::new(sw, sh);
+    let raw = src.as_raw();
+    for (dst, chunk) in frame.px.iter_mut().zip(raw.as_chunks::<4>().0) {
+        *dst = [
+            chunk[0] as f32 / 255.0,
+            chunk[1] as f32 / 255.0,
+            chunk[2] as f32 / 255.0,
+            chunk[3] as f32 / 255.0,
+        ];
+    }
+    for fx in fx_chain {
+        if fx.enabled && fx.pre_pan_crop {
+            vfx::apply(fx, &mut frame, local, fps);
+        }
+    }
+    RgbaImage::from_raw(src.width(), src.height(), frame.to_rgba8())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn event_layer_eye(
     p: &Project,
@@ -761,8 +796,15 @@ fn event_layer_eye(
         let t1 = t0 + src_fd;
         let src0 = media.video_frame_for_quality(m, t0, w as u32, h as u32, opts.prefer_proxy)?;
         let eye0 = extract_stereo_eye(&src0, &e.stereo_3d, eye);
-        let f0 = draw_source_ex(
+        let pre0 = apply_pre_pan_crop_fx(
             eye0.as_ref().unwrap_or(&src0),
+            &e.fx,
+            local,
+            p.settings.fps,
+            opts.bypass_fx,
+        );
+        let f0 = draw_source_ex(
+            pre0.as_ref().or(eye0.as_ref()).unwrap_or(&src0),
             w,
             h,
             &key,
@@ -773,8 +815,15 @@ fn event_layer_eye(
             media.video_frame_for_quality(m, t1, w as u32, h as u32, opts.prefer_proxy)
         {
             let eye1 = extract_stereo_eye(&src1, &e.stereo_3d, eye);
-            let f1 = draw_source_ex(
+            let pre1 = apply_pre_pan_crop_fx(
                 eye1.as_ref().unwrap_or(&src1),
+                &e.fx,
+                local,
+                p.settings.fps,
+                opts.bypass_fx,
+            );
+            let f1 = draw_source_ex(
+                pre1.as_ref().or(eye1.as_ref()).unwrap_or(&src1),
                 w,
                 h,
                 &key,
@@ -792,7 +841,9 @@ fn event_layer_eye(
     } else {
         let src = media.video_frame_for_quality(m, mt, w as u32, h as u32, opts.prefer_proxy)?;
         let eye_img = extract_stereo_eye(&src, &e.stereo_3d, eye);
-        let src_ref: &RgbaImage = eye_img.as_ref().unwrap_or(&src);
+        let src_base: &RgbaImage = eye_img.as_ref().unwrap_or(&src);
+        let pre_img = apply_pre_pan_crop_fx(src_base, &e.fx, local, p.settings.fps, opts.bypass_fx);
+        let src_ref: &RgbaImage = pre_img.as_ref().unwrap_or(src_base);
         draw_source_ex(
             src_ref,
             w,
@@ -828,8 +879,12 @@ fn event_layer_eye(
             vfx::apply(fx, &mut f, mt, media_fps);
         }
     }
-    let fx_orig = (mask_apply_to_fx && e.fx.iter().any(|fx| fx.enabled)).then(|| f.clone());
+    let fx_orig = (mask_apply_to_fx && e.fx.iter().any(|fx| fx.enabled && !fx.pre_pan_crop))
+        .then(|| f.clone());
     for fx in &e.fx {
+        if fx.pre_pan_crop {
+            continue;
+        }
         if fx.enabled && fx.kind == FxKind::Stabilization {
             let vals = fx.values(local);
             let smooth_k = (vals.first().copied().unwrap_or(65.0) / 100.0).clamp(0.0, 1.0);
@@ -2594,5 +2649,62 @@ mod flicker_tests {
         let frame = render_frame(&p, &cache, Ticks::from_secs_i64(1), 64, 48);
         assert!(frame.px[24 * 64 + 32][0] > 0.9, "centro do quad preenchido");
         assert!(frame.px[0][0] < 0.05, "canto fora do quad fica preto");
+    }
+
+    #[test]
+    fn evento_fx_pre_vs_pos_pan_crop_muda_ordem_de_composicao() {
+        let make_proj = |pre_pan_crop: bool| {
+            let mut p = Project::new_default();
+            let m = MediaItem {
+                id: new_id(),
+                name: "azul".into(),
+                source: MediaSource::Generated(GenSpec::SolidColor {
+                    color: [0.05, 0.25, 0.85, 1.0],
+                }),
+                duration: Some(Ticks::from_secs_i64(4)),
+                has_video: true,
+                has_audio: false,
+                width: 64,
+                height: 48,
+                fps: Some(FrameRate::FPS_30),
+                info: String::new(),
+                proxy_path: None,
+            };
+            let mut ev = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(4));
+            // Zoom 2x centralizado no Pan/Crop: recorta as bordas do quadro de origem.
+            if let Some(k) = ev.pan_crop.keys.first_mut() {
+                k.value.size = 0.5;
+            }
+            let mut border = FxInstance::new(FxKind::Border);
+            border.pre_pan_crop = pre_pan_crop;
+            // Borda vermelha fina (10% da borda): visível na saída se Pós Pan/Crop,
+            // recortada pelo zoom 2x se Pré Pan/Crop.
+            for (i, v) in [10.0, 1.0, 0.0, 0.0, 0.0].into_iter().enumerate() {
+                if let Some(param) = border.params.get_mut(i) {
+                    param.value = v;
+                }
+            }
+            ev.fx.push(border);
+            let mut tr = Track::new(TrackKind::Video, "V1");
+            tr.events.push(ev);
+            p.media.push(m);
+            p.tracks.push(tr);
+            p
+        };
+
+        let cache = MediaCache::default();
+        let f_post = render_frame(&make_proj(false), &cache, Ticks::from_secs_i64(1), 64, 48);
+        let f_pre = render_frame(&make_proj(true), &cache, Ticks::from_secs_i64(1), 64, 48);
+
+        // Pós Pan/Crop: canto (0,0) recebe a borda vermelha
+        assert!(
+            f_post.px[0][0] > 0.8 && f_post.px[0][2] < 0.2,
+            "Pós Pan/Crop deve desenhar borda no quadro final"
+        );
+        // Pré Pan/Crop: borda de 10% no quadro de origem é removida pelo zoom 2x central
+        assert!(
+            f_pre.px[0][2] > 0.7 && f_pre.px[0][0] < 0.2,
+            "Pré Pan/Crop deve aplicar borda antes do recorte de zoom do Pan/Crop"
+        );
     }
 }

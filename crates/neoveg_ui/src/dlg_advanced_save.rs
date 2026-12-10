@@ -21,6 +21,7 @@ pub struct AdvancedSaveUiState {
     pub archive_open: bool,
     pub archive_dest: String,
     pub archive_only_used: bool,
+    pub archive_create_zip: bool,
 }
 
 fn fmt_size(bytes: u64) -> String {
@@ -389,6 +390,10 @@ fn show_archive_project_dialog(app: &mut crate::App, ctx: &egui::Context) {
                 &mut app.dlg.adv_save.archive_only_used,
                 tr(lang, "Incluir somente mídias usadas na timeline"),
             );
+            ui.checkbox(
+                &mut app.dlg.adv_save.archive_create_zip,
+                tr(lang, "Gerar também pacote .zip portátil"),
+            );
             ui.add_space(8.0);
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -427,6 +432,7 @@ fn show_archive_project_dialog(app: &mut crate::App, ctx: &egui::Context) {
             ArchiveOptions {
                 only_used_media: app.dlg.adv_save.archive_only_used,
                 overwrite: true,
+                create_zip: app.dlg.adv_save.archive_create_zip,
             },
         ) {
             Ok(rep) => {
