@@ -13,6 +13,7 @@ pub mod transcript;
 
 pub use edit::{
     generate_regions_from_transcript, remove_transcript_silences, ripple_delete_transcript_range,
+    split_dialogue_by_speaker,
 };
 pub use model_cache::{
     is_model_downloaded, models_dir, transcribe_audio_samples, SpeechConfig, WhisperModelSize,

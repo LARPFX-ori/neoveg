@@ -106,6 +106,20 @@ impl App {
                     self.exec_cmd(Some(ui.ctx()), "speech.animated_captions");
                 }
 
+                if ui
+                    .add_enabled(
+                        self.cmd_enabled("speech.split_by_speaker"),
+                        egui::Button::new(tr(lang, "Separar diálogo por locutor")),
+                    )
+                    .on_hover_text(tr(
+                        lang,
+                        "Uma trilha de áudio por locutor, com só os trechos em que ele fala",
+                    ))
+                    .clicked()
+                {
+                    self.exec_cmd(Some(ui.ctx()), "speech.split_by_speaker");
+                }
+
                 if has_transcript && ui.button(tr(lang, "Limpar")).clicked() {
                     self.checkpoint();
                     self.project.transcript = None;
