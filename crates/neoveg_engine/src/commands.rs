@@ -2658,6 +2658,32 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "speech.animated_captions",
+        label: "Legendas animadas palavra por palavra",
+        menu_path: "Inserir/Legendas animadas palavra por palavra",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: |s, _| {
+            s.project
+                .transcript
+                .as_ref()
+                .is_some_and(|t| t.segments.iter().any(|g| !g.words.is_empty()))
+        },
+        run: |s, h| {
+            s.checkpoint();
+            let n = crate::subtitles::animated_captions_from_transcript(
+                &mut s.project,
+                "Legendas animadas",
+            );
+            if n == 0 {
+                s.undo.pop();
+                return Err(tr(s.lang, "A transcrição não tem tempos por palavra.").into());
+            }
+            s.changed();
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
         id: "view.envelopes",
         label: "Mostrar envelopes",
         menu_path: "Exibir/Mostrar envelopes",
@@ -5435,6 +5461,62 @@ mod tests {
             .map(|c| c.id)
             .collect();
         assert_eq!(owners, vec!["edit.lift_range"]);
+    }
+
+    /// Legendas animadas: um evento por palavra, a frase inteira em cada um e
+    /// só a palavra falada em destaque; a palavra fica até a próxima começar.
+    #[test]
+    fn legendas_animadas_destacam_a_palavra_falada() {
+        use crate::speech::{Segment, Transcript, Word};
+        let ms = Ticks::from_millis_i64;
+        let p = Project::new_default();
+        let words: Vec<Word> = ["Olá", "", "mundo", "lindo"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Word {
+                text: t.to_string(),
+                start: ms(i as i64 * 1000),
+                end: ms(i as i64 * 1000 + 600),
+                speaker: None,
+                confidence: 1.0,
+            })
+            .collect();
+        let mut t = Transcript::new("pt");
+        t.segments.push(Segment {
+            id: 0,
+            start: ms(0),
+            end: ms(4000),
+            speaker: None,
+            text: "Olá mundo lindo".into(),
+            words,
+        });
+        let n_tracks = p.tracks.len();
+        let mut s = EditorSession::new(p);
+        let mut h = HeadlessHost;
+        assert!(!is_command_enabled("speech.animated_captions", &s, &h));
+        s.project.transcript = Some(t);
+        run_command("speech.animated_captions", &mut s, &mut h).unwrap();
+        assert_eq!(s.project.tracks.len(), n_tracks + 1);
+        let evs = &s.project.tracks[0].events;
+        let got: Vec<_> = evs
+            .iter()
+            .map(|e| {
+                let m = s.project.media.iter().find(|m| m.id == e.media_id).unwrap();
+                let MediaSource::Generated(GenSpec::Text(ts)) = &m.source else {
+                    panic!("não é texto");
+                };
+                (e.start, e.length, ts.text.clone(), ts.highlight_word)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (ms(0), ms(2000), "Olá mundo lindo".to_string(), Some(0)),
+                (ms(2000), ms(1000), "Olá mundo lindo".to_string(), Some(1)),
+                (ms(3000), ms(1000), "Olá mundo lindo".to_string(), Some(2)),
+            ]
+        );
+        assert_eq!(s.undo.len(), 1);
     }
 
     /// Lift (três pontos do Premiere/Avid): apaga o que está na seleção de

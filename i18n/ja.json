@@ -1574,6 +1574,8 @@
   "Legendas SubRip": "SubRip 字幕",
   "Legendas WebVTT": "WebVTT 字幕",
   "Legendas a partir da fala": "音声から字幕を生成",
+  "Legendas animadas palavra por palavra": "単語ごとのアニメーション字幕",
+  "A transcrição não tem tempos por palavra.": "文字起こしに単語ごとのタイミングがありません。",
   "Legendas a partir das regiões": "リージョンから字幕を作成",
   "Legendas fechadas (CC1–CC4)": "クローズドキャプション (CC1–CC4)",
   "Legendas fechadas: Desligado": "クローズドキャプション: オフ",

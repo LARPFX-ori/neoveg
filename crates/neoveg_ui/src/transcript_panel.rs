@@ -96,6 +96,16 @@ impl App {
                     self.changed();
                 }
 
+                if ui
+                    .add_enabled(
+                        has_transcript,
+                        egui::Button::new(tr(lang, "Legendas animadas palavra por palavra")),
+                    )
+                    .clicked()
+                {
+                    self.exec_cmd(Some(ui.ctx()), "speech.animated_captions");
+                }
+
                 if has_transcript && ui.button(tr(lang, "Limpar")).clicked() {
                     self.checkpoint();
                     self.project.transcript = None;
