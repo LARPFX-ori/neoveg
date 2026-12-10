@@ -1128,6 +1128,8 @@
   "Envelopes": "Envelopes",
   "Efeitos": "Effects",
   "Editar eventos": "Edit Events",
+  "Atalhos de outro editor": "Shortcuts from another editor",
+  "Atalhos de {name} aplicados.": "{name} shortcuts applied.",
   "Escopo do ripple automático": "Auto ripple scope",
   "Ripple automático: trilhas afetadas": "Auto ripple: affected tracks",
   "Ripple automático: trilhas afetadas, barramentos, marcadores e regiões": "Auto ripple: affected tracks, buses, markers and regions",

@@ -4742,6 +4742,60 @@ pub fn run_command(
 }
 
 /// Resolve o atalho efetivo de um comando considerando regravações das preferências.
+/// Conjuntos de atalhos de outros editores (como os mapas de teclado do VEGAS
+/// Pro e de outros editores): só as teclas que esses editores usam de outro
+/// jeito; o resto fica como no Neoveg.
+pub const KEYMAP_PRESETS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Premiere Pro",
+        &[
+            ("edit.split", "Ctrl+K"),
+            ("edit.redo", "Ctrl+Shift+Z"),
+            ("edit.set_in", "I"),
+            ("edit.set_out", "O"),
+            ("edit.trim_start", "Q"),
+            ("edit.trim_end", "W"),
+            ("edit.tool.normal", "V"),
+            ("timeline.zoom_in", "plus"),
+            ("timeline.zoom_out", "minus"),
+        ],
+    ),
+    (
+        "Media Composer",
+        &[
+            ("edit.set_in", "I"),
+            ("edit.set_out", "O"),
+            ("edit.lift_range", "Z"),
+            ("edit.delete_range_ripple", "X"),
+            ("edit.redo", "Ctrl+R"),
+        ],
+    ),
+];
+
+/// Trocas de atalho que aplicam a predefinição `name` sobre os padrões do
+/// Neoveg. Um comando que usava a mesma tecla fica sem atalho, para não haver
+/// duas ações na mesma tecla. `None` se o nome não existe.
+pub fn keymap_preset_overrides(name: &str) -> Option<HashMap<String, Option<String>>> {
+    let (_, keys) = KEYMAP_PRESETS.iter().find(|(n, _)| *n == name)?;
+    let mut out: HashMap<String, Option<String>> = HashMap::new();
+    let mut taken = Vec::new();
+    for (id, spec) in keys.iter() {
+        if let Some(sc) = Shortcut::parse(spec) {
+            out.insert((*id).to_string(), Some((*spec).to_string()));
+            taken.push((*id, sc));
+        }
+    }
+    for cmd in COMMANDS {
+        let Some(def) = cmd.default_shortcut else {
+            continue;
+        };
+        if taken.iter().any(|(id, sc)| *sc == def && *id != cmd.id) && !out.contains_key(cmd.id) {
+            out.insert(cmd.id.to_string(), None);
+        }
+    }
+    Some(out)
+}
+
 pub fn resolved_shortcut(
     cmd: &CommandDef,
     overrides: &HashMap<String, Option<String>>,
@@ -5335,6 +5389,52 @@ mod tests {
         );
         assert_eq!(s.redo_many(5), 2, "só refaz o que existe");
         assert!(s.project.event(ida).is_none());
+    }
+
+    /// Predefinições de atalhos de outros editores: as teclas da predefinição
+    /// valem, um comando que usava a mesma tecla fica sem atalho e nenhuma
+    /// tecla fica com dois comandos.
+    #[test]
+    fn predefinicoes_de_atalhos_sem_conflito() {
+        assert!(keymap_preset_overrides("Inexistente").is_none());
+        for (name, keys) in KEYMAP_PRESETS {
+            let ov = keymap_preset_overrides(name).unwrap();
+            for (id, spec) in keys.iter() {
+                assert!(
+                    COMMANDS.iter().any(|c| c.id == *id),
+                    "{name}: comando {id} não existe"
+                );
+                assert!(
+                    Shortcut::parse(spec).is_some(),
+                    "{name}: tecla {spec} inválida"
+                );
+                let c = COMMANDS.iter().find(|c| c.id == *id).unwrap();
+                assert_eq!(resolved_shortcut(c, &ov), Shortcut::parse(spec));
+            }
+            let mut seen = std::collections::HashMap::new();
+            for c in COMMANDS {
+                if let Some(sc) = resolved_shortcut(c, &ov) {
+                    if let Some(prev) = seen.insert(sc, c.id) {
+                        // padrões do Neoveg que já repetiam tecla não contam
+                        let base = COMMANDS.iter().find(|x| x.id == prev).unwrap();
+                        assert!(
+                            base.default_shortcut == Some(sc) && c.default_shortcut == Some(sc),
+                            "{name}: {prev} e {} na mesma tecla",
+                            c.id
+                        );
+                    }
+                }
+            }
+        }
+        // no Media Composer, Z e X saem de mudo/solo e vão para Lift/Extract
+        let ov = keymap_preset_overrides("Media Composer").unwrap();
+        let z = Shortcut::parse("Z").unwrap();
+        let owners: Vec<_> = COMMANDS
+            .iter()
+            .filter(|c| resolved_shortcut(c, &ov) == Some(z))
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(owners, vec!["edit.lift_range"]);
     }
 
     /// Lift (três pontos do Premiere/Avid): apaga o que está na seleção de

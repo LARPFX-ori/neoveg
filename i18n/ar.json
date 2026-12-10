@@ -1128,6 +1128,8 @@
   "Envelopes": "المغلفات",
   "Efeitos": "التأثيرات",
   "Editar eventos": "تحرير الأحداث",
+  "Atalhos de outro editor": "اختصارات محرر آخر",
+  "Atalhos de {name} aplicados.": "تم تطبيق اختصارات {name}.",
   "Escopo do ripple automático": "Auto ripple scope",
   "Ripple automático: trilhas afetadas": "Auto ripple: affected tracks",
   "Ripple automático: trilhas afetadas, barramentos, marcadores e regiões": "Auto ripple: affected tracks, buses, markers and regions",

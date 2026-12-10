@@ -1128,6 +1128,8 @@
   "Envelopes": "エンベロープ",
   "Efeitos": "エフェクト",
   "Editar eventos": "イベントを編集",
+  "Atalhos de outro editor": "他の編集ソフトのショートカット",
+  "Atalhos de {name} aplicados.": "{name} のショートカットを適用しました。",
   "Escopo do ripple automático": "自動リップルの範囲",
   "Ripple automático: trilhas afetadas": "自動リップル: 影響を受けるトラック",
   "Ripple automático: trilhas afetadas, barramentos, marcadores e regiões": "自動リップル: 影響を受けるトラック、バス、マーカー、リージョン",
