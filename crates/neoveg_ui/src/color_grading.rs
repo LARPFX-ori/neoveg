@@ -191,8 +191,13 @@ impl App {
         let mut remove_fx = false;
         let mut checkpoint_op = false;
 
-        // Barra superior única e enxuta estilo VEGAS Pro 2026: alvo + ativo +
-        // predefinições rápidas à esquerda, ferramentas (Escopos, Cadeia FX, Zerar, Remover) à direita.
+        let slider_view_id = egui::Id::new("cg_slider_view");
+        let mut slider_view = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<bool>(slider_view_id).unwrap_or(false));
+
+        // Barra superior limpa sem sobreposição (estilo VEGAS Pro 2026):
+        // evita `right_to_left` dentro de `horizontal_wrapped` para nunca empilhar botões.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             icons::icon_label(
@@ -212,6 +217,83 @@ impl App {
                 modified = true;
             }
             ui.separator();
+            if ui
+                .selectable_label(
+                    slider_view,
+                    if slider_view {
+                        tr(lang, "Sliders")
+                    } else {
+                        tr(lang, "Rodas")
+                    },
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Alternar visualização entre Rodas de Cor e Sliders",
+                ))
+                .clicked()
+            {
+                slider_view = !slider_view;
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(slider_view_id, slider_view));
+            }
+            ui.separator();
+            if icons::small_icon_button(
+                ui,
+                Icon::ScopesWave,
+                Some(tr(lang, "Escopos")),
+                self.is_panel_open(DockTab::Scopes),
+                &self.theme,
+            )
+            .on_hover_text(tr(lang, "Abrir painel de Escopos"))
+            .clicked()
+            {
+                self.exec_cmd(Some(ui.ctx()), "view.tab.scopes");
+            }
+            if icons::small_icon_button(
+                ui,
+                Icon::FxSparkle,
+                Some(tr(lang, "Cadeia FX...")),
+                self.dlg.fx_target == Some(target),
+                &self.theme,
+            )
+            .on_hover_text(tr(lang, "Abrir cadeia completa de efeitos do alvo"))
+            .clicked()
+            {
+                self.dlg.fx_target = Some(target);
+            }
+            if icons::small_icon_button(
+                ui,
+                Icon::ResetSpin,
+                Some(tr(lang, "Zerar")),
+                false,
+                &self.theme,
+            )
+            .on_hover_text(tr(lang, "Restaurar valores neutros de cor"))
+            .clicked()
+            {
+                reset_all = true;
+            }
+            if fx_idx.is_some()
+                && icons::small_icon_button(
+                    ui,
+                    Icon::CloseX,
+                    Some(tr(lang, "Remover")),
+                    false,
+                    &self.theme,
+                )
+                .on_hover_text(tr(lang, "Remover Color Corrector da cadeia"))
+                .clicked()
+            {
+                remove_fx = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                egui::RichText::new(tr(lang, "Predefinições"))
+                    .small()
+                    .weak(),
+            );
             for preset in GRADING_PRESETS {
                 if ui.small_button(tr(lang, preset.label)).clicked() {
                     for (i, &pv) in preset.values.iter().enumerate() {
@@ -223,58 +305,6 @@ impl App {
                     modified = true;
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if fx_idx.is_some()
-                    && icons::small_icon_button(
-                        ui,
-                        Icon::CloseX,
-                        Some(tr(lang, "Remover")),
-                        false,
-                        &self.theme,
-                    )
-                    .on_hover_text(tr(lang, "Remover Color Corrector da cadeia"))
-                    .clicked()
-                {
-                    remove_fx = true;
-                }
-                if icons::small_icon_button(
-                    ui,
-                    Icon::ResetSpin,
-                    Some(tr(lang, "Zerar")),
-                    false,
-                    &self.theme,
-                )
-                .on_hover_text(tr(lang, "Restaurar valores neutros de cor"))
-                .clicked()
-                {
-                    reset_all = true;
-                }
-                if icons::small_icon_button(
-                    ui,
-                    Icon::ScopesWave,
-                    Some(tr(lang, "Escopos")),
-                    self.is_panel_open(DockTab::Scopes),
-                    &self.theme,
-                )
-                .on_hover_text(tr(lang, "Abrir painel de Escopos"))
-                .clicked()
-                {
-                    self.exec_cmd(Some(ui.ctx()), "view.tab.scopes");
-                }
-                if icons::small_icon_button(
-                    ui,
-                    Icon::FxSparkle,
-                    Some(tr(lang, "Cadeia FX...")),
-                    self.dlg.fx_target == Some(target),
-                    &self.theme,
-                )
-                .on_hover_text(tr(lang, "Abrir cadeia completa de efeitos do alvo"))
-                .clicked()
-                {
-                    self.dlg.fx_target = Some(target);
-                }
-            });
         });
         ui.separator();
 
@@ -355,100 +385,160 @@ impl App {
                 .show(ui, |ui| {
                     let avail_w = ui.available_width();
                     if active_sec.show_wheels() {
-                        // Grade 2×2 estilo VEGAS Pro 2026 para Lift, Gamma, Gain e Offset
-                        let wheel_d = if avail_w >= 460.0 {
-                            104.0_f32
-                        } else if avail_w >= 340.0 {
-                            88.0_f32
-                        } else {
-                            74.0_f32
-                        };
-                        let cols = if avail_w >= 260.0 { 2 } else { 1 };
-                        egui::Grid::new("cg_wheels_grid")
-                            .num_columns(cols)
-                            .spacing([8.0, 8.0])
-                            .show(ui, |ui| {
-                                if let Some(spec) = specs.first() {
-                                    *modified |= draw_tone_wheel(
-                                        ui,
-                                        lang,
-                                        "tone_lift",
-                                        tr(lang, "Lift (Sombras)"),
-                                        &mut vals[0],
-                                        spec.min,
-                                        spec.max,
-                                        spec.default,
-                                        Color32::from_rgb(90, 145, 225),
-                                        wheel_d,
-                                        &theme,
-                                    );
-                                }
-                                if cols == 1 {
-                                    ui.end_row();
-                                }
-                                if let Some(spec) = specs.get(1) {
-                                    *modified |= draw_tone_wheel(
-                                        ui,
-                                        lang,
-                                        "tone_gamma",
-                                        tr(lang, "Gamma (Médios)"),
-                                        &mut vals[1],
-                                        spec.min,
-                                        spec.max,
-                                        spec.default,
-                                        Color32::from_rgb(95, 200, 145),
-                                        wheel_d,
-                                        &theme,
-                                    );
-                                }
-                                ui.end_row();
-                                if let Some(spec) = specs.get(2) {
-                                    *modified |= draw_tone_wheel(
-                                        ui,
-                                        lang,
-                                        "tone_gain",
-                                        tr(lang, "Gain (Realces)"),
-                                        &mut vals[2],
-                                        spec.min,
-                                        spec.max,
-                                        spec.default,
-                                        Color32::from_rgb(235, 175, 80),
-                                        wheel_d,
-                                        &theme,
-                                    );
-                                }
-                                if cols == 1 {
-                                    ui.end_row();
-                                }
-                                let mut offset_lum = fx_work
-                                    .color_grade
-                                    .as_ref()
-                                    .map(|c| c.rl_offset[3])
-                                    .unwrap_or(0.0);
-                                if draw_tone_wheel(
-                                    ui,
-                                    lang,
-                                    "tone_offset",
-                                    tr(lang, "Offset"),
-                                    &mut offset_lum,
-                                    -1.0,
-                                    1.0,
-                                    0.0,
-                                    Color32::from_rgb(185, 130, 235),
-                                    wheel_d,
-                                    &theme,
-                                ) {
-                                    let cg =
-                                        fx_work.color_grade.get_or_insert_with(Default::default);
-                                    cg.rl_offset[3] = offset_lum;
-                                    cg.sanitize();
-                                    if cg.is_identity() {
-                                        fx_work.color_grade = None;
+                        if slider_view {
+                            // Modo Sliders (VEGAS Pro 2026: Toggle All Views -> Slider View)
+                            egui::Grid::new("cg_wheels_sliders_view")
+                                .num_columns(3)
+                                .spacing([8.0, 4.0])
+                                .show(ui, |ui| {
+                                    for (idx, lbl) in [
+                                        (0usize, tr(lang, "Lift (Sombras)")),
+                                        (1usize, tr(lang, "Gamma (Médios)")),
+                                        (2usize, tr(lang, "Gain (Realces)")),
+                                    ] {
+                                        if let (Some(spec), Some(val)) =
+                                            (specs.get(idx), vals.get_mut(idx))
+                                        {
+                                            ui.label(lbl);
+                                            *modified |= ui
+                                                .add(
+                                                    egui::Slider::new(val, spec.min..=spec.max)
+                                                        .fixed_decimals(3),
+                                                )
+                                                .changed();
+                                            if ui.small_button(tr(lang, "Padrão")).clicked() {
+                                                *val = spec.default;
+                                                *modified = true;
+                                            }
+                                            ui.end_row();
+                                        }
                                     }
-                                    *modified = true;
-                                }
-                                ui.end_row();
-                            });
+                                    let mut offset_lum = fx_work
+                                        .color_grade
+                                        .as_ref()
+                                        .map(|c| c.rl_offset[3])
+                                        .unwrap_or(0.0);
+                                    ui.label(tr(lang, "Offset"));
+                                    let mut off_changed = ui
+                                        .add(
+                                            egui::Slider::new(&mut offset_lum, -1.0..=1.0)
+                                                .fixed_decimals(3),
+                                        )
+                                        .changed();
+                                    if ui.small_button(tr(lang, "Padrão")).clicked() {
+                                        offset_lum = 0.0;
+                                        off_changed = true;
+                                    }
+                                    ui.end_row();
+                                    if off_changed {
+                                        let cg = fx_work
+                                            .color_grade
+                                            .get_or_insert_with(Default::default);
+                                        cg.rl_offset[3] = offset_lum;
+                                        cg.sanitize();
+                                        if cg.is_identity() {
+                                            fx_work.color_grade = None;
+                                        }
+                                        *modified = true;
+                                    }
+                                });
+                        } else {
+                            // Grade 2×2 estilo VEGAS Pro 2026 para Lift, Gamma, Gain e Offset
+                            let wheel_d = if avail_w >= 460.0 {
+                                104.0_f32
+                            } else if avail_w >= 340.0 {
+                                88.0_f32
+                            } else {
+                                74.0_f32
+                            };
+                            let cols = if avail_w >= 260.0 { 2 } else { 1 };
+                            egui::Grid::new("cg_wheels_grid")
+                                .num_columns(cols)
+                                .spacing([8.0, 8.0])
+                                .show(ui, |ui| {
+                                    if let Some(spec) = specs.first() {
+                                        *modified |= draw_tone_wheel(
+                                            ui,
+                                            lang,
+                                            "tone_lift",
+                                            tr(lang, "Lift (Sombras)"),
+                                            &mut vals[0],
+                                            spec.min,
+                                            spec.max,
+                                            spec.default,
+                                            Color32::from_rgb(90, 145, 225),
+                                            wheel_d,
+                                            &theme,
+                                        );
+                                    }
+                                    if cols == 1 {
+                                        ui.end_row();
+                                    }
+                                    if let Some(spec) = specs.get(1) {
+                                        *modified |= draw_tone_wheel(
+                                            ui,
+                                            lang,
+                                            "tone_gamma",
+                                            tr(lang, "Gamma (Médios)"),
+                                            &mut vals[1],
+                                            spec.min,
+                                            spec.max,
+                                            spec.default,
+                                            Color32::from_rgb(95, 200, 145),
+                                            wheel_d,
+                                            &theme,
+                                        );
+                                    }
+                                    ui.end_row();
+                                    if let Some(spec) = specs.get(2) {
+                                        *modified |= draw_tone_wheel(
+                                            ui,
+                                            lang,
+                                            "tone_gain",
+                                            tr(lang, "Gain (Realces)"),
+                                            &mut vals[2],
+                                            spec.min,
+                                            spec.max,
+                                            spec.default,
+                                            Color32::from_rgb(235, 175, 80),
+                                            wheel_d,
+                                            &theme,
+                                        );
+                                    }
+                                    if cols == 1 {
+                                        ui.end_row();
+                                    }
+                                    let mut offset_lum = fx_work
+                                        .color_grade
+                                        .as_ref()
+                                        .map(|c| c.rl_offset[3])
+                                        .unwrap_or(0.0);
+                                    if draw_tone_wheel(
+                                        ui,
+                                        lang,
+                                        "tone_offset",
+                                        tr(lang, "Offset"),
+                                        &mut offset_lum,
+                                        -1.0,
+                                        1.0,
+                                        0.0,
+                                        Color32::from_rgb(185, 130, 235),
+                                        wheel_d,
+                                        &theme,
+                                    ) {
+                                        let cg = fx_work
+                                            .color_grade
+                                            .get_or_insert_with(Default::default);
+                                        cg.rl_offset[3] = offset_lum;
+                                        cg.sanitize();
+                                        if cg.is_identity() {
+                                            fx_work.color_grade = None;
+                                        }
+                                        *modified = true;
+                                    }
+                                    ui.end_row();
+                                });
+                        }
 
                         ui.add_space(6.0);
                         ui.horizontal_top(|ui| {

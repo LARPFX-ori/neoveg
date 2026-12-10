@@ -371,6 +371,8 @@ pub struct App {
     pub(crate) scopes_config: neoveg_engine::scopes::ScopeConfig,
     /// Modo de exibição dos Escopos de Vídeo (Todos 2×2 ou escopo individual, p. 61).
     pub(crate) scopes_layout: crate::panels::ScopeViewLayout,
+    /// Atualizar Escopos de Vídeo continuamente durante a reprodução (VEGAS Pro).
+    pub(crate) scopes_update_while_playing: bool,
     pub tl: TimelineState,
     pub dock_tab: DockTab,
     pub detached_tabs: HashSet<DockTab>,
@@ -1137,6 +1139,7 @@ impl App {
             scopes_hist_stats: (0.0, 0.0),
             scopes_config: neoveg_engine::scopes::ScopeConfig::default(),
             scopes_layout: crate::panels::ScopeViewLayout::default(),
+            scopes_update_while_playing: true,
             tl: TimelineState::default(),
             dock_tab: initial_layout.active_panel(),
             dlg: Dialogs::default(),
@@ -3281,8 +3284,9 @@ impl App {
         let s = self.opts.preview_quality.scale();
         let w = ((self.project.settings.width as f32 * s) as usize).max(16);
         let h = ((self.project.settings.height as f32 * s) as usize).max(16);
-        let scopes =
-            self.is_panel_open(DockTab::Scopes) || self.is_panel_open(DockTab::ColorGrading);
+        let scopes = (self.is_panel_open(DockTab::Scopes)
+            || self.is_panel_open(DockTab::ColorGrading))
+            && (self.scopes_update_while_playing || !self.is_playing());
         let prefer_proxy = self.opts.preview_quality.prefer_proxy();
         let split_mode = self.opts.preview_split_mode;
         let mute_video = self.opts.preview_mute_video;

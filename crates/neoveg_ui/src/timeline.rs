@@ -34,8 +34,8 @@ const TRACK_FOOTER_H: f32 = 26.0;
 const STATUS_BAR_H: f32 = 20.0;
 const BOTTOM_BARS_H: f32 = TRACK_FOOTER_H + STATUS_BAR_H;
 const EDGE_PX: f32 = 5.0;
-const DOC_TAB_H: f32 = 20.0;
-const SEQ_TAB_H: f32 = 20.0;
+const DOC_TAB_H: f32 = 17.0;
+const SEQ_TAB_H: f32 = 17.0;
 /// Recuo vertical do título do evento abaixo da linha de opacidade/ganho no topo.
 const EVENT_TITLE_TOP_PAD: f32 = 5.5;
 
@@ -8445,9 +8445,9 @@ impl App {
                         };
                         let center_col = col.gamma_multiply(0.45);
                         // como no VEGAS: fonte estéreo mostra L em cima e R embaixo,
-                        // cada um com sua linha central; evento baixo ou mono, um traço só
+                        // cada um com sua linha central; evento muito baixo ou mono, um traço só
                         let chans: Vec<(WaveChannel, Rect)> =
-                            if !a.mono_source && content.height() >= 30.0 {
+                            if !a.mono_source && content.height() >= 22.0 {
                                 let my = content.center().y;
                                 vec![
                                     (
@@ -8475,7 +8475,14 @@ impl App {
                         };
                         let stroke = Stroke::new(1.0_f32, col);
                         let curve = Stroke::new(1.2_f32, col);
-                        let mut shapes = Vec::with_capacity(vis.width() as usize * chans.len() + 4);
+                        let mut shapes = Vec::with_capacity(vis.width() as usize * chans.len() + 6);
+                        if chans.len() == 2 {
+                            let div_y = content.center().y;
+                            shapes.push(Shape::line_segment(
+                                [pos2(vis.left(), div_y), pos2(vis.right(), div_y)],
+                                Stroke::new(1.0_f32, Color32::from_black_alpha(75)),
+                            ));
+                        }
                         for (ch, cr) in &chans {
                             let (ya, yb) = (cr.top().min(cr.bottom()), cr.top().max(cr.bottom()));
                             let mid = cr.center().y;

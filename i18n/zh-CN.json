@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "Sliders": "滑块",
+  "Rodas": "色轮",
+  "Alternar visualização entre Rodas de Cor e Sliders": "在色轮和滑块视图之间切换",
+  "Mover livremente em X e Y": "在 X 和 Y 方向自由移动",
+  "Mover somente na horizontal (X)": "仅水平移动 (X)",
+  "Mover somente na vertical (Y)": "仅垂直移动 (Y)",
+  "Atualizar na reprodução": "播放时更新",
+  "Atualiza os Escopos de Vídeo continuamente durante a reprodução (desligue para priorizar FPS)": "播放期间持续更新视频示波器（关闭以优先保证帧率）"
 }

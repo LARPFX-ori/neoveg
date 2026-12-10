@@ -4490,12 +4490,17 @@ impl App {
         }
         let sr_s = self.project.settings.sample_rate.to_string();
         let bits_s = self.project.settings.audio_bit_depth.to_string();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(
-                egui::RichText::new(tr_args(
-                    lang,
-                    "{sr} Hz; {bits} bits",
+        // Barra superior do Console de Mixagem sempre em 1 linha compacta (com rolagem horizontal se estreita)
+        egui::ScrollArea::horizontal()
+            .id_salt("mixer_tb_scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        egui::RichText::new(tr_args(
+                            lang,
+                            "{sr} Hz; {bits} bits",
                     &[("sr", &sr_s), ("bits", &bits_s)],
                 ))
                 .small()
@@ -4593,7 +4598,8 @@ impl App {
                 let ctx = ui.ctx().clone();
                 self.exec_cmd(Some(&ctx), "options.bypass_all_audio_fx");
             }
-        });
+                });
+            });
         ui.separator();
 
         // Remove IDs obsoletos de canais ocultos
@@ -5973,22 +5979,46 @@ impl App {
                         pos2(rect.left() + 2.0, rect.bottom() - 1.0 - fill_h),
                         pos2(rect.left() + 13.0, rect.bottom() - 1.0),
                     );
-                    let bar_col = if self.theme.high_contrast {
-                        meter_col(val, ref_db)
-                    } else if is_tp {
-                        if val > ref_db {
-                            self.theme.offline_fg
-                        } else if val > ref_db - 3.0 {
-                            Color32::from_rgb(235, 210, 45)
-                        } else {
-                            Color32::from_rgb(45, 210, 75)
-                        }
-                    } else if val > ref_db + 0.5 {
-                        Color32::from_rgb(205, 90, 240)
+                    if self.theme.high_contrast {
+                        p.rect_filled(fr, 1.0, meter_col(val, ref_db));
                     } else {
-                        Color32::from_rgb(45, 215, 235)
-                    };
-                    p.rect_filled(fr, 1.0, bar_col);
+                        // Gradiente vertical multi-faixas fiel ao Loudness Meters do VEGAS Pro 2026:
+                        // M/S/I/LRA em ciano → azul → magenta; True Peak em verde → amarelo → vermelho.
+                        let segs = 12usize;
+                        let sh = fr.height() / segs as f32;
+                        for si in 0..segs {
+                            let y1 = fr.bottom() - si as f32 * sh;
+                            let y0 = (y1 - sh).max(fr.top());
+                            let t = ((rect.bottom() - 1.0 - (y0 + y1) * 0.5)
+                                / (rect.height() - 2.0).max(1.0))
+                            .clamp(0.0, 1.0);
+                            let seg_col = if is_tp {
+                                if t > 0.88 {
+                                    self.theme.offline_fg
+                                } else if t > 0.72 {
+                                    Color32::from_rgb(235, 210, 45)
+                                } else {
+                                    Color32::from_rgb(45, 210, 75)
+                                }
+                            } else if t > 0.78 {
+                                Color32::from_rgb(205, 85, 240)
+                            } else if t > 0.55 {
+                                let k = (t - 0.55) / 0.23;
+                                Color32::from_rgb(
+                                    (45.0 + 160.0 * k) as u8,
+                                    (215.0 - 130.0 * k) as u8,
+                                    240,
+                                )
+                            } else {
+                                Color32::from_rgb(45, 215, 235)
+                            };
+                            p.rect_filled(
+                                Rect::from_min_max(pos2(fr.left(), y0), pos2(fr.right(), y1)),
+                                0.0,
+                                seg_col,
+                            );
+                        }
+                    }
                 }
                 let ref_y = rect.bottom()
                     - 1.0
@@ -6328,6 +6358,15 @@ impl App {
                         }
                     }
                 });
+            ui.separator();
+            ui.checkbox(
+                &mut self.scopes_update_while_playing,
+                tr(lang, "Atualizar na reprodução"),
+            )
+            .on_hover_text(tr(
+                lang,
+                "Atualiza os Escopos de Vídeo continuamente durante a reprodução (desligue para priorizar FPS)",
+            ));
         });
 
         ui.separator();
