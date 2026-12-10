@@ -100,6 +100,31 @@ impl Transcript {
         out
     }
 
+    /// Trechos `(início, fim)` onde a frase aparece, palavra a palavra e em
+    /// sequência (PhraseFind do Avid). Ignora maiúsculas e pontuação.
+    pub fn find_phrase(&self, query: &str) -> Vec<(Ticks, Ticks)> {
+        let q: Vec<String> = query
+            .split_whitespace()
+            .map(norm_word)
+            .filter(|w| !w.is_empty())
+            .take(64)
+            .collect();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let words: Vec<(String, Ticks, Ticks)> = self
+            .words()
+            .into_iter()
+            .map(|w| (norm_word(&w.text), w.start, w.end))
+            .filter(|(t, ..)| !t.is_empty())
+            .collect();
+        words
+            .windows(q.len())
+            .filter(|win| win.iter().zip(&q).all(|(w, q)| w.0 == *q))
+            .filter_map(|win| Some((win.first()?.1, win.last()?.2)))
+            .collect()
+    }
+
     /// Total de palavras na transcrição.
     pub fn word_count(&self) -> usize {
         self.segments.iter().map(|s| s.words.len()).sum()
@@ -226,4 +251,65 @@ impl Transcript {
         self.segments
             .retain(|s| !s.words.is_empty() || s.duration() > Ticks::ZERO);
     }
+}
+
+fn norm_word(w: &str) -> String {
+    w.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Um resultado da busca por frase no projeto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhraseHit {
+    /// Sequência onde está a frase; `None` = a sequência aberta.
+    pub sequence: Option<crate::model::Id>,
+    pub sequence_name: String,
+    pub start: Ticks,
+    pub end: Ticks,
+    /// O segmento inteiro, para mostrar a frase no contexto.
+    pub context: String,
+}
+
+/// Busca a frase nas transcrições de todas as sequências do projeto: a aberta
+/// primeiro, depois as outras. No máximo `limit` resultados.
+pub fn search_project(p: &crate::model::Project, query: &str, limit: usize) -> Vec<PhraseHit> {
+    let open_name = p.active_sequence_name.clone().unwrap_or_default();
+    let mut sources: Vec<(Option<crate::model::Id>, String, &Transcript)> = Vec::new();
+    if let Some(t) = &p.transcript {
+        sources.push((None, open_name, t));
+    }
+    for s in &p.sequences {
+        if Some(s.id) == p.active_sequence_id {
+            continue;
+        }
+        if let Some(t) = &s.transcript {
+            sources.push((Some(s.id), s.name.clone(), t));
+        }
+    }
+    let mut out = Vec::new();
+    for (seq, name, t) in sources {
+        for (start, end) in t.find_phrase(query) {
+            let context = t
+                .segments
+                .iter()
+                .find(|s| {
+                    s.start <= start && start < s.end.max(s.start + Ticks::from_millis_i64(1))
+                })
+                .map(|s| s.text.trim().to_string())
+                .unwrap_or_default();
+            out.push(PhraseHit {
+                sequence: seq,
+                sequence_name: name.clone(),
+                start,
+                end,
+                context,
+            });
+            if out.len() >= limit {
+                return out;
+            }
+        }
+    }
+    out
 }

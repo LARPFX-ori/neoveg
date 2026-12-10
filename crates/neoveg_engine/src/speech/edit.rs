@@ -115,3 +115,73 @@ pub fn generate_regions_from_transcript(session: &mut EditorSession) -> usize {
     session.changed();
     created
 }
+
+/// Separa o diálogo por locutor (DaVinci Resolve 20 e Media Composer): para
+/// cada locutor da transcrição cria uma trilha de áudio com os pedaços das
+/// trilhas de áudio em que ele fala, e silencia as trilhas de origem para não
+/// tocar em dobro. Nada é apagado; um passo de desfazer. Devolve quantos
+/// pedaços criou.
+pub fn split_dialogue_by_speaker(session: &mut EditorSession) -> usize {
+    use crate::model::{new_id, Fade, Track, TrackKind};
+    let Some(tr) = session.project.transcript.as_ref() else {
+        return 0;
+    };
+    let spans: Vec<(u32, Ticks, Ticks)> = tr
+        .segments
+        .iter()
+        .filter_map(|s| Some((s.speaker?, s.start, s.end)))
+        .filter(|(_, a, b)| b > a)
+        .collect();
+    let sources: Vec<usize> = session
+        .project
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind == TrackKind::Audio && !t.mute && !t.events.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    let mut by_speaker: std::collections::BTreeMap<u32, Track> = Default::default();
+    let mut used = vec![];
+    for &(spk, a, b) in &spans {
+        for &ti in &sources {
+            let Some(src) = session.project.tracks.get(ti) else {
+                continue;
+            };
+            for e in src.events.iter().filter(|e| e.start < b && e.end() > a) {
+                let start = e.start.max(a);
+                let end = e.end().min(b);
+                let mut piece = e.clone();
+                piece.id = new_id();
+                piece.shift_offsets(e.rate.scale_ticks(start - e.start));
+                piece.start = start;
+                piece.length = end - start;
+                piece.fade_in = Fade::default();
+                piece.fade_out = Fade::default();
+                by_speaker
+                    .entry(spk)
+                    .or_insert_with(|| {
+                        Track::new(TrackKind::Audio, &format!("Locutor {}", spk + 1))
+                    })
+                    .events
+                    .push(piece);
+                used.push(ti);
+            }
+        }
+    }
+    let n: usize = by_speaker.values().map(|t| t.events.len()).sum();
+    if n == 0 {
+        return 0;
+    }
+    session.checkpoint();
+    for ti in used {
+        if let Some(t) = session.project.tracks.get_mut(ti) {
+            t.mute = true;
+        }
+    }
+    for (_, mut t) in by_speaker {
+        t.events.sort_by_key(|e| (e.start, e.id));
+        session.project.tracks.push(t);
+    }
+    session.changed();
+    n
+}

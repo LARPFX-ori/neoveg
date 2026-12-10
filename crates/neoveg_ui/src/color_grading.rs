@@ -326,7 +326,11 @@ impl App {
             .as_ref()
             .is_some_and(|c| c.lut_path.is_some());
         let curves_active = fx_work.color_grade.as_ref().is_some_and(|c| {
-            !c.master.is_empty() || !c.red.is_empty() || !c.green.is_empty() || !c.blue.is_empty()
+            !c.master.is_empty()
+                || !c.red.is_empty()
+                || !c.green.is_empty()
+                || !c.blue.is_empty()
+                || !c.luma_sat.is_empty()
         });
         let hsl_active = fx_work.color_grade.as_ref().is_some_and(|c| {
             c.hsl_bands
@@ -1896,6 +1900,7 @@ fn draw_rgb_curves_panel(
             cg.red.clear();
             cg.green.clear();
             cg.blue.clear();
+            cg.luma_sat.clear();
             changed = true;
             ckpt = true;
         }
@@ -1909,6 +1914,7 @@ fn draw_rgb_curves_panel(
         (1, tr(lang, "Vermelho"), Color32::from_rgb(235, 95, 95)),
         (2, tr(lang, "Verde"), Color32::from_rgb(95, 220, 120)),
         (3, tr(lang, "Azul"), Color32::from_rgb(95, 165, 240)),
+        (4, tr(lang, "Luminância × Saturação"), theme.accent),
     ];
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1927,6 +1933,7 @@ fn draw_rgb_curves_panel(
                 1 => cg.red.clear(),
                 2 => cg.green.clear(),
                 3 => cg.blue.clear(),
+                4 => cg.luma_sat.clear(),
                 _ => cg.master.clear(),
             }
             changed = true;
@@ -1952,6 +1959,8 @@ fn draw_rgb_curves_panel(
             (cg.red.clone(), channels[1].2),
             (cg.green.clone(), channels[2].2),
         ],
+        // eixo diferente (brilho × saturação): as curvas RGB não se sobrepõem
+        4 => Default::default(),
         _ => [
             (cg.red.clone(), channels[1].2),
             (cg.green.clone(), channels[2].2),
@@ -1967,9 +1976,15 @@ fn draw_rgb_curves_panel(
         1 => &mut cg.red,
         2 => &mut cg.green,
         3 => &mut cg.blue,
+        4 => &mut cg.luma_sat,
         _ => &mut cg.master,
     };
-    if draw_rgb_curve_editor(ui, lang, curve_pts, line_col, &ghosts, theme) {
+    let neutral = if active_ch == 4 {
+        ColorGradeCurves::default_luma_sat()
+    } else {
+        ColorGradeCurves::default_curve()
+    };
+    if draw_rgb_curve_editor(ui, lang, curve_pts, &neutral, line_col, &ghosts, theme) {
         changed = true;
     }
     (changed, ckpt)
@@ -2198,6 +2213,7 @@ fn draw_rgb_curve_editor(
     ui: &mut egui::Ui,
     lang: Language,
     pts: &mut Vec<[f32; 2]>,
+    neutral: &[[f32; 2]],
     line_col: Color32,
     ghosts: &[(Vec<[f32; 2]>, Color32)],
     theme: &ThemeColors,
@@ -2221,10 +2237,16 @@ fn draw_rgb_curve_editor(
         painter.line_segment([pos2(gx, rect.top()), pos2(gx, rect.bottom())], grid_stroke);
         painter.line_segment([pos2(rect.left(), gy), pos2(rect.right(), gy)], grid_stroke);
     }
-    painter.line_segment(
-        [rect.left_bottom(), rect.right_top()],
-        Stroke::new(1.0_f32, theme.border.gamma_multiply(0.7)),
-    );
+    let ref_stroke = Stroke::new(1.0_f32, theme.border.gamma_multiply(0.7));
+    if let (Some(a), Some(b)) = (neutral.first(), neutral.last()) {
+        let at = |p: &[f32; 2]| {
+            pos2(
+                rect.left() + p[0] * rect.width(),
+                rect.bottom() - p[1] * rect.height(),
+            )
+        };
+        painter.line_segment([at(a), at(b)], ref_stroke);
+    }
 
     let drag_id = ui.id().with("cg_curve_drag_idx");
     let mut changed = false;
@@ -2244,7 +2266,7 @@ fn draw_rgb_curve_editor(
     if resp.drag_started() {
         if let Some(pos) = resp.interact_pointer_pos() {
             if pts.is_empty() {
-                *pts = ColorGradeCurves::default_curve();
+                *pts = neutral.to_vec();
             }
             let hit = pts
                 .iter()
@@ -2325,14 +2347,18 @@ fn draw_rgb_curve_editor(
     let mut sampled = Vec::with_capacity(33);
     for s in 0..=32 {
         let x = s as f32 / 32.0;
-        let y = ColorGradeCurves::eval_curve(pts, x);
+        let y = if pts.is_empty() {
+            ColorGradeCurves::eval_curve(neutral, x)
+        } else {
+            ColorGradeCurves::eval_curve(pts, x)
+        };
         sampled.push(to_screen(x, y));
     }
     for w in sampled.windows(2) {
         painter.line_segment([w[0], w[1]], Stroke::new(1.8_f32, line_col));
     }
     let display_pts = if pts.is_empty() {
-        vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]]
+        neutral.to_vec()
     } else {
         pts.clone()
     };

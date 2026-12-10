@@ -136,6 +136,8 @@ pub enum FxState {
         pos: usize,
         phase: f32,
     },
+    /// Notches em cascata: `[x1, x2, y1, y2]` por filtro e canal (L, R, L, R...).
+    Notches(Vec<[f32; 4]>),
 }
 
 impl FxState {
@@ -155,6 +157,7 @@ impl FxState {
                 buf: vec![0.0; (sr as usize * 2 + 16) * 2],
                 pos: 0,
             },
+            FxKind::DeHummer => FxState::Notches(vec![[0.0; 4]; 16]),
             FxKind::Chorus => FxState::Chorus {
                 buf: vec![0.0; (sr as usize / 20 + 16) * 2],
                 pos: 0,
@@ -332,6 +335,36 @@ pub fn process(fx: &FxInstance, st: &mut FxState, sr: u32, buf: &mut [f32], t: T
                 *s = x * (1.0 - mix) + y * mix;
             });
         }
+        (FxKind::DeHummer, FxState::Notches(z)) => {
+            // notch do Audio EQ Cookbook (RBJ) na fundamental e em cada harmônico
+            let base = san(v.first().copied().unwrap_or(60.0), 60.0, 40.0, 70.0);
+            let harm = san(v.get(1).copied().unwrap_or(4.0), 4.0, 1.0, 8.0).round() as usize;
+            let q = san(v.get(2).copied().unwrap_or(30.0), 30.0, 5.0, 60.0);
+            for h in 0..harm.min(z.len() / 2) {
+                let f0 = base * (h + 1) as f32;
+                if f0 >= srf * 0.45 {
+                    break;
+                }
+                let w0 = std::f32::consts::TAU * f0 / srf;
+                let (sn, cs) = w0.sin_cos();
+                let alpha = sn / (2.0 * q);
+                let a0 = 1.0 + alpha;
+                let (b0, b1, a1, a2) =
+                    (1.0 / a0, -2.0 * cs / a0, -2.0 * cs / a0, (1.0 - alpha) / a0);
+                for ch in 0..2 {
+                    let Some(s) = z.get_mut(h * 2 + ch) else {
+                        continue;
+                    };
+                    for i in 0..frames {
+                        let x = san(buf[i * 2 + ch], 0.0, -64.0, 64.0);
+                        let y = b0 * x + b1 * s[0] + b0 * s[1] - a1 * s[2] - a2 * s[3];
+                        let y = if y.is_finite() { y } else { 0.0 };
+                        *s = [x, s[0], y, s[2]];
+                        buf[i * 2 + ch] = y;
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -339,6 +372,33 @@ pub fn process(fx: &FxInstance, st: &mut FxState, sr: u32, buf: &mut [f32], t: T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O removedor de zumbido tira 60 Hz e 180 Hz e deixa 1 kHz passar.
+    #[test]
+    fn removedor_de_zumbido_corta_a_rede_e_os_harmonicos() {
+        let sr = 48_000;
+        let fx = FxInstance::new(FxKind::DeHummer);
+        let rms = |b: &[f32]| {
+            (b.iter().skip(b.len() / 2).map(|x| x * x).sum::<f32>() / (b.len() / 2) as f32).sqrt()
+        };
+        for (freq, keep) in [(60.0, false), (180.0, false), (1000.0, true)] {
+            let mut st = FxState::new(FxKind::DeHummer, sr);
+            let mut buf = sine_buf(sr, freq, sr as usize, 0.5);
+            let before = rms(&buf);
+            process(&fx, &mut st, sr, &mut buf, Ticks::ZERO);
+            let ratio = rms(&buf) / before;
+            if keep {
+                assert!(ratio > 0.95, "{freq} Hz: {ratio}");
+            } else {
+                assert!(ratio < 0.1, "{freq} Hz: {ratio}");
+            }
+        }
+        // entrada hostil não vira NaN
+        let mut st = FxState::new(FxKind::DeHummer, sr);
+        let mut buf = vec![f32::NAN, f32::INFINITY, 1e30, -1e30];
+        process(&fx, &mut st, sr, &mut buf, Ticks::ZERO);
+        assert!(buf.iter().all(|x| x.is_finite()));
+    }
 
     fn sine_buf(sr: u32, freq: f32, frames: usize, amp: f32) -> Vec<f32> {
         let mut out = vec![0.0_f32; frames * 2];
