@@ -351,6 +351,16 @@ pub struct App {
     pub(crate) preview_cc_channel: crate::preview_overlays::ClosedCaptionChannel,
     /// Projeção equiretangular 360° interativa na Prévia de Vídeo.
     pub(crate) preview_360: crate::preview_overlays::Preview360State,
+    /// Guias personalizadas puxadas das réguas da Prévia de Vídeo.
+    pub(crate) preview_guides: crate::preview_overlays::PreviewGuides,
+    /// Último quadro RGBA bruto renderizado na prévia (para conta-gotas e leitor RGB).
+    pub(crate) preview_last_rgba: Option<(usize, usize, Vec<u8>)>,
+    /// Quando ativo com Tela Dividida, compara FX dentro de uma caixa arrastável na prévia.
+    pub(crate) preview_split_box_mode: bool,
+    /// Caixa normalizada `[x0, y0, x1, y1]` da tela dividida por região.
+    pub(crate) preview_split_box: [f32; 4],
+    /// Feedback visual de encaixe (X, Y) normalizado dos controles interativos no quadro atual.
+    pub(crate) preview_snap_feedback: (Option<f32>, Option<f32>),
     /// Ponteiro vetorial personalizado escolhido para o quadro atual.
     pub(crate) active_cursor: crate::cursors::NeovegCursor,
     /// Diálogo de botões visíveis nos eventos (`Some(true)` = vídeo, `Some(false)` = áudio).
@@ -1079,6 +1089,11 @@ impl App {
             preview_channel_gray: false,
             preview_cc_channel: Default::default(),
             preview_360: Default::default(),
+            preview_guides: Default::default(),
+            preview_last_rgba: None,
+            preview_split_box_mode: false,
+            preview_split_box: [0.2, 0.2, 0.8, 0.8],
+            preview_snap_feedback: (None, None),
             active_cursor: Default::default(),
             event_buttons_dlg_video: None,
             display_fps: Default::default(),
@@ -3198,6 +3213,11 @@ impl App {
             if let Some(e) = res.error {
                 self.set_status(format!("Prévia: {e}"));
             }
+            self.preview_last_rgba = Some((
+                res.image.width() as usize,
+                res.image.height() as usize,
+                res.image.as_raw().clone(),
+            ));
             let image = self.preview_color_image(&res.image);
             if self.is_playing() {
                 self.display_fps.push(Instant::now());
@@ -3343,6 +3363,11 @@ impl App {
             {
                 let frame_idx = self.project.settings.fps.ticks_to_frame_round(t);
                 if let Some(cached) = self.ram_preview.get(self.generation, frame_idx, w, h) {
+                    self.preview_last_rgba = Some((
+                        cached.width() as usize,
+                        cached.height() as usize,
+                        cached.as_raw().clone(),
+                    ));
                     let ci = isolated_color_image(cached, channel);
                     if self.is_playing() {
                         self.display_fps.push(Instant::now());

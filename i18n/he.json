@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Seleção de região na prévia": "בחירת אזור בתצוגה המקדימה",
+  "Controles de FX na prévia": "פקדי אפקטים בתצוגה המקדימה",
+  "Encaixar nas guias e grade da prévia": "הצמדה לקווי עזר ולרשת בתצוגה",
+  "Colunas": "עמודות",
+  "Linhas": "שורות",
+  "Limpar guias da prévia": "נקה קווי עזר בתצוגה",
+  "Conta-gotas": "טפטפת צבע",
+  "Clique na Prévia de Vídeo para capturar a cor deste parâmetro": "לחץ בתצוגה המקדימה כדי לדגום צבע לפרמטר זה"
 }

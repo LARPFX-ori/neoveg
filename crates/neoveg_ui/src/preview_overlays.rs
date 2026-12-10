@@ -440,6 +440,177 @@ pub fn project_equirectangular_360(
     out
 }
 
+/// Máximo de guias personalizadas simultâneas na Prévia de Vídeo (§0.4).
+pub const MAX_PREVIEW_GUIDES: usize = 32;
+
+/// Linha-guia interativa puxada das réguas da Prévia de Vídeo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewGuide {
+    /// `true` = linha vertical (posição em X normalizado `0..=1`);
+    /// `false` = linha horizontal (posição em Y normalizado `0..=1`).
+    pub vertical: bool,
+    pub pos: f32,
+}
+
+/// Coleção limitada de guias interativas da Prévia de Vídeo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreviewGuides {
+    pub guides: Vec<PreviewGuide>,
+}
+
+impl PreviewGuides {
+    /// Adiciona uma nova guia se `pos` for finito e dentro do limite máximo.
+    pub fn add(&mut self, vertical: bool, pos: f32) -> Option<usize> {
+        if !pos.is_finite() || self.guides.len() >= MAX_PREVIEW_GUIDES {
+            return None;
+        }
+        let idx = self.guides.len();
+        self.guides.push(PreviewGuide {
+            vertical,
+            pos: pos.clamp(0.0, 1.0),
+        });
+        Some(idx)
+    }
+
+    /// Move uma guia existente para `pos` (ignora índices inválidos ou não finitos).
+    pub fn move_guide(&mut self, idx: usize, pos: f32) {
+        if !pos.is_finite() {
+            return;
+        }
+        if let Some(g) = self.guides.get_mut(idx) {
+            g.pos = pos.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Remove uma guia pelo índice, sem pânico se fora de faixa.
+    pub fn remove(&mut self, idx: usize) {
+        if idx < self.guides.len() {
+            self.guides.remove(idx);
+        }
+    }
+
+    /// Limpa todas as guias personalizadas.
+    pub fn clear(&mut self) {
+        self.guides.clear();
+    }
+}
+
+/// Resultado de encaixe (*snap*) de um ponto normalizado `0..=1` na Prévia.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapResult {
+    pub pos: [f32; 2],
+    /// Coordenada X normalizada onde houve encaixe (para desenhar linha de destaque).
+    pub snap_x: Option<f32>,
+    /// Coordenada Y normalizada onde houve encaixe (para desenhar linha de destaque).
+    pub snap_y: Option<f32>,
+}
+
+/// Encaixa um ponto normalizado `(nx, ny)` nas guias personalizadas, no centro
+/// `(0.5, 0.5)` e nas divisões da grade da prévia, respeitando tolerâncias em
+/// coordenadas normalizadas. Entradas não finitas retornam sem alteração.
+pub fn snap_point_in_frame(
+    norm: [f32; 2],
+    guides: &[PreviewGuide],
+    grid: Option<(u8, u8)>,
+    center: bool,
+    tol_x: f32,
+    tol_y: f32,
+) -> SnapResult {
+    if !norm[0].is_finite()
+        || !norm[1].is_finite()
+        || !tol_x.is_finite()
+        || !tol_y.is_finite()
+        || tol_x <= 0.0
+        || tol_y <= 0.0
+    {
+        return SnapResult {
+            pos: norm,
+            snap_x: None,
+            snap_y: None,
+        };
+    }
+
+    let mut best_x: Option<(f32, f32)> = None;
+    let mut best_y: Option<(f32, f32)> = None;
+    let consider = |target: f32, val: f32, tol: f32, best: &mut Option<(f32, f32)>| {
+        let d = (val - target).abs();
+        if d <= tol && best.is_none_or(|(bd, _)| d < bd) {
+            *best = Some((d, target));
+        }
+    };
+
+    for g in guides {
+        if !g.pos.is_finite() {
+            continue;
+        }
+        if g.vertical {
+            consider(g.pos, norm[0], tol_x, &mut best_x);
+        } else {
+            consider(g.pos, norm[1], tol_y, &mut best_y);
+        }
+    }
+    if center {
+        consider(0.5, norm[0], tol_x, &mut best_x);
+        consider(0.5, norm[1], tol_y, &mut best_y);
+    }
+    if let Some((grid_v, grid_h)) = grid {
+        for f in grid_fractions(grid_v) {
+            consider(f, norm[0], tol_x, &mut best_x);
+        }
+        for f in grid_fractions(grid_h) {
+            consider(f, norm[1], tol_y, &mut best_y);
+        }
+    }
+
+    SnapResult {
+        pos: [
+            best_x.map_or(norm[0], |(_, t)| t),
+            best_y.map_or(norm[1], |(_, t)| t),
+        ],
+        snap_x: best_x.map(|(_, t)| t),
+        snap_y: best_y.map(|(_, t)| t),
+    }
+}
+
+/// Amostra um pixel RGBA em coordenadas normalizadas `0..=1` de um buffer
+/// `[r, g, b, a, ...]`. Retorna `None` para dimensões/coordenadas/buffer inválidos.
+pub fn sample_rgba_norm(w: usize, h: usize, rgba: &[u8], nx: f32, ny: f32) -> Option<[u8; 4]> {
+    if w == 0 || h == 0 || !nx.is_finite() || !ny.is_finite() {
+        return None;
+    }
+    let expected = w.checked_mul(h)?.checked_mul(4)?;
+    if rgba.len() < expected {
+        return None;
+    }
+    let px = ((nx.clamp(0.0, 1.0) * (w as f32 - 1.0)).round() as usize).min(w - 1);
+    let py = ((ny.clamp(0.0, 1.0) * (h as f32 - 1.0)).round() as usize).min(h - 1);
+    let idx = (py.checked_mul(w)?.checked_add(px)?).checked_mul(4)?;
+    let s = rgba.get(idx..idx + 4)?;
+    Some([s[0], s[1], s[2], s[3]])
+}
+
+/// Converte cor RGB normalizada `0..=1` para matiz (*Hue*) em graus `0..360`.
+pub fn rgb_to_hue_deg(r: f32, g: f32, b: f32) -> f32 {
+    if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+        return 0.0;
+    }
+    let (r, g, b) = (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    if d <= 1e-6 {
+        return 0.0;
+    }
+    let h = if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * (((b - r) / d) + 2.0)
+    } else {
+        60.0 * (((r - g) / d) + 4.0)
+    };
+    h.rem_euclid(360.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,5 +823,70 @@ mod tests {
             project_equirectangular_360(&src, 16, 8, hostil).len(),
             src.len()
         );
+    }
+
+    #[test]
+    fn guias_e_encaixe_na_previa_respeitam_limites_e_entradas_hostis() {
+        let mut pg = PreviewGuides::default();
+        assert_eq!(pg.add(true, f32::NAN), None);
+        assert_eq!(pg.add(true, 0.25), Some(0));
+        assert_eq!(pg.add(false, 0.75), Some(1));
+        pg.move_guide(0, 0.30);
+        assert!((pg.guides[0].pos - 0.30).abs() < 1e-6);
+        pg.move_guide(0, f32::INFINITY);
+        assert!((pg.guides[0].pos - 0.30).abs() < 1e-6);
+
+        // Encaixe na guia vertical e na linha central horizontal
+        let snapped =
+            snap_point_in_frame([0.305, 0.495], &pg.guides, Some((4, 4)), true, 0.02, 0.02);
+        assert_eq!(snapped.snap_x, Some(0.30));
+        assert_eq!(snapped.snap_y, Some(0.5));
+        assert!((snapped.pos[0] - 0.30).abs() < 1e-6);
+        assert!((snapped.pos[1] - 0.5).abs() < 1e-6);
+
+        // Encaixe na grade 4x4 (0.25, 0.5, 0.75)
+        let snapped_grid =
+            snap_point_in_frame([0.745, 0.255], &[], Some((4, 4)), false, 0.02, 0.02);
+        assert_eq!(snapped_grid.snap_x, Some(0.75));
+        assert_eq!(snapped_grid.snap_y, Some(0.25));
+
+        // Entradas hostis não travam
+        let bad = snap_point_in_frame([f32::NAN, 0.5], &pg.guides, Some((8, 8)), true, 0.02, 0.02);
+        assert!(bad.snap_x.is_none() && bad.snap_y.is_none());
+
+        // Limite máximo de guias
+        for _ in 0..50 {
+            let _ = pg.add(true, 0.1);
+        }
+        assert_eq!(pg.guides.len(), MAX_PREVIEW_GUIDES);
+        pg.remove(999);
+        pg.clear();
+        assert!(pg.guides.is_empty());
+    }
+
+    #[test]
+    fn amostra_rgba_e_matiz_para_conta_gotas_na_previa() {
+        // 2x2: (0,0)=vermelho, (1,0)=verde, (0,1)=azul, (1,1)=branco
+        let buf = [
+            255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        assert_eq!(
+            sample_rgba_norm(2, 2, &buf, 0.0, 0.0),
+            Some([255, 0, 0, 255])
+        );
+        assert_eq!(
+            sample_rgba_norm(2, 2, &buf, 1.0, 0.0),
+            Some([0, 255, 0, 255])
+        );
+        assert_eq!(
+            sample_rgba_norm(2, 2, &buf, 0.0, 1.0),
+            Some([0, 0, 255, 255])
+        );
+        assert_eq!(sample_rgba_norm(0, 2, &buf, 0.5, 0.5), None);
+        assert_eq!(sample_rgba_norm(2, 2, &buf, f32::NAN, 0.5), None);
+        assert!((rgb_to_hue_deg(1.0, 0.0, 0.0) - 0.0).abs() < 1e-3);
+        assert!((rgb_to_hue_deg(0.0, 1.0, 0.0) - 120.0).abs() < 1e-3);
+        assert!((rgb_to_hue_deg(0.0, 0.0, 1.0) - 240.0).abs() < 1e-3);
+        assert_eq!(rgb_to_hue_deg(f32::NAN, 0.0, 0.0), 0.0);
     }
 }

@@ -257,7 +257,13 @@ impl App {
             });
         }
         if let (Some(dg), true, Some(to)) = (drag.as_ref(), resp.dragged(), pointer) {
-            let updates = pip_drag(&dg.start, img, dg.hit, dg.from, to);
+            let mut updates = pip_drag(&dg.start, img, dg.hit, dg.from, to);
+            if dg.hit == PipHit::Inside && updates.len() == 2 {
+                let alt = ui.input(|i| i.modifiers.alt);
+                let snapped = self.snap_preview_norm(img, [updates[0].1, updates[1].1], alt);
+                updates[0].1 = snapped[0].clamp(0.0, 1.0);
+                updates[1].1 = snapped[1].clamp(0.0, 1.0);
+            }
             if !updates.is_empty() {
                 let tol = Ticks((self.project.settings.frame_dur().0 / 2).max(1));
                 if let Some(fx) = self.fx_chain_mut(target).and_then(|c| c.get_mut(slot)) {

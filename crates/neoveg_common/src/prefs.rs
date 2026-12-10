@@ -1143,6 +1143,10 @@ pub struct SafeGuidesPrefs {
     pub grid_v: u8,
     /// Réguas em pixels do projeto nas bordas da imagem.
     pub rulers: bool,
+    /// Encaixe (*snap*) dos controles interativos da prévia nas guias, grade e centro.
+    pub snap_to_guides: bool,
+    /// Exibe controles interativos de FX e texto direto sobre a Prévia de Vídeo.
+    pub fx_interacts: bool,
 }
 
 impl Default for SafeGuidesPrefs {
@@ -1158,6 +1162,8 @@ impl Default for SafeGuidesPrefs {
             grid_h: 8,
             grid_v: 8,
             rulers: false,
+            snap_to_guides: true,
+            fx_interacts: true,
         }
     }
 }

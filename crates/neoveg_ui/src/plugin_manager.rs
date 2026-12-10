@@ -638,6 +638,31 @@ type ParamsMap = Arc<Mutex<HashMap<(String, String), ParamsState>>>;
 /// Editor dos parâmetros de um efeito OFX (no diálogo de FX). Os descritores
 /// vêm do host isolado numa thread de fundo e ficam em cache por plug-in.
 /// Devolve verdadeiro quando algum valor mudou.
+/// ID de estado temporário do conta-gotas ativo na Prévia para um parâmetro
+/// de cor (`RGB`/`RGBA`) de efeito OFX de terceiros: `(fx_id, param_name)`.
+pub(crate) fn ofx_eyedropper_state_id() -> egui::Id {
+    egui::Id::new("ofx_eyedropper_param")
+}
+
+/// Retorna os descritores de parâmetros OFX já consultados em cache para `r`.
+pub(crate) fn cached_ofx_params(
+    ui: &egui::Ui,
+    r: &crate::model::OfxFxRef,
+) -> Option<Arc<Vec<OfxParamInfo>>> {
+    let cache_key = egui::Id::new("ofx_param_descriptors");
+    let map: ParamsMap = ui.data(|d| d.get_temp::<ParamsMap>(cache_key))?;
+    let k = (r.binary.clone(), r.plugin_id.clone());
+    let entry = map
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&k)
+        .cloned();
+    match entry {
+        Some(Some(Ok(infos))) => Some(infos),
+        _ => None,
+    }
+}
+
 pub(crate) fn ofx_params_editor(
     ui: &mut egui::Ui,
     lang: Language,
@@ -740,6 +765,47 @@ pub(crate) fn ofx_params_editor(
                         }
                     }
                     kind => {
+                        let is_color = matches!(kind, "RGB" | "RGBA") && vals.len() >= 3;
+                        if is_color {
+                            let c = egui::Color32::from_rgb(
+                                (vals[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                                (vals[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                                (vals[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            );
+                            let (sw, _) = ui
+                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                            ui.painter().rect_filled(sw, 2.0, c);
+                            ui.painter().rect_stroke(
+                                sw,
+                                2.0,
+                                egui::Stroke::new(1.0_f32, theme.border),
+                                egui::StrokeKind::Inside,
+                            );
+                            let eye_id = ofx_eyedropper_state_id();
+                            let active_eye: Option<(crate::model::Id, String)> =
+                                ui.data(|d| d.get_temp(eye_id));
+                            let is_active = active_eye
+                                .as_ref()
+                                .is_some_and(|(id, nm)| *id == fx.id && nm == &info.name);
+                            if ui
+                                .selectable_label(is_active, tr(lang, "Conta-gotas"))
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Clique na Prévia de Vídeo para capturar a cor deste parâmetro",
+                                ))
+                                .clicked()
+                            {
+                                if is_active {
+                                    ui.data_mut(|d| {
+                                        d.remove::<(crate::model::Id, String)>(eye_id);
+                                    });
+                                } else {
+                                    ui.data_mut(|d| {
+                                        d.insert_temp(eye_id, (fx.id, info.name.clone()));
+                                    });
+                                }
+                            }
+                        }
                         let int = kind.starts_with("Integer");
                         for v in vals.iter_mut() {
                             let mut dv =

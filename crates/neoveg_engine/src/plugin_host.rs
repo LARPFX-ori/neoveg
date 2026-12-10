@@ -45,6 +45,10 @@ pub struct OfxParamInfo {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub choices: Vec<String>,
+    /// Semântica de coordenadas OpenFX (`OfxParamPropDoubleType` sem o prefixo
+    /// `OfxParamDoubleType`, ex.: `NormalisedXY`, `XYAbsolute`).
+    #[serde(default)]
+    pub double_type: String,
 }
 
 /// Classe de efeito de áudio declarada por um módulo VST3.

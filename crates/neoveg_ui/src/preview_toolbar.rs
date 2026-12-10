@@ -608,6 +608,10 @@ impl App {
             &mut self.opts.preview_split_horizontal,
             tr(lang, "Divisão horizontal"),
         );
+        ui.checkbox(
+            &mut self.preview_split_box_mode,
+            tr(lang, "Seleção de região na prévia"),
+        );
     }
 
     /// Menu do zoom da Prévia.
