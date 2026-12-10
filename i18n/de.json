@@ -3563,5 +3563,16 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Fuß und Frames 35 mm (16 F/Fuß)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Codificação concluída": "Codierung abgeschlossen",
+  "Fechar notificação": "Benachrichtigung schließen",
+  "Mostrar notificação push no canto da tela ao concluir a renderização": "Push-Benachrichtigung in der Ecke anzeigen, wenn das Rendern abgeschlossen ist",
+  "Mostrar notificação push no canto da tela ao terminar": "Push-Benachrichtigung in der Ecke bei Abschluss anzeigen",
+  "Prévia da notificação e do som de conclusão": "Vorschau von Abschlusston und Benachrichtigung",
+  "Renderização concluída": "Rendern abgeschlossen",
+  "Renderização falhou": "Rendern fehlgeschlagen",
+  "Testar": "Testen",
+  "Tocar efeito sonoro ao concluir a renderização": "Soundeffekt abspielen, wenn das Rendern abgeschlossen ist",
+  "Tocar efeito sonoro ao terminar a renderização": "Soundeffekt nach Abschluss des Renderns abspielen",
+  "{file} ({secs} s)": "{file} ({secs} s)"
 }

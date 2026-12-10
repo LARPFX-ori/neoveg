@@ -41,6 +41,8 @@ pub struct Shared {
     pub error: Option<String>,
     /// Áudio sendo reproduzido no painel Trimmer (se ativo).
     pub trimmer_audio: Option<TrimmerAudioPlayback>,
+    /// Efeito sonoro curto da interface (ex.: conclusão de renderização) mixado na saída.
+    pub ui_chime: Option<(Vec<[f32; 2]>, usize)>,
 }
 
 /// Estado de reprodução de áudio na janela Trimmer.
@@ -244,6 +246,7 @@ impl AudioOut {
             preview_bus_gain: 1.0,
             error: None,
             trimmer_audio: None,
+            ui_chime: None,
         }));
         let mut stream = None;
         let mut mixer_thread = None;
@@ -340,6 +343,22 @@ impl AudioOut {
     pub fn set_bypass_audio_fx(&self, bypass: bool) {
         let mut s = crate::util::lock(&self.shared);
         s.mixer.bypass_fx = bypass;
+    }
+
+    /// Toca um efeito sonoro sintetizado em Rust puro ao concluir uma renderização
+    /// (`success = true` toca um arpejo harmônico ascendente; `false` toca um alerta suave descendente).
+    pub fn play_render_chime(&self, success: bool) {
+        let samples = synthesize_render_chime(self.sr, success);
+        if samples.is_empty() {
+            return;
+        }
+        {
+            let mut s = crate::util::lock(&self.shared);
+            s.ui_chime = Some((samples, 0));
+        }
+        if let Some(m) = &self.mixer_thread {
+            m.wake().unpark();
+        }
     }
 
     /// Avança o relógio quando não há dispositivo de áudio.
@@ -700,7 +719,8 @@ fn mixer_loop(shared: &Arc<Mutex<Shared>>, ring: &AudioRing, stop: &AtomicBool) 
         if last.is_some_and(|l| l != before) {
             ring.flush();
         }
-        if !before.playing && !before.trim_playing {
+        let has_chime = crate::util::lock(shared).ui_chime.is_some();
+        if !before.playing && !before.trim_playing && !has_chime {
             // parado: zera os medidores e espera o play
             let _ = crate::util::guard("mixagem de áudio", || {
                 mix_into(&mut buf, BLOCK_FRAMES, shared)
@@ -881,8 +901,78 @@ fn mix_into(buf: &mut [f32], frames: usize, shared: &Arc<Mutex<Shared>>) -> Curs
                 *v = [0.0, 0.0];
             }
         }
+        if let Some((chime, pos)) = s.ui_chime.as_mut() {
+            let avail = chime.len().saturating_sub(*pos).min(frames);
+            for (dst, &[l, r]) in buf
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .take(avail)
+                .zip(chime.get(*pos..*pos + avail).unwrap_or(&[]))
+            {
+                dst[0] = (dst[0] + l).clamp(-1.0, 1.0);
+                dst[1] = (dst[1] + r).clamp(-1.0, 1.0);
+            }
+            *pos = pos.saturating_add(avail);
+            if *pos >= chime.len() {
+                s.ui_chime = None;
+            }
+        }
         cursor_of(&s)
     }
+}
+
+/// Sintetiza em Rust puro o efeito sonoro estéreo de conclusão de renderização
+/// (sem assets externos, com alocação limitada e proteção contra taxas hostis).
+pub fn synthesize_render_chime(sample_rate: u32, success: bool) -> Vec<[f32; 2]> {
+    let sr = if sample_rate == 0 {
+        48_000
+    } else {
+        sample_rate.clamp(8_000, 192_000)
+    };
+    let sr_f = sr as f32;
+    let total_secs = if success { 0.78_f32 } else { 0.52_f32 };
+    let total_frames = ((total_secs * sr_f).round() as usize).clamp(1, 200_000);
+    let mut out = vec![[0.0_f32; 2]; total_frames];
+
+    // Notas: (início_s, duração_s, freq_hz, ganho, pan -1..1)
+    let notes: &[(f32, f32, f32, f32, f32)] = if success {
+        &[
+            (0.00, 0.38, 523.25, 0.22, -0.18), // C5
+            (0.09, 0.42, 659.25, 0.22, 0.08),  // E5
+            (0.18, 0.48, 783.99, 0.23, -0.06), // G5
+            (0.28, 0.50, 1046.50, 0.25, 0.14), // C6
+        ]
+    } else {
+        &[
+            (0.00, 0.26, 329.63, 0.24, -0.10), // E4
+            (0.16, 0.34, 246.94, 0.24, 0.10),  // B3
+        ]
+    };
+
+    let two_pi = std::f32::consts::TAU;
+    for &(start_s, dur_s, freq, gain, pan) in notes {
+        let start_i = ((start_s * sr_f) as usize).min(total_frames);
+        let len_i = ((dur_s * sr_f) as usize).min(total_frames.saturating_sub(start_i));
+        let pan_l = ((1.0 - pan) * 0.5).clamp(0.2, 0.8);
+        let pan_r = ((1.0 + pan) * 0.5).clamp(0.2, 0.8);
+        for i in 0..len_i {
+            let t = i as f32 / sr_f;
+            let attack = (t / 0.008).min(1.0);
+            let decay = (-t * 6.5).exp();
+            let env = attack * decay;
+            // Fundamental + 2º e 3º harmônicos suaves (timbre de sino elétrico limpo)
+            let wave = (two_pi * freq * t).sin()
+                + 0.28 * (two_pi * freq * 2.0 * t).sin() * (-t * 10.0).exp()
+                + 0.10 * (two_pi * freq * 3.0 * t).sin() * (-t * 15.0).exp();
+            let sample = wave * env * gain;
+            if let Some(frame) = out.get_mut(start_i + i) {
+                frame[0] = (frame[0] + sample * pan_l).clamp(-0.95, 0.95);
+                frame[1] = (frame[1] + sample * pan_r).clamp(-0.95, 0.95);
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1690,6 +1780,7 @@ mod tests {
             preview_bus_gain: 1.0,
             error: None,
             trimmer_audio: None,
+            ui_chime: None,
         }));
 
         let mid = 1001;
@@ -1906,5 +1997,34 @@ mod tests {
         let wrapped = wrap_loop_pos(i64::MAX, -100, i64::MAX - 10);
         assert!((-100..i64::MAX - 10).contains(&wrapped));
         assert_eq!(wrap_loop_pos(50, 10, 10), 50);
+    }
+
+    #[test]
+    fn efeito_sonoro_de_fim_de_render_sintetiza_estereo_valido_e_resiste_a_taxa_hostil() {
+        let ok = synthesize_render_chime(48_000, true);
+        let err = synthesize_render_chime(48_000, false);
+        assert!(ok.len() > 20_000 && ok.len() <= 200_000);
+        assert!(err.len() > 10_000 && err.len() <= 200_000);
+        assert_ne!(ok.len(), err.len());
+        let ok_peak = ok
+            .iter()
+            .flat_map(|s| s.iter().copied())
+            .fold(0.0_f32, |m, v| {
+                assert!(v.is_finite() && (-1.0..=1.0).contains(&v));
+                m.max(v.abs())
+            });
+        let err_peak = err
+            .iter()
+            .flat_map(|s| s.iter().copied())
+            .fold(0.0_f32, |m, v| {
+                assert!(v.is_finite() && (-1.0..=1.0).contains(&v));
+                m.max(v.abs())
+            });
+        assert!(ok_peak > 0.05, "som de sucesso deve ter energia audível");
+        assert!(err_peak > 0.05, "som de erro deve ter energia audível");
+
+        // Taxas hostis (0 e u32::MAX) nunca entram em pânico e ficam limitadas
+        assert!(!synthesize_render_chime(0, true).is_empty());
+        assert!(synthesize_render_chime(u32::MAX, true).len() <= 200_000);
     }
 }

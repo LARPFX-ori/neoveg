@@ -132,6 +132,8 @@ pub struct EncoderPanelState {
     pub watch_timer: f64,
     pub idle_timer: f64,
     pub persist_dirty: bool,
+    /// Sinaliza para a janela principal disparar som + notificação push ao concluir a fila.
+    pub pending_finish_notify: bool,
 }
 
 impl Default for EncoderPanelState {
@@ -159,6 +161,7 @@ impl Default for EncoderPanelState {
             watch_timer: 0.0,
             idle_timer: 0.0,
             persist_dirty: false,
+            pending_finish_notify: false,
         }
     }
 }
@@ -321,6 +324,7 @@ impl EncoderPanelState {
         } else if self.runtime.finished_chime.swap(false, Ordering::Relaxed) {
             status_msg =
                 Some(tr(lang, "Neoveg Encoder: fila de codificação concluída.").to_string());
+            self.pending_finish_notify = true;
         }
 
         // Varredura periódica das Pastas Monitoradas (Watch Folders)

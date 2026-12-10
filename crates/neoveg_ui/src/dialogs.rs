@@ -6548,6 +6548,14 @@ impl App {
                 .default_open(true)
                 .show(ui, |ui| {
                     ui.checkbox(
+                        &mut self.prefs.render_notify_sound,
+                        tr(lang, "Tocar efeito sonoro ao terminar a renderização"),
+                    );
+                    ui.checkbox(
+                        &mut self.prefs.render_notify_toast,
+                        tr(lang, "Mostrar notificação push no canto da tela ao terminar"),
+                    );
+                    ui.checkbox(
                         &mut open_folder,
                         tr(lang, "Abrir a pasta ao terminar a renderização"),
                     );
@@ -6873,6 +6881,7 @@ impl App {
         let mut reset_defaults = false;
         let mut clear_cache_now = false;
         let mut clear_recents_now = false;
+        let mut test_render_chime_now = false;
         let mut open_shortcuts = false;
         let mut apply_defaults_to_session = false;
         let mut live_layout_preview = false;
@@ -7098,6 +7107,8 @@ impl App {
                                                     live_layout_preview: &mut live_layout_preview,
                                                     clear_cache_now: &mut clear_cache_now,
                                                     clear_recents_now: &mut clear_recents_now,
+                                                    test_render_chime_now:
+                                                        &mut test_render_chime_now,
                                                     open_shortcuts: &mut open_shortcuts,
                                                     apply_defaults_to_session:
                                                         &mut apply_defaults_to_session,
@@ -7187,6 +7198,21 @@ impl App {
             } else {
                 self.set_status(tr(cur_lang, "Histórico de projetos recentes limpo."));
             }
+        }
+
+        if test_render_chime_now {
+            self.audio.play_render_chime(true);
+            let cur_lang = self.lang();
+            self.render_toast = Some(crate::render_notify::RenderToast::new(
+                tr(cur_lang, "Renderização concluída"),
+                tr(cur_lang, "Prévia da notificação e do som de conclusão"),
+                None,
+                false,
+            ));
+            crate::render_notify::send_desktop_push_notification(
+                tr(cur_lang, "Renderização concluída"),
+                tr(cur_lang, "Prévia da notificação e do som de conclusão"),
+            );
         }
 
         if open_shortcuts {
@@ -7978,6 +8004,7 @@ struct PrefsActions<'a> {
     live_layout_preview: &'a mut bool,
     clear_cache_now: &'a mut bool,
     clear_recents_now: &'a mut bool,
+    test_render_chime_now: &'a mut bool,
     open_shortcuts: &'a mut bool,
     apply_defaults_to_session: &'a mut bool,
 }
@@ -8247,6 +8274,22 @@ fn prefs_general(
         ui.checkbox(
             &mut draft.custom_cursors,
             tr(lang, "Usar ponteiros personalizados de edição"),
+        );
+        ui.horizontal(|ui| {
+            ui.checkbox(
+                &mut draft.render_notify_sound,
+                tr(lang, "Tocar efeito sonoro ao concluir a renderização"),
+            );
+            if ui.small_button(tr(lang, "Testar")).clicked() {
+                *act.test_render_chime_now = true;
+            }
+        });
+        ui.checkbox(
+            &mut draft.render_notify_toast,
+            tr(
+                lang,
+                "Mostrar notificação push no canto da tela ao concluir a renderização",
+            ),
         );
     });
 

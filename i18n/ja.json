@@ -3563,5 +3563,16 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "フィートとフレーム 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Codificação concluída": "エンコード完了",
+  "Fechar notificação": "通知を閉じる",
+  "Mostrar notificação push no canto da tela ao concluir a renderização": "レンダリング完了時に画面隅にプッシュ通知を表示",
+  "Mostrar notificação push no canto da tela ao terminar": "完了時に画面隅にプッシュ通知を表示",
+  "Prévia da notificação e do som de conclusão": "完了サウンドと通知のプレビュー",
+  "Renderização concluída": "レンダリング完了",
+  "Renderização falhou": "レンダリング失敗",
+  "Testar": "テスト",
+  "Tocar efeito sonoro ao concluir a renderização": "レンダリング完了時に効果音を再生",
+  "Tocar efeito sonoro ao terminar a renderização": "レンダリング終了時に効果音を再生",
+  "{file} ({secs} s)": "{file} ({secs} 秒)"
 }

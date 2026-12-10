@@ -1121,6 +1121,12 @@ pub struct Preferences {
     /// retornando ao ponto inicial (*Spacebar button* da Prévia de Vídeo).
     #[serde(default = "default_true")]
     pub spacebar_play_pause: bool,
+    /// Toca um efeito sonoro sintetizado ao concluir uma renderização de vídeo.
+    #[serde(default = "default_true")]
+    pub render_notify_sound: bool,
+    /// Exibe notificação push (sistema operacional e cartão no canto da tela) ao concluir a renderização.
+    #[serde(default = "default_true")]
+    pub render_notify_toast: bool,
 }
 
 /// Guias extras das áreas seguras da Prévia de Vídeo: cruz central, grade dos
@@ -1802,6 +1808,8 @@ impl Default for Preferences {
             plugin_folders: Vec::new(),
             advanced_save: AdvancedSavePrefs::default(),
             spacebar_play_pause: true,
+            render_notify_sound: true,
+            render_notify_toast: true,
         }
     }
 }

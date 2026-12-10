@@ -3563,5 +3563,16 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pés e quadros 35 mm (16 quadros/pé)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 qps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 qps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 qps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 qps)",
+  "Codificação concluída": "Codificação concluída",
+  "Fechar notificação": "Fechar notificação",
+  "Mostrar notificação push no canto da tela ao concluir a renderização": "Mostrar notificação push no canto da tela ao concluir a renderização",
+  "Mostrar notificação push no canto da tela ao terminar": "Mostrar notificação push no canto da tela ao terminar",
+  "Prévia da notificação e do som de conclusão": "Prévia da notificação e do som de conclusão",
+  "Renderização concluída": "Renderização concluída",
+  "Renderização falhou": "Renderização falhou",
+  "Testar": "Testar",
+  "Tocar efeito sonoro ao concluir a renderização": "Tocar efeito sonoro ao concluir a renderização",
+  "Tocar efeito sonoro ao terminar a renderização": "Tocar efeito sonoro ao terminar a renderização",
+  "{file} ({secs} s)": "{file} ({secs} s)"
 }
