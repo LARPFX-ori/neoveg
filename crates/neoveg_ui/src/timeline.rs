@@ -642,6 +642,12 @@ pub(crate) fn effective_ruler_grid(
     // propriedades do projeto, "SMPTE Drop" é exibido como non-drop, e as
     // marcas têm de cair nos mesmos quadros que os rótulos.
     let fmt = settings.effective_time_format(fmt);
+    // em Compassos e batidas, a régua automática marca as batidas
+    let grid = if fmt == TimeFormat::MeasuresBeats && grid == G::Auto {
+        G::Beats
+    } else {
+        grid
+    };
     let is_smpte = matches!(
         fmt,
         TimeFormat::SmpteDrop | TimeFormat::SmpteNonDrop | TimeFormat::TimeAndFrames
