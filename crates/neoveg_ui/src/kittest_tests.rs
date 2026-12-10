@@ -4106,3 +4106,41 @@ fn kittest_letras_num_painel_de_lista_nao_viram_atalho() {
     type_s(&mut harness);
     assert_eq!(count(&harness), before + 1, "na timeline o S divide");
 }
+
+#[test]
+fn kittest_aparo_seguro_alterna_opcao_e_impede_colisao() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    assert!(!harness.state().opts.safe_trim);
+
+    harness
+        .state_mut()
+        .exec_cmd(Some(&ctx), "options.safe_trim");
+    harness.run_steps(2);
+    assert!(harness.state().opts.safe_trim);
+
+    {
+        let app = harness.state_mut();
+        app.cursor = Ticks::ZERO;
+        app.insert_generated(crate::model::GenSpec::SolidColor {
+            color: [0.2, 0.5, 0.9, 1.0],
+        });
+        app.dlg.gen_editor = None;
+        app.cursor = Ticks::from_secs_i64(6);
+        app.insert_generated(crate::model::GenSpec::SolidColor {
+            color: [0.9, 0.4, 0.2, 1.0],
+        });
+        app.dlg.gen_editor = None;
+        let first_id = app.project.tracks[0].events[0].id;
+        assert!(app
+            .session
+            .trim_event_edge(first_id, false, Ticks::from_secs_i64(5)));
+        assert_eq!(
+            app.project.event(first_id).map(|e| e.end()),
+            Some(Ticks::from_secs_i64(6))
+        );
+    }
+}

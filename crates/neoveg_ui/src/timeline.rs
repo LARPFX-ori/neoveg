@@ -6535,34 +6535,10 @@ impl App {
                 let fd = self.project.settings.frame_dur();
                 let raw_edge = if is_left { a_start } else { a_start + a_len } + (t - origin_t);
                 let edge = self.snap(raw_edge, &exclude, mods.shift);
-                let mut dt = edge - if is_left { a_start } else { a_start + a_len };
-                // limites para todos os eventos do grupo
-                for &(id, st, len, off) in &orig {
-                    let Some(e) = self.project.event(id) else {
-                        continue;
-                    };
-                    let dur = self.project.media(e.media_id).and_then(|m| m.duration);
-                    let rate = e.rate;
-                    if is_left {
-                        dt = dt.min(len - fd);
-                        dt = dt.max(-st);
-                        if !e.looped && !slip && !e.reverse {
-                            if let Some(max_back) = rate.unscale_ticks(off) {
-                                dt = dt.max(-max_back);
-                            }
-                        }
-                    } else {
-                        dt = dt.max(-(len - fd));
-                        if let (Some(d), false, false) = (dur, e.looped, slip) {
-                            if !e.reverse {
-                                if let Some(avail) = rate.unscale_ticks((d - off).max(Ticks::ZERO))
-                                {
-                                    dt = dt.min((avail - len).max(-(len - fd)));
-                                }
-                            }
-                        }
-                    }
-                }
+                let raw_dt = edge - if is_left { a_start } else { a_start + a_len };
+                let dt = self
+                    .session
+                    .clamp_safe_trim_delta(&orig, is_left, slip, raw_dt);
                 let slip_all_takes = self.opts.slip_all_takes;
                 let durations: std::collections::HashMap<Id, Option<Ticks>> = self
                     .project

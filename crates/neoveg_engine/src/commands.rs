@@ -4323,6 +4323,27 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "options.safe_trim",
+        label: "Aparo seguro (evitar colisões e limites)",
+        menu_path: "Opções/Aparo seguro (evitar colisões e limites)",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: always_enabled,
+        run: |s, h| {
+            s.opts.safe_trim = !s.opts.safe_trim;
+            let msg = if s.opts.safe_trim {
+                tr(
+                    s.lang,
+                    "Aparo seguro ativado: bloqueia colisões e limites da mídia.",
+                )
+            } else {
+                tr(s.lang, "Aparo seguro desativado.")
+            };
+            s.set_status(msg);
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
         id: "options.auto_ripple_scope_tracks",
         label: "Ripple automático: trilhas afetadas",
         menu_path: "Opções/Escopo do ripple automático/Trilhas afetadas",

@@ -3563,5 +3563,8 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "フィートとフレーム 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Aparo seguro (evitar colisões e limites)": "セーフトリム（衝突と範囲超過を防止）",
+  "Aparo seguro ativado: bloqueia colisões e limites da mídia.": "セーフトリム有効: クリップ衝突とメディア境界を保護します。",
+  "Aparo seguro desativado.": "セーフトリムを無効にしました。"
 }

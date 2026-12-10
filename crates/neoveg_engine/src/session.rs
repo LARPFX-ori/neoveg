@@ -369,6 +369,10 @@ pub struct EditorOptions {
     /// leva junto os pontos de envelope e os quadros-chave da trilha no
     /// trecho dele.
     pub lock_envelopes: bool,
+    /// Aparo seguro (*Safe Trim*): impede sobreposição/colisão com eventos
+    /// adjacentes, respeita rigorosamente os limites reais da mídia (mesmo com
+    /// loop ligado) e preserva o sincronismo A/V de grupos durante o aparo.
+    pub safe_trim: bool,
 }
 
 /// Espaçamento configurável da grade vertical da régua da timeline (pp. 86, 232).
@@ -480,6 +484,7 @@ impl Default for EditorOptions {
             snap_to_all_events: true,
             show_event_headers: true,
             lock_envelopes: false,
+            safe_trim: false,
         }
     }
 }
@@ -5110,7 +5115,8 @@ impl EditorSession {
                 };
                 let min_dt = fd - left_snap.length;
                 let mut clamped_dt = delta.max(min_dt);
-                if !left_snap.looped && !left_snap.reverse {
+                let respect_media = self.opts.safe_trim || !left_snap.looped;
+                if respect_media && !left_snap.reverse {
                     if let (Some(md), Some(avail)) = (
                         left_snap.media_dur,
                         left_snap.rate.unscale_ticks(left_snap.offset),
@@ -5119,6 +5125,18 @@ impl EditorSession {
                             let max_len = (full - avail).max(fd);
                             clamped_dt = clamped_dt.min(max_len - left_snap.length);
                         }
+                    }
+                }
+                if self.opts.safe_trim && clamped_dt > Ticks::ZERO {
+                    let orig_end = left_snap.start + left_snap.length;
+                    let next_start = tr
+                        .events
+                        .iter()
+                        .filter(|other| other.id != lid && other.start >= orig_end)
+                        .map(|other| other.start)
+                        .min();
+                    if let Some(limit) = next_start {
+                        clamped_dt = clamped_dt.min((limit - orig_end).max(Ticks::ZERO));
                     }
                 }
                 if clamped_dt == Ticks::ZERO {
@@ -5159,9 +5177,21 @@ impl EditorSession {
                 if right_snap.start + clamped_dt < Ticks::ZERO {
                     clamped_dt = -right_snap.start;
                 }
-                if !right_snap.looped && !right_snap.reverse {
+                let respect_media = self.opts.safe_trim || !right_snap.looped;
+                if respect_media && !right_snap.reverse {
                     if let Some(back) = right_snap.rate.unscale_ticks(right_snap.offset) {
                         clamped_dt = clamped_dt.max(-back);
+                    }
+                }
+                if self.opts.safe_trim && clamped_dt < Ticks::ZERO {
+                    let prev_end = tr
+                        .events
+                        .iter()
+                        .filter(|other| other.id != rid && other.end() <= right_snap.start)
+                        .map(Event::end)
+                        .max();
+                    if let Some(limit) = prev_end {
+                        clamped_dt = clamped_dt.max(limit - right_snap.start);
                     }
                 }
                 if clamped_dt == Ticks::ZERO {
@@ -5194,6 +5224,158 @@ impl EditorSession {
             }
             _ => false,
         }
+    }
+
+    /// Calcula o deslocamento seguro `dt` para aparar um conjunto de eventos
+    /// (`orig`: `(id, start_inicial, length_inicial, offset_inicial)`).
+    ///
+    /// Quando `opts.safe_trim` está ativo:
+    /// - impede sobrepor ou colidir com eventos adjacentes na mesma trilha;
+    /// - respeita estritamente os limites reais de início/fim da mídia de origem
+    ///   mesmo se `event.looped` estiver ligado;
+    /// - aplica o limite mais restritivo entre todos os eventos do grupo,
+    ///   preservando o sincronismo áudio/vídeo.
+    pub fn clamp_safe_trim_delta(
+        &self,
+        orig: &[(Id, Ticks, Ticks, Ticks)],
+        is_left: bool,
+        slip: bool,
+        raw_dt: Ticks,
+    ) -> Ticks {
+        let fd = self
+            .project
+            .settings
+            .frame_dur()
+            .max(Ticks::from_millis_i64(1));
+        let group_ids: HashSet<Id> = orig.iter().map(|o| o.0).collect();
+        let safe = self.opts.safe_trim;
+        let mut dt = raw_dt;
+
+        for &(id, st, len, off) in orig {
+            let Some((ti, ei)) = self.project.find_event(id) else {
+                continue;
+            };
+            let Some(track) = self.project.tracks.get(ti) else {
+                continue;
+            };
+            let Some(e) = track.events.get(ei) else {
+                continue;
+            };
+            let dur = self.project.media(e.media_id).and_then(|m| m.duration);
+            let rate = e.rate;
+            let respect_media = safe || !e.looped;
+
+            if is_left {
+                dt = dt.min(len - fd);
+                dt = dt.max(-st);
+                if respect_media && !slip && !e.reverse {
+                    if let Some(max_back) = rate.unscale_ticks(off) {
+                        dt = dt.max(-max_back);
+                    }
+                }
+                if safe && dt < Ticks::ZERO {
+                    // Impede colisão com o evento anterior na mesma trilha.
+                    let prev_end = track
+                        .events
+                        .iter()
+                        .filter(|other| !group_ids.contains(&other.id) && other.end() <= st)
+                        .map(Event::end)
+                        .max();
+                    if let Some(limit) = prev_end {
+                        dt = dt.max(limit - st);
+                    }
+                }
+            } else {
+                dt = dt.max(-(len - fd));
+                if let (Some(d), true, false) = (dur, respect_media, slip) {
+                    if !e.reverse {
+                        if let Some(avail) = rate.unscale_ticks((d - off).max(Ticks::ZERO)) {
+                            dt = dt.min((avail - len).max(-(len - fd)));
+                        }
+                    }
+                }
+                if safe && dt > Ticks::ZERO {
+                    // Impede colisão com o próximo evento na mesma trilha.
+                    let orig_end = st + len;
+                    let next_start = track
+                        .events
+                        .iter()
+                        .filter(|other| !group_ids.contains(&other.id) && other.start >= orig_end)
+                        .map(|other| other.start)
+                        .min();
+                    if let Some(limit) = next_start {
+                        dt = dt.min((limit - orig_end).max(Ticks::ZERO));
+                    }
+                }
+            }
+        }
+        dt
+    }
+
+    /// Apara a borda esquerda (`is_left = true`) ou direita (`is_left = false`) de
+    /// `event_id` (e de seus parceiros agrupados, se o agrupamento estiver ativo)
+    /// em `delta` ticks, respeitando `opts.safe_trim`.
+    pub fn trim_event_edge(&mut self, event_id: Id, is_left: bool, delta: Ticks) -> bool {
+        if delta == Ticks::ZERO {
+            return false;
+        }
+        let Some(anchor) = self.project.event(event_id) else {
+            return false;
+        };
+        if anchor.locked {
+            return false;
+        }
+        let mut seed = HashSet::new();
+        seed.insert(event_id);
+        let ids = self.expand_groups(&seed);
+        let mut orig: Vec<(Id, Ticks, Ticks, Ticks)> = Vec::new();
+        for id in ids {
+            if let Some((ti, ei)) = self.project.find_event(id) {
+                if let Some(tr) = self.project.tracks.get(ti) {
+                    if !tr.locked {
+                        if let Some(e) = tr.events.get(ei) {
+                            if !e.locked {
+                                orig.push((e.id, e.start, e.length, e.offset));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if orig.is_empty() {
+            return false;
+        }
+        let dt = self.clamp_safe_trim_delta(&orig, is_left, false, delta);
+        if dt == Ticks::ZERO {
+            return false;
+        }
+        let fd = self
+            .project
+            .settings
+            .frame_dur()
+            .max(Ticks::from_millis_i64(1));
+        let all_tracks: Vec<usize> = (0..self.project.tracks.len()).collect();
+        let prev = crate::crossfade::overlap_pairs(&self.project.tracks);
+        self.checkpoint();
+        for &(id, st, len, off) in &orig {
+            if let Some(e) = self.project.event_mut(id) {
+                if is_left {
+                    e.start = st + dt;
+                    e.length = (len - dt).max(fd);
+                    if !e.reverse {
+                        let shift = off + e.rate.scale_ticks(dt) - e.offset;
+                        e.shift_offsets(shift);
+                    }
+                } else {
+                    e.length = (len + dt).max(fd);
+                }
+                e.fade_in.len = e.fade_in.len.min(e.length);
+                e.fade_out.len = e.fade_out.len.min(e.length - e.fade_in.len);
+            }
+        }
+        self.sync_overlap_crossfades(&all_tracks, &prev);
+        self.changed();
+        true
     }
 
     /// Alterna armar faixa de áudio para gravação (`Rec`).
@@ -8940,5 +9122,61 @@ mod tests {
         assert!(s.project.media.iter().any(|m| m.id == m1_id));
         assert!(s.project.media.iter().any(|m| m.id == m2_id));
         assert!(!s.project.media.iter().any(|m| m.id == m3_id));
+    }
+
+    #[test]
+    fn aparo_seguro_impede_colisao_respeita_midia_e_mantem_sincronismo_av() {
+        let secs = Ticks::from_secs_i64;
+        let mut p = Project::new_default();
+        let mut m = sample_media(1, 1920, 1080, Some(FrameRate::FPS_30));
+        m.duration = Some(secs(5));
+        p.media.push(m.clone());
+
+        // Evento A (0..3s, looped=true) e vizinho B (4..7s) na trilha de vídeo
+        let mut ea = Event::new(&m, secs(0), secs(3));
+        ea.id = 100;
+        ea.looped = true;
+        ea.group = Some(77);
+        let mut eb = Event::new(&m, secs(4), secs(3));
+        eb.id = 101;
+        p.tracks[0].events.push(ea);
+        p.tracks[0].events.push(eb);
+
+        // Áudio agrupado com A (0..3s) e vizinho bloqueando em 3.5s na trilha de áudio
+        let mut aa = Event::new(&m, secs(0), secs(3));
+        aa.id = 102;
+        aa.group = Some(77);
+        let mut ab = Event::new(&m, Ticks::from_millis_i64(3500), secs(2));
+        ab.id = 103;
+        p.tracks[1].events.push(aa);
+        p.tracks[1].events.push(ab);
+
+        let mut s = EditorSession::new(p);
+        s.opts.safe_trim = true;
+
+        // Tenta estender A +3s para a direita: no grupo A/V, o áudio bate no vizinho em 3.5s,
+        // então AMBOS param juntos em 3.5s (sem sobreposição e sem perda de sincronismo!).
+        assert!(s.trim_event_edge(100, false, secs(3)));
+        assert_eq!(
+            s.project.event(100).unwrap().end(),
+            Ticks::from_millis_i64(3500)
+        );
+        assert_eq!(
+            s.project.event(102).unwrap().end(),
+            Ticks::from_millis_i64(3500)
+        );
+
+        // Remove vizinhos e testa limite real da mídia (5s) mesmo com looped=true
+        s.project.tracks[0].events.retain(|e| e.id == 100);
+        s.project.tracks[1].events.retain(|e| e.id == 102);
+        assert!(s.trim_event_edge(100, false, secs(10)));
+        assert_eq!(s.project.event(100).unwrap().length, secs(5));
+        // Tentar estender ainda mais além da mídia não muda nada
+        assert!(!s.trim_event_edge(100, false, secs(2)));
+
+        // Com aparo seguro desligado, looped=true volta a permitir estender além de 5s
+        s.opts.safe_trim = false;
+        assert!(s.trim_event_edge(100, false, secs(2)));
+        assert_eq!(s.project.event(100).unwrap().length, secs(7));
     }
 }
