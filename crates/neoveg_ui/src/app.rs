@@ -4955,6 +4955,7 @@ impl App {
                 self.cmd_menu_btn(ui, "insert.marker_command");
                 self.cmd_menu_btn(ui, "insert.region");
                 self.cmd_menu_btn(ui, "insert.subtitles_from_regions");
+                self.cmd_menu_btn(ui, "speech.animated_captions");
                 ui.separator();
                 self.cmd_menu_btn(ui, "insert.gen_text");
                 self.cmd_menu_btn(ui, "insert.gen_credit_roll");

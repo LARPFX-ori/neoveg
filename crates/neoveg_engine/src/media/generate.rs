@@ -389,6 +389,8 @@ fn render_ofx_generator(r: &crate::model::OfxFxRef, t: f64, w: u32, h: u32) -> R
 
 struct Laid {
     mask: Vec<f32>,
+    /// Só a palavra destacada (`TextSpec::highlight_word`).
+    hl: Option<Vec<f32>>,
     w: usize,
     h: usize,
 }
@@ -664,6 +666,12 @@ fn layout_mask(
 ) -> Laid {
     let (wu, hu) = (w as usize, h as usize);
     let mut mask = vec![0f32; wu * hu];
+    let want = ts.highlight_word.map(|n| n as usize);
+    let mut hl = want.map(|_| vec![0f32; wu * hu]);
+    // shortcut: conta palavras na ordem desenhada; em texto RTL a ordem pode
+    // não bater com a fala, corrigir se legenda RTL animada for pedida
+    let mut word = 0usize;
+    let mut in_word = false;
     let px = (ts.size / 100.0 * h as f32).max(4.0);
     let scale = PxScale::from(px);
     let sf = font.as_scaled(scale);
@@ -698,7 +706,20 @@ fn layout_mask(
         }
         let mut x = x0;
         let mut prev = None;
+        if in_word {
+            word += 1;
+            in_word = false;
+        }
         for (count, c) in line.chars().enumerate() {
+            if c.is_whitespace() {
+                if in_word {
+                    word += 1;
+                }
+                in_word = false;
+            } else {
+                in_word = true;
+            }
+            let lit = want == Some(word) && in_word;
             let gid = font.glyph_id(c);
             if let Some(p) = prev {
                 x += sf.kern(p, gid);
@@ -715,14 +736,25 @@ fn layout_mask(
                     let px = b.min.x as i32 + gx as i32;
                     let py = b.min.y as i32 + gy as i32;
                     if px >= 0 && py >= 0 && (px as usize) < wu && (py as usize) < hu {
-                        let m = &mut mask[py as usize * wu + px as usize];
+                        let i = py as usize * wu + px as usize;
+                        let m = &mut mask[i];
                         *m = (*m + cov).min(1.0);
+                        if lit {
+                            if let Some(v) = hl.as_mut().and_then(|h| h.get_mut(i)) {
+                                *v = (*v + cov).min(1.0);
+                            }
+                        }
                     }
                 });
             }
         }
     }
-    Laid { mask, w: wu, h: hu }
+    Laid {
+        mask,
+        hl,
+        w: wu,
+        h: hu,
+    }
 }
 
 /// Dilatação (max) separável com raio r.
@@ -892,6 +924,10 @@ fn render_text(ts: &TextSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImag
             over([oc[0], oc[1], oc[2]], o[i] * oc[3]);
         }
         over([fill[0], fill[1], fill[2]], laid.mask[i] * fill[3]);
+        if let Some(v) = laid.hl.as_ref().and_then(|h| h.get(i)) {
+            let hc = ts.highlight_color;
+            over([hc[0], hc[1], hc[2]], v * hc[3]);
+        }
         px.copy_from_slice(&[to8(c[0]), to8(c[1]), to8(c[2]), to8(c[3])]);
     }
     img
@@ -1066,6 +1102,34 @@ fn render_credit_roll(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Legenda animada: só a palavra destacada sai na cor de destaque; sem
+    /// destaque, nada sai nessa cor.
+    #[test]
+    fn destaque_pinta_so_a_palavra_escolhida() {
+        let fonts = Fonts::default();
+        let ts = TextSpec {
+            text: "AAAA BBBB".into(),
+            size: 30.0,
+            shadow: false,
+            highlight_word: Some(1),
+            ..TextSpec::default()
+        };
+        let amarelo = |img: &RgbaImage, esquerda: bool| {
+            img.enumerate_pixels()
+                .filter(|(x, _, p)| (*x < 160) == esquerda && p[3] > 200 && p[0] > 200 && p[2] < 80)
+                .count()
+        };
+        let img = render_text(&ts, 0.0, 320, 120, &fonts);
+        assert_eq!(amarelo(&img, true), 0, "a primeira palavra fica branca");
+        assert!(amarelo(&img, false) > 50, "a segunda palavra fica amarela");
+        let sem = TextSpec {
+            highlight_word: None,
+            ..ts
+        };
+        let img = render_text(&sem, 0.0, 320, 120, &fonts);
+        assert_eq!(amarelo(&img, false), 0);
+    }
 
     #[test]
     fn layout_texto_tracking_bidi_e_quebra_de_linha() {

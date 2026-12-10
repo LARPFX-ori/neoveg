@@ -3365,6 +3365,12 @@ pub struct TextSpec {
     /// Direção de leitura do texto (automática, LTR ou RTL).
     #[serde(default)]
     pub direction: TextDirection,
+    /// Palavra destacada (contando palavras separadas por espaço, a partir de
+    /// 0): legenda animada palavra por palavra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_word: Option<u32>,
+    #[serde(default = "default_highlight_color")]
+    pub highlight_color: [f32; 4],
 }
 
 fn default_wrap_width() -> f32 {
@@ -3392,8 +3398,14 @@ impl Default for TextSpec {
             wrap: false,
             wrap_width: default_wrap_width(),
             direction: TextDirection::Auto,
+            highlight_word: None,
+            highlight_color: default_highlight_color(),
         }
     }
+}
+
+fn default_highlight_color() -> [f32; 4] {
+    [1.0, 0.85, 0.1, 1.0]
 }
 
 impl GenSpec {

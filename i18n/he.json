@@ -1580,6 +1580,8 @@
   "Legendas SubRip": "SubRip Subtitles",
   "Legendas WebVTT": "WebVTT Subtitles",
   "Legendas a partir da fala": "Subtitles from Speech",
+  "Legendas animadas palavra por palavra": "כתוביות מונפשות מילה אחר מילה",
+  "A transcrição não tem tempos por palavra.": "לתמלול אין תזמון לכל מילה.",
   "Legendas a partir das regiões": "Captions from Regions",
   "Legendas fechadas (CC1–CC4)": "Closed Captions (CC1–CC4)",
   "Legendas fechadas: Desligado": "Closed Captions: Off",
