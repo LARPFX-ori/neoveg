@@ -972,7 +972,9 @@ pub fn try_color_corrector(
     cg: Option<&ColorGradeCurves>,
     has_external_cube: bool,
 ) -> bool {
-    if has_external_cube || v.len() < 6 || !should_use_gpu(f.w, f.h) {
+    // a curva Luminância × Saturação só existe na CPU
+    let cpu_only = cg.is_some_and(|g| !g.luma_sat.is_empty());
+    if cpu_only || has_external_cube || v.len() < 6 || !should_use_gpu(f.w, f.h) {
         return false;
     }
     let (lift, gamma, gain, temp, tint, sat) = (v[0], v[1], v[2], v[3], v[4], v[5]);

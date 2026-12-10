@@ -1328,6 +1328,8 @@ pub struct Dialogs {
     /// Opções da janela de progresso da renderização.
     pub render_open_folder_when_done: bool,
     pub render_close_when_done: bool,
+    /// Desligar o computador ao terminar (só esta renderização, não fica salvo).
+    pub render_shutdown_when_done: bool,
     pub(crate) render_speed: RenderSpeed,
     pub(crate) pc_tex: Option<(egui::TextureHandle, (Id, i64))>,
     /// Estado da janela Pan/Crop (ferramentas, área de trabalho, cursor).
@@ -6457,6 +6459,7 @@ impl App {
         let theme = self.theme.clone();
         let mut open_folder = self.dlg.render_open_folder_when_done;
         let mut close_when_done = self.dlg.render_close_when_done;
+        let mut shutdown_when_done = self.dlg.render_shutdown_when_done;
         crate::dialog_window::DialogWindow::new(tr_args(
             lang,
             "Renderizando: {pct}%",
@@ -6572,6 +6575,14 @@ impl App {
                         &mut close_when_done,
                         tr(lang, "Fechar esta janela ao terminar a renderização"),
                     );
+                    ui.checkbox(
+                        &mut shutdown_when_done,
+                        tr(lang, "Desligar o computador ao terminar a renderização"),
+                    )
+                    .on_hover_text(tr(
+                        lang,
+                        "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.",
+                    ));
                 });
             ui.add_space(4.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -6584,6 +6595,7 @@ impl App {
         });
         self.dlg.render_open_folder_when_done = open_folder;
         self.dlg.render_close_when_done = close_when_done;
+        self.dlg.render_shutdown_when_done = shutdown_when_done;
         if cancel {
             p.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -6758,6 +6770,26 @@ impl App {
                         let _ = self.prefs.save();
                         self.set_status(tr(lang, "Atalhos restaurados para os padrões."));
                     }
+                    // conjuntos de teclas de outros editores
+                    ui.menu_button(tr(lang, "Atalhos de outro editor"), |ui| {
+                        for (name, _) in neoveg_engine::commands::KEYMAP_PRESETS {
+                            if ui.button(*name).clicked() {
+                                if let Some(ov) =
+                                    neoveg_engine::commands::keymap_preset_overrides(name)
+                                {
+                                    self.prefs.shortcuts = ov;
+                                    self.dlg.capturing_shortcut = None;
+                                    let _ = self.prefs.save();
+                                    self.set_status(tr_args(
+                                        lang,
+                                        "Atalhos de {name} aplicados.",
+                                        &[("name", name)],
+                                    ));
+                                }
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 });
                 if let Some(cap) = self.dlg.capturing_shortcut {
                     ui.colored_label(

@@ -1191,6 +1191,29 @@ pub(crate) fn apply_with_fps(
                 [r, gg, bl]
             });
         }
+        FxKind::ChromaBlur => {
+            // borra a cor e devolve o brilho original: tira ruído de croma e
+            // serrilhado de chroma key sem amolecer a imagem
+            let rad = g(v, 0, 4.0).clamp(0.0, 20.0).round() as usize;
+            if rad > 0 {
+                let mut soft = f.clone();
+                box_blur_frame(&mut soft, rad, rad);
+                f.px.par_iter_mut()
+                    .zip(soft.px.par_iter())
+                    .for_each(|(p, s)| {
+                        let (al, sa) = (p[3], s[3]);
+                        if al <= 1e-6 || sa <= 1e-6 {
+                            return;
+                        }
+                        let c = [p[0] / al, p[1] / al, p[2] / al];
+                        let cs = [s[0] / sa, s[1] / sa, s[2] / sa];
+                        let dy = luma(c) - luma(cs);
+                        for k in 0..3 {
+                            p[k] = (cs[k] + dy).clamp(0.0, 1.0) * al;
+                        }
+                    });
+            }
+        }
         FxKind::SoftContrast => {
             let ctr = g(v, 0, 0.45).clamp(0.0, 1.0);
             let bri = g(v, 1, 0.0).clamp(-0.5, 0.5);
@@ -2057,6 +2080,35 @@ mod tests {
         ));
     }
 
+    /// Desfoque de croma: a cor se espalha, o brilho de cada pixel fica.
+    #[test]
+    fn desfoque_de_croma_mantem_o_brilho_e_suaviza_a_cor() {
+        // metade vermelha, metade azul, opaca
+        let mut f = Frame::new(16, 4);
+        for (i, p) in f.px.iter_mut().enumerate() {
+            *p = if i % 16 < 8 {
+                [1.0, 0.0, 0.0, 1.0]
+            } else {
+                [0.0, 0.0, 1.0, 1.0]
+            };
+        }
+        let before: Vec<f32> = f.px.iter().map(|p| luma([p[0], p[1], p[2]])).collect();
+        assert!(apply(FxKind::ChromaBlur, &[3.0], &mut f, Ticks::ZERO));
+        for (p, y) in f.px.iter().zip(&before) {
+            let now = luma([p[0], p[1], p[2]]);
+            // pode cortar no limite de 0..1, mas sem mudar o brilho de verdade
+            assert!((now - y).abs() < 0.12, "brilho mudou: {now} != {y}");
+        }
+        // junto da borda as cores se misturam (o pixel vermelho ganhou azul)
+        assert!(f.px[7][2] > 0.1, "{:?}", f.px[7]);
+        // raio 0 não mexe
+        let mut g = Frame::new(4, 1);
+        g.px[0] = [0.3, 0.6, 0.9, 1.0];
+        let orig = g.px.clone();
+        assert!(apply(FxKind::ChromaBlur, &[0.0], &mut g, Ticks::ZERO));
+        assert_eq!(g.px, orig);
+    }
+
     #[test]
     fn novos_efeitos_nativos_processam_sem_panico() {
         let kinds = [
@@ -2065,6 +2117,7 @@ mod tests {
             FxKind::ColorCurves,
             FxKind::LabAdjust,
             FxKind::SoftContrast,
+            FxKind::ChromaBlur,
             FxKind::Starburst,
             FxKind::Glint,
             FxKind::Defocus,

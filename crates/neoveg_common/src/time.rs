@@ -755,10 +755,68 @@ pub enum TimeFormat {
     Frames,
     /// Contagem absoluta de amostras na taxa do projeto.
     Samples,
+    /// Compassos e batidas (`compasso.batida.milésimos`), pelo andamento do
+    /// projeto ([`set_display_tempo`]).
+    MeasuresBeats,
+    /// Pés e quadros de filme 16 mm (40 quadros por pé): `pés+quadros`.
+    Feet16mm,
+    /// Pés e quadros de filme 35 mm (16 quadros por pé): `pés+quadros`.
+    Feet35mm,
+    /// SMPTE Film Sync, sempre a 24 qps.
+    SmpteFilm24,
+    /// SMPTE EBU, sempre a 25 qps.
+    SmpteEbu25,
+    /// SMPTE 30, sempre a 30 qps (sem drop-frame).
+    Smpte30,
+}
+
+/// Andamento usado para mostrar Compassos e batidas: o projeto aberto o
+/// publica (o formato de tempo não recebe as propriedades do projeto).
+/// Empacotado como `bpm × 1000` (32 bits altos) e batidas por compasso.
+static DISPLAY_TEMPO: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new((120_000 << 32) | 4);
+
+/// Publica o andamento do projeto para o formato Compassos e batidas.
+pub fn set_display_tempo(bpm: f64, beats_per_measure: u32) {
+    let milli = if bpm.is_finite() {
+        (bpm * 1000.0).round().clamp(1_000.0, 999_000.0) as u64
+    } else {
+        120_000
+    };
+    let beats = u64::from(beats_per_measure.clamp(1, 32));
+    DISPLAY_TEMPO.store((milli << 32) | beats, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// (`bpm × 1000`, batidas por compasso), sempre válidos.
+fn display_tempo() -> (i128, i128) {
+    let v = DISPLAY_TEMPO.load(std::sync::atomic::Ordering::Relaxed);
+    (
+        ((v >> 32).max(1)) as i128,
+        ((v & 0xffff_ffff).clamp(1, 32)) as i128,
+    )
+}
+
+/// Taxa fixa dos formatos SMPTE que não seguem o projeto.
+fn fixed_smpte_rate(fmt: TimeFormat) -> Option<FrameRate> {
+    match fmt {
+        TimeFormat::SmpteFilm24 => Some(FrameRate::FPS_24),
+        TimeFormat::SmpteEbu25 => Some(FrameRate::FPS_25),
+        TimeFormat::Smpte30 => Some(FrameRate::FPS_30),
+        _ => None,
+    }
+}
+
+/// Quadros por pé de filme.
+fn frames_per_foot(fmt: TimeFormat) -> Option<i64> {
+    match fmt {
+        TimeFormat::Feet16mm => Some(40),
+        TimeFormat::Feet35mm => Some(16),
+        _ => None,
+    }
 }
 
 impl TimeFormat {
-    pub const ALL: [TimeFormat; 7] = [
+    pub const ALL: [TimeFormat; 13] = [
         TimeFormat::SmpteDrop,
         TimeFormat::SmpteNonDrop,
         TimeFormat::TimeAndFrames,
@@ -766,6 +824,12 @@ impl TimeFormat {
         TimeFormat::DecimalSeconds,
         TimeFormat::Frames,
         TimeFormat::Samples,
+        TimeFormat::MeasuresBeats,
+        TimeFormat::Feet16mm,
+        TimeFormat::Feet35mm,
+        TimeFormat::SmpteFilm24,
+        TimeFormat::SmpteEbu25,
+        TimeFormat::Smpte30,
     ];
 
     pub fn name_in(self, lang: crate::i18n::Language) -> &'static str {
@@ -777,6 +841,12 @@ impl TimeFormat {
             TimeFormat::DecimalSeconds => "Segundos",
             TimeFormat::Frames => "Quadros absolutos",
             TimeFormat::Samples => "Amostras",
+            TimeFormat::MeasuresBeats => "Compassos e batidas",
+            TimeFormat::Feet16mm => "Pés e quadros 16 mm (40 quadros/pé)",
+            TimeFormat::Feet35mm => "Pés e quadros 35 mm (16 quadros/pé)",
+            TimeFormat::SmpteFilm24 => "SMPTE Film Sync (24 qps)",
+            TimeFormat::SmpteEbu25 => "SMPTE EBU (25 qps)",
+            TimeFormat::Smpte30 => "SMPTE 30 (30 qps)",
         };
         crate::i18n::tr(lang, pt)
     }
@@ -941,6 +1011,27 @@ pub fn format_ticks(t: Ticks, fps: FrameRate, sample_rate: u32, fmt: TimeFormat)
         }
         TimeFormat::Frames => format!("{}", fps.ticks_to_frame_round(abs)),
         TimeFormat::Samples => format!("{}", abs.to_samples_round(sample_rate)),
+        TimeFormat::MeasuresBeats => {
+            let (bpm_milli, beats) = display_tempo();
+            // milésimos de batida desde o início (inteiros, sem f64)
+            let mb = (abs.0 as i128).saturating_mul(bpm_milli) / (TICKS_PER_SEC as i128 * 60);
+            let beat_idx = mb / 1000;
+            format!(
+                "{}.{}.{:03}",
+                beat_idx / beats + 1,
+                beat_idx % beats + 1,
+                mb % 1000
+            )
+        }
+        TimeFormat::Feet16mm | TimeFormat::Feet35mm => {
+            let fpf = frames_per_foot(fmt).unwrap_or(16);
+            let f = fps.ticks_to_frame_round(abs).max(0);
+            format!("{}+{:02}", f / fpf, f % fpf)
+        }
+        TimeFormat::SmpteFilm24 | TimeFormat::SmpteEbu25 | TimeFormat::Smpte30 => {
+            let rate = fixed_smpte_rate(fmt).unwrap_or(FrameRate::FPS_30);
+            return format_ticks(t, rate, sample_rate, TimeFormat::SmpteNonDrop);
+        }
     };
     if neg && abs.0 != 0 {
         format!("-{s}")
@@ -956,6 +1047,36 @@ pub fn parse_time(s: &str, fps: FrameRate, sample_rate: u32, fmt: TimeFormat) ->
     let s = s.trim();
     if s.is_empty() {
         return None;
+    }
+    if let Some(rate) = fixed_smpte_rate(fmt) {
+        return parse_time(s, rate, sample_rate, TimeFormat::SmpteNonDrop);
+    }
+    if let (Some(fpf), Some((feet, frames))) = (frames_per_foot(fmt), s.split_once('+')) {
+        let feet: i64 = feet.trim().parse().ok()?;
+        let frames: i64 = frames.trim().parse().ok()?;
+        if feet < 0 || frames < 0 {
+            return None;
+        }
+        let idx = feet.checked_mul(fpf)?.checked_add(frames)?;
+        return Some(fps.frame_to_ticks(idx));
+    }
+    if fmt == TimeFormat::MeasuresBeats && s.matches('.').count() == 2 {
+        let mut it = s.split('.');
+        let m: i128 = it.next()?.trim().parse().ok()?;
+        let b: i128 = it.next()?.trim().parse().ok()?;
+        let frac = it.next()?.trim();
+        if m < 1 || b < 1 || frac.len() > 3 || !frac.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let milli: i128 = format!("{frac:0<3}").parse().ok()?;
+        let (bpm_milli, beats) = display_tempo();
+        let mb = (m - 1)
+            .checked_mul(beats)?
+            .checked_add(b - 1)?
+            .checked_mul(1000)?
+            .checked_add(milli)?;
+        let ticks = mb.checked_mul(TICKS_PER_SEC as i128 * 60)? / bpm_milli;
+        return Some(Ticks::from_raw(i64::try_from(ticks).ok()?));
     }
     if let Some(f) = s.strip_suffix('f').or_else(|| s.strip_suffix('F')) {
         let frames: i64 = f.trim().parse().ok()?;
@@ -1245,6 +1366,60 @@ mod tests {
             ticks_to_smpte_display_frame(Ticks::from_secs_i64(-10), fps29, TimeFormat::SmpteDrop),
             0
         );
+    }
+
+    #[test]
+    fn formatos_de_regua_do_vegas() {
+        let fps = FrameRate::FPS_30;
+        // 120 bpm em 4/4: 2 s = 4 batidas = compasso 2, batida 1
+        set_display_tempo(120.0, 4);
+        let mb = TimeFormat::MeasuresBeats;
+        assert_eq!(format_ticks(Ticks::ZERO, fps, 48000, mb), "1.1.000");
+        assert_eq!(
+            format_ticks(Ticks::from_secs_i64(2), fps, 48000, mb),
+            "2.1.000"
+        );
+        assert_eq!(
+            format_ticks(Ticks::from_millis_i64(750), fps, 48000, mb),
+            "1.2.500"
+        );
+        assert_eq!(
+            parse_time("2.1.000", fps, 48000, mb),
+            Some(Ticks::from_secs_i64(2))
+        );
+        assert_eq!(
+            parse_time("1.2.5", fps, 48000, mb),
+            Some(Ticks::from_millis_i64(750))
+        );
+        assert_eq!(parse_time("0.1.000", fps, 48000, mb), None);
+        // 35 mm: 16 quadros por pé; 16 mm: 40
+        let t = fps.frame_to_ticks(37);
+        assert_eq!(format_ticks(t, fps, 48000, TimeFormat::Feet35mm), "2+05");
+        assert_eq!(format_ticks(t, fps, 48000, TimeFormat::Feet16mm), "0+37");
+        assert_eq!(
+            parse_time("2+05", fps, 48000, TimeFormat::Feet35mm),
+            Some(t)
+        );
+        assert_eq!(parse_time("-1+02", fps, 48000, TimeFormat::Feet35mm), None);
+        // SMPTE de taxa fixa ignora a do projeto
+        let one = Ticks::from_secs_i64(1);
+        assert_eq!(
+            format_ticks(one, fps, 48000, TimeFormat::SmpteEbu25),
+            "00:00:01:00"
+        );
+        let half = Ticks::from_millis_i64(500);
+        assert_eq!(
+            format_ticks(half, fps, 48000, TimeFormat::SmpteFilm24),
+            "00:00:00:12"
+        );
+        assert_eq!(
+            parse_time("00:00:00:12", fps, 48000, TimeFormat::SmpteFilm24),
+            Some(half)
+        );
+        // andamento hostil não divide por zero
+        set_display_tempo(f64::NAN, 0);
+        let _ = format_ticks(Ticks::from_secs_i64(10), fps, 48000, mb);
+        set_display_tempo(120.0, 4);
     }
 
     #[test]
