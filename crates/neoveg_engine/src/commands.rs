@@ -5349,6 +5349,48 @@ mod tests {
         assert_eq!(s.project.markers[0].t, secs(3));
     }
 
+    /// Histórico de desfazer (seta do Desfazer no VEGAS Pro): cada passo com
+    /// o nome da mudança, do mais recente ao mais antigo; desfazer até um
+    /// passo volta vários de uma vez, e refazer anda de volta.
+    #[test]
+    fn historico_de_desfazer_nomeia_os_passos_e_volta_varios() {
+        let secs = Ticks::from_secs_i64;
+        let m = midia_teste();
+        let mut p = Project::new_default();
+        let a = Event::new(&m, secs(0), secs(2));
+        let ida = a.id;
+        p.media.push(m);
+        p.tracks[0].events = vec![a];
+        let mut s = EditorSession::new(p);
+        let mut h = HeadlessHost;
+        s.checkpoint();
+        s.project.event_mut(ida).unwrap().start = secs(1);
+        s.checkpoint();
+        s.project
+            .markers
+            .push(Marker::new(secs(3), MarkerKind::default(), "m"));
+        s.sel_events.insert(ida);
+        run_command("edit.delete", &mut s, &mut h).unwrap();
+        assert_eq!(
+            s.undo_history(),
+            vec![
+                "Excluir eventos",
+                "Marcadores e regiões",
+                "Mover ou aparar eventos"
+            ]
+        );
+        assert!(s.redo_history().is_empty());
+        assert_eq!(s.undo_many(2), 2);
+        assert_eq!(s.project.event(ida).unwrap().start, secs(1));
+        assert!(s.project.markers.is_empty());
+        assert_eq!(
+            s.redo_history(),
+            vec!["Marcadores e regiões", "Excluir eventos"]
+        );
+        assert_eq!(s.redo_many(5), 2, "só refaz o que existe");
+        assert!(s.project.event(ida).is_none());
+    }
+
     /// Predefinições de atalhos de outros editores: as teclas da predefinição
     /// valem, um comando que usava a mesma tecla fica sem atalho e nenhuma
     /// tecla fica com dois comandos.

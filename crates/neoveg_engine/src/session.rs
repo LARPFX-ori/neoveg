@@ -708,6 +708,40 @@ impl EditorSession {
         true
     }
 
+    /// Nomes dos passos de desfazer, do mais recente ao mais antigo (a lista da
+    /// seta ao lado do Desfazer no VEGAS Pro). Cada nome vem da diferença entre
+    /// o projeto antes e depois do passo.
+    pub fn undo_history(&self) -> Vec<&'static str> {
+        let mut after = &self.project;
+        let mut out = Vec::with_capacity(self.undo.len());
+        for before in self.undo.iter().rev() {
+            out.push(describe_change(before, after));
+            after = before;
+        }
+        out
+    }
+
+    /// Nomes dos passos de refazer, do próximo ao mais distante.
+    pub fn redo_history(&self) -> Vec<&'static str> {
+        let mut before = &self.project;
+        let mut out = Vec::with_capacity(self.redo.len());
+        for after in self.redo.iter().rev() {
+            out.push(describe_change(before, after));
+            before = after;
+        }
+        out
+    }
+
+    /// Desfaz `n` passos de uma vez (clique na lista do Desfazer).
+    pub fn undo_many(&mut self, n: usize) -> usize {
+        (0..n).take_while(|_| self.undo()).count()
+    }
+
+    /// Refaz `n` passos de uma vez.
+    pub fn redo_many(&mut self, n: usize) -> usize {
+        (0..n).take_while(|_| self.redo()).count()
+    }
+
     fn after_history(&mut self) {
         self.sel_events
             .retain(|id| self.project.find_event(*id).is_some());
@@ -7218,6 +7252,71 @@ fn ripple_track_spans(t: &mut Track, spans: &[(Ticks, Ticks)]) {
         ripple_points(&mut t.shadow_2d.keys, end, back);
         ripple_points(&mut t.glow_2d.keys, end, back);
     }
+}
+
+/// Nome de um passo de edição, pela diferença entre dois estados do projeto.
+/// Os textos passam por `tr` na interface.
+pub fn describe_change(before: &Project, after: &Project) -> &'static str {
+    let events = |p: &Project| p.tracks.iter().map(|t| t.events.len()).sum::<usize>();
+    let (eb, ea) = (events(before), events(after));
+    if before.tracks.len() < after.tracks.len() {
+        return "Adicionar trilha";
+    }
+    if before.tracks.len() > after.tracks.len() {
+        return "Excluir trilha";
+    }
+    if ea > eb {
+        return "Adicionar eventos";
+    }
+    if ea < eb {
+        return "Excluir eventos";
+    }
+    if before.media.len() != after.media.len() {
+        return "Mídia do projeto";
+    }
+    if before.markers.len() != after.markers.len()
+        || before.regions.len() != after.regions.len()
+        || serde_json::to_string(&before.markers).ok() != serde_json::to_string(&after.markers).ok()
+    {
+        return "Marcadores e regiões";
+    }
+    let pos = |p: &Project| -> Vec<(Ticks, Ticks)> {
+        p.tracks
+            .iter()
+            .flat_map(|t| t.events.iter().map(|e| (e.start, e.length)))
+            .collect()
+    };
+    if pos(before) != pos(after) {
+        return "Mover ou aparar eventos";
+    }
+    let env = |p: &Project| {
+        serde_json::to_string(&p.tracks.iter().map(|t| &t.envelopes).collect::<Vec<_>>()).ok()
+    };
+    if env(before) != env(after) {
+        return "Envelopes";
+    }
+    let fx = |p: &Project| {
+        serde_json::to_string(
+            &p.tracks
+                .iter()
+                .map(|t| (&t.fx, t.events.iter().map(|e| &e.fx).collect::<Vec<_>>()))
+                .collect::<Vec<_>>(),
+        )
+        .ok()
+    };
+    if fx(before) != fx(after) {
+        return "Efeitos";
+    }
+    let tracks = |p: &Project| {
+        p.tracks
+            .iter()
+            .map(|t| (t.name.clone(), t.mute, t.solo))
+            .collect::<Vec<_>>()
+    };
+    if tracks(before) != tracks(after) {
+        return "Trilhas";
+    }
+    "Editar eventos"
 }
 
 /// Desloca em `delta` os pontos a partir de `at`. Num ripple para trás, os
