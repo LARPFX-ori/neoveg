@@ -17,10 +17,67 @@ pub use edit::{
 pub use model_cache::{
     is_model_downloaded, models_dir, transcribe_audio_samples, SpeechConfig, WhisperModelSize,
 };
-pub use transcript::{Segment, Transcript, Word};
+pub use transcript::{search_project, PhraseHit, Segment, Transcript, Word};
 
 #[cfg(test)]
 mod tests {
+    /// Busca por frase (PhraseFind do Avid): acha a frase em sequência, sem
+    /// ligar para maiúsculas e pontuação, também nas sequências fechadas.
+    #[test]
+    fn busca_por_frase_em_todas_as_sequencias() {
+        use crate::model::Project;
+        use neoveg_common::Ticks;
+        let ms = Ticks::from_millis_i64;
+        let mk = |txt: &str, t0: i64| {
+            let words: Vec<Word> = txt
+                .split(' ')
+                .enumerate()
+                .map(|(i, w)| Word {
+                    text: w.to_string(),
+                    start: ms(t0 + i as i64 * 500),
+                    end: ms(t0 + i as i64 * 500 + 400),
+                    speaker: None,
+                    confidence: 1.0,
+                })
+                .collect();
+            let mut t = Transcript::new("pt");
+            t.segments.push(Segment {
+                id: 0,
+                start: ms(t0),
+                end: ms(t0 + words.len() as i64 * 500),
+                speaker: None,
+                text: txt.to_string(),
+                words,
+            });
+            t
+        };
+        let mut p = Project::new_default();
+        p.transcript = Some(mk("Bom dia, tudo bem? Tudo bem sim", 0));
+        let other = p.create_sequence(Some("Entrevista"));
+        p.transcript = Some(mk("eu acho que tudo bem", 10_000));
+        let first = p
+            .sequences
+            .iter()
+            .find(|s| s.id != other)
+            .map(|s| s.id)
+            .unwrap();
+        assert!(p.switch_sequence(first));
+
+        let hits = search_project(&p, "tudo BEM", 10);
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        assert_eq!(
+            (hits[0].sequence, hits[0].start, hits[0].end),
+            (None, ms(1000), ms(1900))
+        );
+        assert_eq!(hits[0].context, "Bom dia, tudo bem? Tudo bem sim");
+        assert_eq!(hits[2].sequence, Some(other));
+        assert_eq!(hits[2].sequence_name, "Entrevista");
+        assert_eq!(hits[2].start, ms(11_500));
+        assert_eq!(search_project(&p, "tudo bem", 1).len(), 1);
+        assert!(search_project(&p, "  ,, ", 10).is_empty());
+        assert!(search_project(&p, "bem tudo bem tudo", 10).is_empty());
+    }
+
     use super::*;
     use crate::model::{new_id, Event, MediaItem, MediaSource, Project};
     use crate::session::EditorSession;
