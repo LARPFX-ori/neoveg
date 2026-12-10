@@ -3563,5 +3563,21 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "De-Esser (sibilância)": "מסיר שריקות (De-Esser)",
+  "Expansor": "מרחיב דינמיקה",
+  "Dinâmica Multibanda": "דינמיקה רב-ערוצית",
+  "Wave Hammer (Maximizer)": "Wave Hammer (מקסימייזר)",
+  "EQ Gráfico (10 bandas)": "אקולייזר גרפי (10 תדרים)",
+  "Filtro Ressonante": "מסנן תהודה",
+  "Suavizar / Realçar": "החלקה / הדגשה",
+  "Flanger": "פלנג'ר",
+  "Phaser": "פייזר",
+  "Wah-Wah / Auto-Wah": "וואה-וואה / אוטו-וואה",
+  "Modulação de Amplitude / Tremolo": "אפנון משרעת / טרמולו",
+  "Vibrato": "ויברטו",
+  "Delay Multi-Tap / Ping-Pong": "דיליי רב-טאפ / פינג-פונג",
+  "Largura Estéreo (Mid/Side)": "רוחב סטריאו (Mid/Side)",
+  "Dither (Noise Shaping)": "דית'ר (עיצוב רעש)",
+  "Mudança de Tom (Pitch Shift)": "שינוי גובה צליל (Pitch Shift)"
 }

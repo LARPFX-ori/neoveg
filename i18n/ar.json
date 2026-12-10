@@ -3563,5 +3563,21 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "De-Esser (sibilância)": "مزيل الصفير (De-Esser)",
+  "Expansor": "موسّع ديناميكي",
+  "Dinâmica Multibanda": "ديناميكيات متعددة النطاقات",
+  "Wave Hammer (Maximizer)": "Wave Hammer (معزز مستوى الصوت)",
+  "EQ Gráfico (10 bandas)": "معادل رسومي (10 نطاقات)",
+  "Filtro Ressonante": "مرشح رنيني",
+  "Suavizar / Realçar": "تنعيم / تعزيز",
+  "Flanger": "فلانجر",
+  "Phaser": "فيزر",
+  "Wah-Wah / Auto-Wah": "واه-واه / واه تلقائي",
+  "Modulação de Amplitude / Tremolo": "تعديل السعة / تريمولو",
+  "Vibrato": "فيبراتو",
+  "Delay Multi-Tap / Ping-Pong": "تأخير متعدد / بينغ بونغ",
+  "Largura Estéreo (Mid/Side)": "اتساع الستيريو (Mid/Side)",
+  "Dither (Noise Shaping)": "ديثر (تشكيل الضوضاء)",
+  "Mudança de Tom (Pitch Shift)": "تغيير طبقة الصوت (Pitch Shift)"
 }

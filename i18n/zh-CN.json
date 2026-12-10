@@ -3563,5 +3563,21 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "De-Esser (sibilância)": "去齿音 (De-Esser)",
+  "Expansor": "扩展器",
+  "Dinâmica Multibanda": "多段动态处理",
+  "Wave Hammer (Maximizer)": "Wave Hammer（响度最大化）",
+  "EQ Gráfico (10 bandas)": "10段图示均衡器",
+  "Filtro Ressonante": "谐振滤波器",
+  "Suavizar / Realçar": "柔和 / 增强",
+  "Flanger": "镶边 (Flanger)",
+  "Phaser": "移相器 (Phaser)",
+  "Wah-Wah / Auto-Wah": "哇音 / 自动哇音",
+  "Modulação de Amplitude / Tremolo": "振幅调制 / 颤音",
+  "Vibrato": "揉音 (Vibrato)",
+  "Delay Multi-Tap / Ping-Pong": "多抽头 / 乒乓延迟",
+  "Largura Estéreo (Mid/Side)": "立体声宽度 (Mid/Side)",
+  "Dither (Noise Shaping)": "抖动（噪声整形）",
+  "Mudança de Tom (Pitch Shift)": "变调 (Pitch Shift)"
 }
