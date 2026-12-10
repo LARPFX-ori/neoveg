@@ -2292,6 +2292,11 @@ impl HostedEffect {
                     .copied()
                     .or_else(|| p.props.nums("OfxParamPropMax").first().copied()),
                 choices: p.props.strs("OfxParamPropChoiceOption"),
+                double_type: p
+                    .props
+                    .str0("OfxParamPropDoubleType")
+                    .map(|s| s.trim_start_matches("OfxParamDoubleType").to_string())
+                    .unwrap_or_default(),
             })
             .collect()
     }

@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "Seleção de região na prévia": "在预览中选择区域",
+  "Controles de FX na prévia": "预览画面 FX 控制",
+  "Encaixar nas guias e grade da prévia": "吸附到预览参考线和网格",
+  "Colunas": "列",
+  "Linhas": "行",
+  "Limpar guias da prévia": "清除预览参考线",
+  "Conta-gotas": "吸管",
+  "Clique na Prévia de Vídeo para capturar a cor deste parâmetro": "点击视频预览画面以采样此参数的颜色"
 }

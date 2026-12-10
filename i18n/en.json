@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Seleção de região na prévia": "Select region in preview",
+  "Controles de FX na prévia": "On-preview FX controls",
+  "Encaixar nas guias e grade da prévia": "Snap to preview guides and grid",
+  "Colunas": "Columns",
+  "Linhas": "Rows",
+  "Limpar guias da prévia": "Clear preview guides",
+  "Conta-gotas": "Eyedropper",
+  "Clique na Prévia de Vídeo para capturar a cor deste parâmetro": "Click on the Video Preview to sample the color for this parameter"
 }

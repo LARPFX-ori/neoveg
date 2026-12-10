@@ -610,9 +610,36 @@ impl App {
                 .checkbox(&mut g.action_title, tr(lang, "Áreas de ação e de título"))
                 .changed();
             changed |= ui.checkbox(&mut g.grid, tr(lang, "Grade")).changed();
+            if g.grid {
+                ui.horizontal(|ui| {
+                    ui.label(tr(lang, "Colunas"));
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut g.grid_v).range(2..=64))
+                        .changed();
+                    ui.label(tr(lang, "Linhas"));
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut g.grid_h).range(2..=64))
+                        .changed();
+                });
+            }
             changed |= ui
                 .checkbox(&mut g.rulers, tr(lang, "Réguas (pixels do projeto)"))
                 .changed();
+            changed |= ui
+                .checkbox(
+                    &mut g.snap_to_guides,
+                    tr(lang, "Encaixar nas guias e grade da prévia"),
+                )
+                .changed();
+            changed |= ui
+                .checkbox(&mut g.fx_interacts, tr(lang, "Controles de FX na prévia"))
+                .changed();
+        }
+        if !self.preview_guides.guides.is_empty()
+            && ui.button(tr(lang, "Limpar guias da prévia")).clicked()
+        {
+            self.preview_guides.clear();
+            ui.close_menu();
         }
         ui.menu_button(tr(lang, "Isolamento de canal"), |ui| {
             for m in crate::preview_overlays::ChannelIsolation::ALL {
@@ -1694,7 +1721,41 @@ impl App {
             };
             let k = self.opts.preview_split_pos.clamp(0.08, 0.92);
             if let (Some((alt_id, alt_lbl)), Some(main_tex)) = (cmp_tex, &self.preview_tex) {
-                if self.opts.preview_split_horizontal {
+                if self.preview_split_box_mode {
+                    let b = self.preview_split_box;
+                    let x0 = b[0].min(b[2]).clamp(0.0, 0.98);
+                    let y0 = b[1].min(b[3]).clamp(0.0, 0.98);
+                    let x1 = b[0].max(b[2]).clamp(x0 + 0.02, 1.0);
+                    let y1 = b[1].max(b[3]).clamp(y0 + 0.02, 1.0);
+                    painter.image(
+                        alt_id,
+                        img_rect,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    let box_r = Rect::from_min_max(
+                        pos2(
+                            img_rect.left() + img_rect.width() * x0,
+                            img_rect.top() + img_rect.height() * y0,
+                        ),
+                        pos2(
+                            img_rect.left() + img_rect.width() * x1,
+                            img_rect.top() + img_rect.height() * y1,
+                        ),
+                    );
+                    painter.image(
+                        main_tex.id(),
+                        box_r,
+                        Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)),
+                        Color32::WHITE,
+                    );
+                    painter.rect_stroke(
+                        box_r,
+                        0.0,
+                        Stroke::new(2.0_f32, self.theme.accent),
+                        StrokeKind::Inside,
+                    );
+                } else if self.opts.preview_split_horizontal {
                     let div_y = img_rect.top() + img_rect.height() * k;
                     let top_r =
                         Rect::from_min_max(img_rect.left_top(), pos2(img_rect.right(), div_y));
@@ -1784,34 +1845,78 @@ impl App {
             if split_mode != neoveg_engine::playback::PreviewSplitMode::Off
                 && self.session.expanded_edit.is_none()
             {
-                let k = self.opts.preview_split_pos.clamp(0.08, 0.92);
-                let hit_rect = if self.opts.preview_split_horizontal {
-                    let y = img_rect.top() + img_rect.height() * k;
-                    Rect::from_min_max(
-                        pos2(img_rect.left(), y - 6.0),
-                        pos2(img_rect.right(), y + 6.0),
-                    )
+                if self.preview_split_box_mode {
+                    let box_drag_id = ui.id().with("pv_split_box_origin");
+                    let box_resp = ui.interact(
+                        img_rect,
+                        ui.id().with("pv_split_box_area"),
+                        Sense::click_and_drag(),
+                    );
+                    if box_resp.drag_started() {
+                        if let Some(p) = ui
+                            .input(|i| i.pointer.press_origin())
+                            .or_else(|| box_resp.interact_pointer_pos())
+                        {
+                            let nx = ((p.x - img_rect.left()) / img_rect.width().max(1.0))
+                                .clamp(0.0, 1.0);
+                            let ny = ((p.y - img_rect.top()) / img_rect.height().max(1.0))
+                                .clamp(0.0, 1.0);
+                            ui.data_mut(|d| d.insert_temp(box_drag_id, [nx, ny]));
+                        }
+                    }
+                    if box_resp.dragged() {
+                        dragging_split = true;
+                        if let (Some(orig), Some(p)) = (
+                            ui.data(|d| d.get_temp::<[f32; 2]>(box_drag_id)),
+                            ui.input(|i| i.pointer.interact_pos()),
+                        ) {
+                            let nx = ((p.x - img_rect.left()) / img_rect.width().max(1.0))
+                                .clamp(0.0, 1.0);
+                            let ny = ((p.y - img_rect.top()) / img_rect.height().max(1.0))
+                                .clamp(0.0, 1.0);
+                            if (nx - orig[0]).abs() > 0.02 && (ny - orig[1]).abs() > 0.02 {
+                                self.preview_split_box = [
+                                    orig[0].min(nx),
+                                    orig[1].min(ny),
+                                    orig[0].max(nx),
+                                    orig[1].max(ny),
+                                ];
+                            }
+                        }
+                    }
+                    if box_resp.drag_stopped() {
+                        ui.data_mut(|d| d.remove::<[f32; 2]>(box_drag_id));
+                    }
                 } else {
-                    let x = img_rect.left() + img_rect.width() * k;
-                    Rect::from_min_max(
-                        pos2(x - 6.0, img_rect.top()),
-                        pos2(x + 6.0, img_rect.bottom()),
-                    )
-                };
-                let div_resp = ui.interact(
-                    hit_rect,
-                    ui.id().with("pv_split_handle"),
-                    Sense::click_and_drag(),
-                );
-                if div_resp.dragged() {
-                    dragging_split = true;
-                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                        let new_k = if self.opts.preview_split_horizontal {
-                            (pos.y - img_rect.top()) / img_rect.height().max(1.0)
-                        } else {
-                            (pos.x - img_rect.left()) / img_rect.width().max(1.0)
-                        };
-                        self.opts.preview_split_pos = new_k.clamp(0.08, 0.92);
+                    let k = self.opts.preview_split_pos.clamp(0.08, 0.92);
+                    let hit_rect = if self.opts.preview_split_horizontal {
+                        let y = img_rect.top() + img_rect.height() * k;
+                        Rect::from_min_max(
+                            pos2(img_rect.left(), y - 6.0),
+                            pos2(img_rect.right(), y + 6.0),
+                        )
+                    } else {
+                        let x = img_rect.left() + img_rect.width() * k;
+                        Rect::from_min_max(
+                            pos2(x - 6.0, img_rect.top()),
+                            pos2(x + 6.0, img_rect.bottom()),
+                        )
+                    };
+                    let div_resp = ui.interact(
+                        hit_rect,
+                        ui.id().with("pv_split_handle"),
+                        Sense::click_and_drag(),
+                    );
+                    if div_resp.dragged() {
+                        dragging_split = true;
+                        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                            let new_k = if self.opts.preview_split_horizontal {
+                                (pos.y - img_rect.top()) / img_rect.height().max(1.0)
+                            } else {
+                                (pos.x - img_rect.left()) / img_rect.width().max(1.0)
+                            };
+                            self.opts.preview_split_pos = new_k.clamp(0.08, 0.92);
+                        }
                     }
                 }
             }
@@ -1989,8 +2094,19 @@ impl App {
             }
         }
 
+        // Guias personalizadas puxadas das réguas e linhas de encaixe (snap)
+        self.draw_and_interact_preview_guides(
+            ui,
+            &painter,
+            rect,
+            img_rect,
+            proj_w,
+            proj_h,
+            interactive,
+        );
+
         if self.prefs.safe_guides.rulers {
-            self.draw_preview_rulers(&painter, rect, img_rect, proj_w, proj_h);
+            self.draw_preview_rulers(ui, &painter, rect, img_rect, proj_w, proj_h, interactive);
         }
 
         if self.opts.preview_mute_video {
@@ -2032,15 +2148,150 @@ impl App {
         img_rect
     }
 
-    /// Réguas em pixels do projeto nas bordas de cima e da esquerda da área
-    /// da prévia, alinhadas à imagem (já com zoom e pan).
+    /// Guias personalizadas puxadas das réguas + feedback visual de encaixe (snap).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_and_interact_preview_guides(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        _rect: Rect,
+        img_rect: Rect,
+        proj_w: u32,
+        proj_h: u32,
+        interactive: bool,
+    ) {
+        // Linhas ciano brilhantes de feedback de encaixe durante arraste de FX/Texto
+        let snap_stroke = Stroke::new(1.5_f32, Color32::from_rgb(0, 235, 255));
+        if let Some(sx) = self.preview_snap_feedback.0 {
+            let x = img_rect.left() + img_rect.width() * sx.clamp(0.0, 1.0);
+            painter.line_segment(
+                [pos2(x, img_rect.top()), pos2(x, img_rect.bottom())],
+                snap_stroke,
+            );
+        }
+        if let Some(sy) = self.preview_snap_feedback.1 {
+            let y = img_rect.top() + img_rect.height() * sy.clamp(0.0, 1.0);
+            painter.line_segment(
+                [pos2(img_rect.left(), y), pos2(img_rect.right(), y)],
+                snap_stroke,
+            );
+        }
+
+        if self.preview_guides.guides.is_empty() {
+            return;
+        }
+        let mut to_remove: Option<usize> = None;
+        let len = self.preview_guides.guides.len();
+        for idx in 0..len {
+            let Some(g) = self.preview_guides.guides.get(idx).copied() else {
+                continue;
+            };
+            let (p0, p1, hit_r) = if g.vertical {
+                let x = img_rect.left() + img_rect.width() * g.pos;
+                (
+                    pos2(x, img_rect.top()),
+                    pos2(x, img_rect.bottom()),
+                    Rect::from_min_max(
+                        pos2(x - 4.0, img_rect.top()),
+                        pos2(x + 4.0, img_rect.bottom()),
+                    ),
+                )
+            } else {
+                let y = img_rect.top() + img_rect.height() * g.pos;
+                (
+                    pos2(img_rect.left(), y),
+                    pos2(img_rect.right(), y),
+                    Rect::from_min_max(
+                        pos2(img_rect.left(), y - 4.0),
+                        pos2(img_rect.right(), y + 4.0),
+                    ),
+                )
+            };
+            let mut active = false;
+            if interactive {
+                let resp = ui.interact(
+                    hit_r.intersect(ui.clip_rect()),
+                    ui.id().with(("pv_custom_guide", idx)),
+                    Sense::click_and_drag(),
+                );
+                if resp.hovered() || resp.dragged() {
+                    active = true;
+                    ui.ctx().set_cursor_icon(if g.vertical {
+                        egui::CursorIcon::ResizeHorizontal
+                    } else {
+                        egui::CursorIcon::ResizeVertical
+                    });
+                }
+                if resp.dragged() {
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                        let norm = if g.vertical {
+                            (pos.x - img_rect.left()) / img_rect.width().max(1.0)
+                        } else {
+                            (pos.y - img_rect.top()) / img_rect.height().max(1.0)
+                        };
+                        if !(-0.02..=1.02).contains(&norm) {
+                            to_remove = Some(idx);
+                        } else {
+                            self.preview_guides.move_guide(idx, norm.clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                if resp.double_clicked() {
+                    to_remove = Some(idx);
+                }
+            }
+            let col = if active {
+                Color32::from_rgb(255, 220, 70)
+            } else {
+                Color32::from_rgba_unmultiplied(0, 215, 255, 185)
+            };
+            painter.line_segment(
+                [p0, p1],
+                Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, col),
+            );
+            if active {
+                let px_val = if g.vertical {
+                    (g.pos * proj_w as f32).round() as u32
+                } else {
+                    (g.pos * proj_h as f32).round() as u32
+                };
+                let label = if g.vertical {
+                    format!("X:{px_val}px")
+                } else {
+                    format!("Y:{px_val}px")
+                };
+                let at = if g.vertical {
+                    pos2(p0.x + 4.0, img_rect.top() + 18.0)
+                } else {
+                    pos2(img_rect.left() + 18.0, p0.y - 12.0)
+                };
+                painter.text(
+                    at,
+                    egui::Align2::LEFT_TOP,
+                    label,
+                    egui::FontId::monospace(9.5),
+                    Color32::from_rgb(255, 230, 100),
+                );
+            }
+        }
+        if let Some(idx) = to_remove {
+            self.preview_guides.remove(idx);
+        }
+    }
+
+    /// Réguas interativas em pixels do projeto nas bordas de cima e da esquerda
+    /// da área da prévia: arrastar das réguas cria guias personalizadas; passar
+    /// o cursor mostra a posição ao vivo e a amostra RGB.
+    #[allow(clippy::too_many_arguments)]
     fn draw_preview_rulers(
-        &self,
+        &mut self,
+        ui: &mut egui::Ui,
         painter: &egui::Painter,
         rect: Rect,
         img_rect: Rect,
         proj_w: u32,
         proj_h: u32,
+        interactive: bool,
     ) {
         const T: f32 = 14.0;
         let bg = Color32::from_black_alpha(170);
@@ -2053,6 +2304,76 @@ impl App {
         );
         painter.rect_filled(top, 0.0, bg);
         painter.rect_filled(left, 0.0, bg);
+
+        if interactive {
+            // Arrastar da régua superior cria guia horizontal; da esquerda cria guia vertical.
+            let top_id = ui.id().with("pv_ruler_top_drag");
+            let top_resp = ui.interact(top, ui.id().with("pv_ruler_top"), Sense::drag());
+            if top_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if top_resp.drag_started() {
+                let idx = self.preview_guides.add(false, 0.0);
+                if let Some(i) = idx {
+                    ui.data_mut(|d| d.insert_temp(top_id, i));
+                }
+            }
+            if top_resp.dragged() {
+                if let (Some(idx), Some(pos)) = (
+                    ui.data(|d| d.get_temp::<usize>(top_id)),
+                    ui.input(|i| i.pointer.interact_pos()),
+                ) {
+                    let ny =
+                        ((pos.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0);
+                    self.preview_guides.move_guide(idx, ny);
+                }
+            }
+            if top_resp.drag_stopped() {
+                if let (Some(idx), Some(pos)) = (
+                    ui.data(|d| d.get_temp::<usize>(top_id)),
+                    ui.input(|i| i.pointer.interact_pos()),
+                ) {
+                    if pos.y <= img_rect.top() + 2.0 {
+                        self.preview_guides.remove(idx);
+                    }
+                }
+                ui.data_mut(|d| d.remove::<usize>(top_id));
+            }
+
+            let left_id = ui.id().with("pv_ruler_left_drag");
+            let left_resp = ui.interact(left, ui.id().with("pv_ruler_left"), Sense::drag());
+            if left_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if left_resp.drag_started() {
+                let idx = self.preview_guides.add(true, 0.0);
+                if let Some(i) = idx {
+                    ui.data_mut(|d| d.insert_temp(left_id, i));
+                }
+            }
+            if left_resp.dragged() {
+                if let (Some(idx), Some(pos)) = (
+                    ui.data(|d| d.get_temp::<usize>(left_id)),
+                    ui.input(|i| i.pointer.interact_pos()),
+                ) {
+                    let nx =
+                        ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
+                    self.preview_guides.move_guide(idx, nx);
+                }
+            }
+            if left_resp.drag_stopped() {
+                if let (Some(idx), Some(pos)) = (
+                    ui.data(|d| d.get_temp::<usize>(left_id)),
+                    ui.input(|i| i.pointer.interact_pos()),
+                ) {
+                    if pos.x <= img_rect.left() + 2.0 {
+                        self.preview_guides.remove(idx);
+                    }
+                }
+                ui.data_mut(|d| d.remove::<usize>(left_id));
+            }
+        }
+
         for t in
             crate::preview_overlays::ruler_ticks(img_rect.left(), img_rect.width(), proj_w, 8.0)
         {
@@ -2093,6 +2414,54 @@ impl App {
                     font.clone(),
                     fg,
                 );
+            }
+        }
+
+        // Indicador vivo da posição do ponteiro nas réguas + leitura (X, Y) e RGB
+        if interactive {
+            if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+                if img_rect.contains(p) {
+                    let accent = Stroke::new(1.5_f32, self.theme.accent);
+                    if p.x >= top.left() + T && p.x <= top.right() {
+                        painter
+                            .line_segment([pos2(p.x, top.top()), pos2(p.x, top.bottom())], accent);
+                    }
+                    if p.y >= left.top() && p.y <= left.bottom() {
+                        painter.line_segment(
+                            [pos2(left.left(), p.y), pos2(left.right(), p.y)],
+                            accent,
+                        );
+                    }
+                    let nx = ((p.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
+                    let ny = ((p.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0);
+                    let px = (nx * proj_w.saturating_sub(1) as f32).round() as u32;
+                    let py = (ny * proj_h.saturating_sub(1) as f32).round() as u32;
+                    let rgb_str = self
+                        .preview_last_rgba
+                        .as_ref()
+                        .and_then(|(w, h, b)| {
+                            crate::preview_overlays::sample_rgba_norm(*w, *h, b, nx, ny)
+                        })
+                        .map(|c| format!("  RGB({},{},{})", c[0], c[1], c[2]))
+                        .unwrap_or_default();
+                    let hud = format!("X:{px} Y:{py}{rgb_str}");
+                    let hud_rect = Rect::from_min_size(
+                        pos2(rect.right() - 185.0, rect.bottom() - 18.0),
+                        vec2(180.0, 16.0),
+                    );
+                    painter.rect_filled(
+                        hud_rect,
+                        2.0,
+                        Color32::from_rgba_unmultiplied(12, 14, 18, 195),
+                    );
+                    painter.text(
+                        hud_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        hud,
+                        egui::FontId::monospace(9.5),
+                        Color32::from_white_alpha(230),
+                    );
+                }
             }
         }
     }

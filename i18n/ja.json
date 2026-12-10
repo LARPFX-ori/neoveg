@@ -3563,5 +3563,13 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "フィートとフレーム 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Seleção de região na prévia": "プレビュー内の領域選択",
+  "Controles de FX na prévia": "プレビュー上の FX コントロール",
+  "Encaixar nas guias e grade da prévia": "プレビューガイドとグリッドにスナップ",
+  "Colunas": "列",
+  "Linhas": "行",
+  "Limpar guias da prévia": "プレビューガイドをクリア",
+  "Conta-gotas": "スポイト",
+  "Clique na Prévia de Vídeo para capturar a cor deste parâmetro": "ビデオプレビューをクリックしてこのパラメーターの色を取得します"
 }
