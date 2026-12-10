@@ -3563,5 +3563,12 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pieds et images 35 mm (16 i/p)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 i/s)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 i/s)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)",
+  "MXF OP1a — Avid DNxHD (VC-3 + PCM 24-bit)": "MXF OP1a — Avid DNxHD (VC-3 + PCM 24 bits)",
+  "MXF OP1a — Avid DNxHR HQ (VC-3 + PCM 24-bit)": "MXF OP1a — Avid DNxHR HQ (VC-3 + PCM 24 bits)",
+  "Exportar legendas SCC (CEA-608) (.scc)...": "Exporter les sous-titres SCC (CEA-608) (.scc)...",
+  "Importar OMF (.omf)...": "Importer OMF (.omf)...",
+  "Exportar OMF (.omf)...": "Exporter OMF (.omf)...",
+  "Legendas (SCC CEA-608)": "Sous-titres (SCC CEA-608)",
+  "Legendas SCC (CEA-608)": "Sous-titres SCC (CEA-608)"
 }

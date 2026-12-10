@@ -4106,3 +4106,23 @@ fn kittest_letras_num_painel_de_lista_nao_viram_atalho() {
     type_s(&mut harness);
     assert_eq!(count(&harness), before + 1, "na timeline o S divide");
 }
+
+#[test]
+fn kittest_entrega_broadcast_comandos_omf_scc_e_mxf_dnxhr() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+
+    assert!(harness.state().cmd_enabled("file.import_omf"));
+    assert!(harness.state().cmd_enabled("file.export_omf"));
+    assert!(harness.state().cmd_enabled("file.export_scc"));
+
+    let presets = neoveg_engine::encoder::presets::system_presets();
+    assert!(presets
+        .iter()
+        .any(|p| p.format == neoveg_engine::render::RenderFormat::MxfDnxhd));
+    assert!(presets
+        .iter()
+        .any(|p| p.format == neoveg_engine::render::RenderFormat::MxfDnxhr));
+}

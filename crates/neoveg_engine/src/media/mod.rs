@@ -16,6 +16,8 @@ pub mod convert;
 #[forbid(unsafe_code)]
 pub mod demux;
 #[forbid(unsafe_code)]
+pub mod dnxhd;
+#[forbid(unsafe_code)]
 pub mod fallback;
 #[forbid(unsafe_code)]
 pub mod ffv1;
@@ -31,6 +33,8 @@ pub(crate) mod mf;
 pub mod mkv;
 #[forbid(unsafe_code)]
 pub mod mov;
+#[forbid(unsafe_code)]
+pub mod mxf;
 pub(crate) mod pcm_disk;
 #[forbid(unsafe_code)]
 mod system;
