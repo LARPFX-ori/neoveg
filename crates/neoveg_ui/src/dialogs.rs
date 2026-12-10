@@ -5519,6 +5519,153 @@ impl App {
                         }
                     }
                 }
+                GenSpec::Shape(sh) => {
+                    egui::ComboBox::from_label(tr(lang, "Forma"))
+                        .selected_text(sh.kind.name_in(lang))
+                        .show_ui(ui, |ui| {
+                            for k in crate::model::ShapeKind::ALL {
+                                ui.selectable_value(&mut sh.kind, k, k.name_in(lang));
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "Preenchimento"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut sh.fill);
+                        ui.label(tr(lang, "Borda"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut sh.stroke);
+                        ui.label(tr(lang, "Fundo"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut sh.background);
+                    });
+                    ui.add(egui::Slider::new(&mut sh.x, 0.0..=1.0).text("X"));
+                    ui.add(egui::Slider::new(&mut sh.y, 0.0..=1.0).text("Y"));
+                    ui.add(egui::Slider::new(&mut sh.width, 0.02..=1.0).text(tr(lang, "Largura")));
+                    ui.add(egui::Slider::new(&mut sh.height, 0.02..=1.0).text(tr(lang, "Altura")));
+                    ui.add(
+                        egui::Slider::new(&mut sh.stroke_width, 0.0..=0.15)
+                            .text(tr(lang, "Espessura da borda")),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut sh.corner_radius, 0.0..=0.5)
+                            .text(tr(lang, "Raio dos cantos")),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut sh.rotation, -180.0..=180.0)
+                            .text(tr(lang, "Rotação (°)")),
+                    );
+                    if matches!(
+                        sh.kind,
+                        crate::model::ShapeKind::Star | crate::model::ShapeKind::Polygon
+                    ) {
+                        ui.add(egui::Slider::new(&mut sh.sides, 3..=12).text(tr(lang, "Lados")));
+                    }
+                }
+                GenSpec::Counter(ct) => {
+                    egui::ComboBox::from_label(tr(lang, "Formato"))
+                        .selected_text(ct.format.name_in(lang))
+                        .show_ui(ui, |ui| {
+                            for f in crate::model::CounterFormat::ALL {
+                                ui.selectable_value(&mut ct.format, f, f.name_in(lang));
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "Início"));
+                        ui.add(egui::DragValue::new(&mut ct.start_value).speed(1.0));
+                        ui.label(tr(lang, "Fim"));
+                        ui.add(egui::DragValue::new(&mut ct.end_value).speed(1.0));
+                    });
+                    ui.add(
+                        egui::Slider::new(&mut ct.duration, 0.5..=3600.0)
+                            .text(tr(lang, "Duração (s)")),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "Prefixo"));
+                        ui.text_edit_singleline(&mut ct.prefix);
+                        ui.label(tr(lang, "Sufixo"));
+                        ui.text_edit_singleline(&mut ct.suffix);
+                    });
+                    ui.add(
+                        egui::Slider::new(&mut ct.size, 2.0..=36.0).text(tr(lang, "Tamanho (%)")),
+                    );
+                    ui.add(egui::Slider::new(&mut ct.x, 0.0..=1.0).text("X"));
+                    ui.add(egui::Slider::new(&mut ct.y, 0.0..=1.0).text("Y"));
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "Cor do texto"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut ct.color);
+                        ui.label(tr(lang, "Contorno"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut ct.outline_color);
+                        ui.label(tr(lang, "Fundo"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut ct.background);
+                    });
+                }
+                GenSpec::BroadcastBars { standard } => {
+                    egui::ComboBox::from_label(tr(lang, "Padrão"))
+                        .selected_text(standard.name_in(lang))
+                        .show_ui(ui, |ui| {
+                            for st in crate::model::BroadcastBarsStandard::ALL {
+                                ui.selectable_value(standard, st, st.name_in(lang));
+                            }
+                        });
+                }
+                GenSpec::ColorGradient(cg) => {
+                    egui::ComboBox::from_label(tr(lang, "Tipo"))
+                        .selected_text(cg.kind.name_in(lang))
+                        .show_ui(ui, |ui| {
+                            for k in crate::model::GradientKind::ALL {
+                                ui.selectable_value(&mut cg.kind, k, k.name_in(lang));
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "Cor inicial"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut cg.a);
+                        if cg.use_mid {
+                            ui.label(tr(lang, "Cor média"));
+                            ui.color_edit_button_rgba_unmultiplied(&mut cg.b);
+                        }
+                        ui.label(tr(lang, "Cor final"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut cg.c);
+                    });
+                    ui.checkbox(&mut cg.use_mid, tr(lang, "Usar 3ª cor intermediária"));
+                    if cg.use_mid {
+                        ui.add(
+                            egui::Slider::new(&mut cg.mid_pos, 0.05..=0.95)
+                                .text(tr(lang, "Posição intermediária")),
+                        );
+                    }
+                    ui.add(egui::Slider::new(&mut cg.cx, 0.0..=1.0).text("Centro X"));
+                    ui.add(egui::Slider::new(&mut cg.cy, 0.0..=1.0).text("Centro Y"));
+                    ui.add(
+                        egui::Slider::new(&mut cg.angle, -180.0..=180.0).text(tr(lang, "Ângulo")),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut cg.aspect, 0.2..=4.0).text(tr(lang, "Proporção")),
+                    );
+                }
+                GenSpec::ProNoise(pn) => {
+                    egui::ComboBox::from_label(tr(lang, "Estilo"))
+                        .selected_text(pn.style.name_in(lang))
+                        .show_ui(ui, |ui| {
+                            for st in crate::model::ProNoiseStyle::ALL {
+                                ui.selectable_value(&mut pn.style, st, st.name_in(lang));
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label(tr(lang, "Cor inicial"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut pn.a);
+                        ui.label(tr(lang, "Cor média"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut pn.b);
+                        ui.label(tr(lang, "Cor final"));
+                        ui.color_edit_button_rgba_unmultiplied(&mut pn.c);
+                    });
+                    ui.add(egui::Slider::new(&mut pn.freq_x, 0.5..=24.0).text("Freq X"));
+                    ui.add(egui::Slider::new(&mut pn.freq_y, 0.5..=24.0).text("Freq Y"));
+                    ui.add(egui::Slider::new(&mut pn.octaves, 1..=8).text(tr(lang, "Detalhe")));
+                    ui.checkbox(&mut pn.animated, tr(lang, "Animado"));
+                    if pn.animated {
+                        ui.add(
+                            egui::Slider::new(&mut pn.speed, 0.0..=5.0)
+                                .text(tr(lang, "Velocidade")),
+                        );
+                    }
+                }
             });
         if spec != before {
             self.dlg.edit_in_progress = self.dlg.edit_in_progress && true;

@@ -1097,6 +1097,26 @@ fn export_media_ref(item: Option<&MediaItem>, fps: FrameRate, sr: Option<u32>) -
                     "Ofx",
                     serde_json::json!({ "plugin_id": r.plugin_id, "label": r.label }),
                 ),
+                GenSpec::Shape(sh) => (
+                    "Shape",
+                    serde_json::json!({ "kind": format!("{:?}", sh.kind) }),
+                ),
+                GenSpec::Counter(ct) => (
+                    "Counter",
+                    serde_json::json!({ "start": ct.start_value, "end": ct.end_value }),
+                ),
+                GenSpec::BroadcastBars { standard } => (
+                    "BroadcastBars",
+                    serde_json::json!({ "standard": format!("{standard:?}") }),
+                ),
+                GenSpec::ColorGradient(cg) => (
+                    "ColorGradient",
+                    serde_json::json!({ "kind": format!("{:?}", cg.kind) }),
+                ),
+                GenSpec::ProNoise(pn) => (
+                    "ProNoise",
+                    serde_json::json!({ "style": format!("{:?}", pn.style) }),
+                ),
             };
             serde_json::json!({
                 "OTIO_SCHEMA": "GeneratorReference.1",
