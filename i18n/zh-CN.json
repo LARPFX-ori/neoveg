@@ -3563,5 +3563,10 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "Modo Trim dinâmico (J/K/L)": "动态修剪模式 (J/K/L)",
+  "Modo Trim dinâmico desativado.": "已关闭动态修剪模式。",
+  "Modo Trim dinâmico ativo: use J/K/L para aparar o corte em tempo real.": "动态修剪已启用：使用 J/K/L 实时修剪剪辑点。",
+  "Trim dinâmico pausado.": "动态修剪已暂停。",
+  "Trim dinâmico cancelado.": "已取消动态修剪。"
 }

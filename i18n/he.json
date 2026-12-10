@@ -3563,5 +3563,10 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Modo Trim dinâmico (J/K/L)": "מצב חיתוך דינמי (J/K/L)",
+  "Modo Trim dinâmico desativado.": "מצב חיתוך דינמי כובה.",
+  "Modo Trim dinâmico ativo: use J/K/L para aparar o corte em tempo real.": "חיתוך דינמי פעיל: השתמש ב-J/K/L כדי לקצץ את החתך בזמן אמת.",
+  "Trim dinâmico pausado.": "החיתוך הדינמי הושהה.",
+  "Trim dinâmico cancelado.": "החיתוך הדינמי בוטל."
 }

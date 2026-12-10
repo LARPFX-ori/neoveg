@@ -48,6 +48,7 @@ pub(crate) const MORE_TOOLS_COMMANDS: &[&[&str]] = &[
         "edit.crossfade_to_cut",
         "edit.detect_scenes",
         "edit.expanded_edit_mode",
+        "edit.dynamic_trim_mode",
         "edit.trim_to_selection",
         "edit.trim_start",
         "edit.trim_end",
@@ -4611,6 +4612,7 @@ impl App {
                 self.cmd_menu_btn(ui, "edit.crossfade_to_cut");
                 self.cmd_menu_btn(ui, "edit.detect_scenes");
                 self.cmd_menu_btn(ui, "edit.expanded_edit_mode");
+                self.cmd_menu_chk(ui, self.opts.dynamic_trim_mode, "edit.dynamic_trim_mode");
                 if self.session.expanded_edit.is_some() {
                     self.cmd_menu_btn(ui, "edit.expanded_nudge_left");
                     self.cmd_menu_btn(ui, "edit.expanded_nudge_right");
@@ -5266,6 +5268,9 @@ impl App {
             "edit.trim_end" => (Icon::TrimEnd, None, None),
             "edit.detect_scenes" => (Icon::SceneDetect, None, None),
             "edit.expanded_edit_mode" => (Icon::ExpandedEdit, None, None),
+            "edit.dynamic_trim_mode" => {
+                (Icon::ExpandedEdit, None, Some(self.opts.dynamic_trim_mode))
+            }
             "edit.paste_attributes" | "edit.paste_attributes_selective" => {
                 (Icon::PasteAttributes, None, None)
             }
@@ -6527,6 +6532,20 @@ impl App {
                 .icon_style
                 .resolve(self.prefs.edit_layout.layout_type),
         );
+        if self.session.is_dynamic_trimming() {
+            let dt_s = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+            let dt_ms = ((dt_s as f64) * 1000.0).round() as i64;
+            if dt_ms > 0 {
+                self.session
+                    .advance_dynamic_trim(Ticks::from_millis_i64(dt_ms));
+                self.sync_after_session();
+            }
+            ctx.request_repaint();
+        }
+        if self.session.dynamic_trim.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.session.cancel_dynamic_trim();
+            self.sync_after_session();
+        }
         // idioma, ícone e acoplamento persistido das janelas próprias dos diálogos
         self.active_cursor = crate::cursors::NeovegCursor::default();
         crate::dialog_window::set_context(ctx, self.lang(), &self.window_icon);

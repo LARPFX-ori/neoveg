@@ -1727,6 +1727,18 @@ pub static COMMANDS: &[CommandDef] = &[
         },
     },
     CommandDef {
+        id: "edit.dynamic_trim_mode",
+        label: "Modo Trim dinâmico (J/K/L)",
+        menu_path: "Editar/Modo Trim dinâmico (J/K/L)",
+        default_shortcut: None,
+        needs_ui: false,
+        enabled: always_enabled,
+        run: |s, h| {
+            s.toggle_dynamic_trim_mode();
+            ok_mutated(s, h)
+        },
+    },
+    CommandDef {
         id: "edit.expanded_nudge_left",
         label: "Deslocar corte 1 quadro à esquerda",
         menu_path: "Editar/Expandido: -1 quadro",
@@ -4474,15 +4486,19 @@ pub static COMMANDS: &[CommandDef] = &[
         menu_path: "Transporte/Scrub reverso",
         default_shortcut: Some(Shortcut::plain(ShortcutKey::J)),
         needs_ui: true,
-        enabled: ui_enabled,
-        run: |_s, h| {
+        enabled: |s, h| h.supports_ui() || (s.opts.dynamic_trim_mode && s.expanded_edit.is_some()),
+        run: |s, h| {
+            if s.opts.dynamic_trim_mode && s.expanded_edit.is_some() {
+                s.dynamic_trim_shuttle(false);
+                return ok_mutated(s, h);
+            }
             let cur = h.shuttle_speed();
-            let s = if cur < 0.0 {
+            let spd = if cur < 0.0 {
                 (cur * 2.0).max(-8.0)
             } else {
                 -1.0
             };
-            ui_action(UiAction::Shuttle(s), h)
+            ui_action(UiAction::Shuttle(spd), h)
         },
     },
     CommandDef {
@@ -4491,8 +4507,12 @@ pub static COMMANDS: &[CommandDef] = &[
         menu_path: "Transporte/Pausar scrub",
         default_shortcut: Some(Shortcut::plain(ShortcutKey::K)),
         needs_ui: true,
-        enabled: |_, h| h.supports_ui() && h.is_playing(),
-        run: |_s, h| {
+        enabled: |s, h| s.dynamic_trim.is_some() || (h.supports_ui() && h.is_playing()),
+        run: |s, h| {
+            if s.dynamic_trim.is_some() {
+                s.commit_dynamic_trim();
+                return ok_mutated(s, h);
+            }
             ui_action(
                 UiAction::Stop {
                     restore_cursor: true,
@@ -4507,18 +4527,22 @@ pub static COMMANDS: &[CommandDef] = &[
         menu_path: "Transporte/Scrub avanço",
         default_shortcut: Some(Shortcut::plain(ShortcutKey::L)),
         needs_ui: true,
-        enabled: ui_enabled,
-        run: |_s, h| {
+        enabled: |s, h| h.supports_ui() || (s.opts.dynamic_trim_mode && s.expanded_edit.is_some()),
+        run: |s, h| {
+            if s.opts.dynamic_trim_mode && s.expanded_edit.is_some() {
+                s.dynamic_trim_shuttle(true);
+                return ok_mutated(s, h);
+            }
             let cur = h.shuttle_speed();
-            let s = if cur > 0.0 && h.is_playing() {
+            let spd = if cur > 0.0 && h.is_playing() {
                 (cur * 2.0).min(8.0)
             } else {
                 1.0
             };
-            if s == 1.0 {
+            if spd == 1.0 {
                 ui_action(UiAction::Play, h)
             } else {
-                ui_action(UiAction::Shuttle(s), h)
+                ui_action(UiAction::Shuttle(spd), h)
             }
         },
     },

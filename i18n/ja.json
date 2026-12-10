@@ -3563,5 +3563,10 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "フィートとフレーム 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Modo Trim dinâmico (J/K/L)": "ダイナミックトリムモード (J/K/L)",
+  "Modo Trim dinâmico desativado.": "ダイナミックトリムモードを無効にしました。",
+  "Modo Trim dinâmico ativo: use J/K/L para aparar o corte em tempo real.": "ダイナミックトリム有効: J/K/L でリアルタイムにカットをトリムできます。",
+  "Trim dinâmico pausado.": "ダイナミックトリムを一時停止しました。",
+  "Trim dinâmico cancelado.": "ダイナミックトリムをキャンセルしました。"
 }

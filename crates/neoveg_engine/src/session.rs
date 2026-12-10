@@ -206,6 +206,21 @@ pub struct ExpandedEditState {
     pub focus: ExpandedEdgeFocus,
 }
 
+/// Estado do aparo dinâmico contínuo com J/K/L (*Dynamic Trim*, fora do Desfazer).
+#[derive(Clone, Debug)]
+pub struct DynamicTrimState {
+    /// Velocidade atual do aparo dinâmico (`-8.0..=8.0`; `0.0` = parado).
+    pub speed: f64,
+    /// Acumulador de ticks fracionários entre passos de quadro inteiros.
+    pub remainder: i128,
+    /// Projeto original antes do gesto, garantindo 1 único ponto de Desfazer.
+    pub base_project: Project,
+    /// Ponto de edição original antes do gesto.
+    pub base_edit_point: Ticks,
+    /// Deslocamento acumulado efetivamente aplicado desde `base_project`.
+    pub applied_delta: Ticks,
+}
+
 /// Máscara de seleção para "Colar atributos do evento" (Paste Event Attributes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PasteAttributesMask {
@@ -369,6 +384,9 @@ pub struct EditorOptions {
     /// leva junto os pontos de envelope e os quadros-chave da trilha no
     /// trecho dele.
     pub lock_envelopes: bool,
+    /// Modo Trim dinâmico (*Dynamic Trim*, estilo DaVinci Resolve / Avid):
+    /// com o modo expandido ativo, `J`/`K`/`L` aparam a junção continuamente.
+    pub dynamic_trim_mode: bool,
 }
 
 /// Espaçamento configurável da grade vertical da régua da timeline (pp. 86, 232).
@@ -480,6 +498,7 @@ impl Default for EditorOptions {
             snap_to_all_events: true,
             show_event_headers: true,
             lock_envelopes: false,
+            dynamic_trim_mode: false,
         }
     }
 }
@@ -519,6 +538,8 @@ pub struct EditorSession {
     pub box_axis: BoxAxisMode,
     /// Modo de edição expandido (prévia dupla A/B e ajuste preciso de corte, p. 329).
     pub expanded_edit: Option<ExpandedEditState>,
+    /// Sessão de aparo dinâmico em andamento com J/K/L (*Dynamic Trim*).
+    pub dynamic_trim: Option<DynamicTrimState>,
     /// Mídia atualmente focada no painel Mídia do Projeto (para comandos de Substituir / Selecionar).
     pub active_media_id: Option<Id>,
     /// Storyboard atualmente selecionado na aba Storyboard.
@@ -597,6 +618,7 @@ impl EditorSession {
             edit_tool: EditTool::Normal,
             box_axis: BoxAxisMode::Both,
             expanded_edit: None,
+            dynamic_trim: None,
             active_media_id: None,
             active_storyboard_id,
             status: tr(
@@ -4929,6 +4951,7 @@ impl EditorSession {
     /// corte mais próxima do cursor (ou da borda direita da seleção).
     pub fn toggle_expanded_edit(&mut self) -> bool {
         if self.expanded_edit.is_some() {
+            self.commit_dynamic_trim();
             self.expanded_edit = None;
             self.set_status("Modo de edição expandido desativado.");
             return false;
@@ -5053,147 +5076,231 @@ impl EditorSession {
         let Some(exp) = self.expanded_edit.clone() else {
             return false;
         };
-        let Some(tr) = self.project.tracks.get(exp.track_idx) else {
+        if self.project.tracks.get(exp.track_idx).is_none() {
             self.expanded_edit = None;
-            return false;
-        };
-        if tr.locked || delta == Ticks::ZERO {
+            self.dynamic_trim = None;
             return false;
         }
+        let mut probe = self.project.clone();
+        let Some(new_pt) = apply_expanded_edit_delta(&mut probe, &exp, delta) else {
+            return false;
+        };
+        self.checkpoint();
+        self.project = probe;
+        if let Some(st) = self.expanded_edit.as_mut() {
+            st.edit_point = new_pt;
+        }
+        self.cursor = new_pt;
+        self.changed();
+        true
+    }
+
+    /// Alterna o modo **Trim dinâmico** (*Dynamic Trim* com J/K/L).
+    /// Ao ligar, abre automaticamente o Modo de Edição Expandido na junção mais próxima.
+    pub fn toggle_dynamic_trim_mode(&mut self) -> bool {
+        if self.opts.dynamic_trim_mode {
+            self.commit_dynamic_trim();
+            self.opts.dynamic_trim_mode = false;
+            self.set_status(tr(self.lang, "Modo Trim dinâmico desativado."));
+            return false;
+        }
+        self.opts.dynamic_trim_mode = true;
+        if self.expanded_edit.is_none() {
+            let _ = self.toggle_expanded_edit();
+        }
+        self.set_status(tr(
+            self.lang,
+            "Modo Trim dinâmico ativo: use J/K/L para aparar o corte em tempo real.",
+        ));
+        true
+    }
+
+    /// Retorna `true` enquanto o aparo dinâmico está avançando/recuando com velocidade não nula.
+    pub fn is_dynamic_trimming(&self) -> bool {
+        self.dynamic_trim
+            .as_ref()
+            .is_some_and(|d| d.speed.is_finite() && d.speed != 0.0)
+    }
+
+    /// Aciona ou acelera o aparo dinâmico para frente (`L`) ou para trás (`J`).
+    pub fn dynamic_trim_shuttle(&mut self, forward: bool) -> bool {
+        if !self.opts.dynamic_trim_mode {
+            return false;
+        }
+        if self.expanded_edit.is_none() && !self.toggle_expanded_edit() {
+            return false;
+        }
+        let Some(exp) = self.expanded_edit.clone() else {
+            return false;
+        };
+        let mut first_tap = false;
+        if self.dynamic_trim.is_none() {
+            self.dynamic_trim = Some(DynamicTrimState {
+                speed: 0.0,
+                remainder: 0,
+                base_project: self.project.clone(),
+                base_edit_point: exp.edit_point,
+                applied_delta: Ticks::ZERO,
+            });
+            first_tap = true;
+        }
+        let new_speed = if let Some(dt) = self.dynamic_trim.as_mut() {
+            let cur = dt.speed;
+            dt.speed = if forward {
+                if cur > 0.0 {
+                    (cur * 2.0).min(8.0)
+                } else {
+                    1.0
+                }
+            } else if cur < 0.0 {
+                (cur * 2.0).max(-8.0)
+            } else {
+                -1.0
+            };
+            dt.speed
+        } else {
+            return false;
+        };
+        // No primeiro toque, desloca imediatamente 1 quadro para resposta tátil instantânea.
+        if first_tap {
+            let fd = self
+                .project
+                .settings
+                .frame_dur()
+                .max(Ticks::from_millis_i64(1));
+            let step = if forward { fd } else { -fd };
+            let _ = self.apply_dynamic_trim_step(step);
+        }
+        let dir = if new_speed > 0.0 { "+" } else { "" };
+        self.set_status(format!("Trim dinâmico ({dir}{new_speed:.0}×)"));
+        true
+    }
+
+    /// Avança o aparo dinâmico ativo proporcionalmente ao tempo `elapsed` decorrido.
+    pub fn advance_dynamic_trim(&mut self, elapsed: Ticks) -> bool {
+        if elapsed <= Ticks::ZERO {
+            return false;
+        }
+        let speed = match &self.dynamic_trim {
+            Some(dt) if dt.speed.is_finite() && dt.speed != 0.0 => dt.speed,
+            _ => return false,
+        };
         let fd = self
             .project
             .settings
             .frame_dur()
             .max(Ticks::from_millis_i64(1));
-        let snap: Vec<TrackEventSnapshot> = tr
-            .events
-            .iter()
-            .filter(|e| !e.locked)
-            .map(|e| TrackEventSnapshot {
-                id: e.id,
-                track_idx: exp.track_idx,
-                start: e.start,
-                length: e.length,
-                offset: e.offset,
-                rate: e.rate,
-                reverse: e.reverse,
-                looped: e.looped,
-                media_dur: self.project.media(e.media_id).and_then(|m| m.duration),
-            })
-            .collect();
-
-        match (exp.focus, exp.left_event_id, exp.right_event_id) {
-            (ExpandedEdgeFocus::Both, Some(_lid), Some(rid)) => {
-                let mut probe = self.project.clone();
-                if !apply_roll_from_snapshot(&mut probe, exp.track_idx, &snap, rid, true, delta, fd)
-                {
-                    return false;
-                }
-                self.checkpoint();
-                self.project = probe;
-                let new_pt = self
-                    .project
-                    .event(rid)
-                    .map(|e| e.start)
-                    .unwrap_or(exp.edit_point);
-                if let Some(st) = self.expanded_edit.as_mut() {
-                    st.edit_point = new_pt;
-                }
-                self.cursor = new_pt;
-                self.changed();
-                true
-            }
-            (ExpandedEdgeFocus::LeftOut, Some(lid), _)
-            | (ExpandedEdgeFocus::Both, Some(lid), None) => {
-                let Some(left_snap) = snap.iter().find(|s| s.id == lid) else {
-                    return false;
-                };
-                let min_dt = fd - left_snap.length;
-                let mut clamped_dt = delta.max(min_dt);
-                if !left_snap.looped && !left_snap.reverse {
-                    if let (Some(md), Some(avail)) = (
-                        left_snap.media_dur,
-                        left_snap.rate.unscale_ticks(left_snap.offset),
-                    ) {
-                        if let Some(full) = left_snap.rate.unscale_ticks(md) {
-                            let max_len = (full - avail).max(fd);
-                            clamped_dt = clamped_dt.min(max_len - left_snap.length);
-                        }
-                    }
-                }
-                if clamped_dt == Ticks::ZERO {
-                    return false;
-                }
-                self.checkpoint();
-                if let Some(track) = self.project.tracks.get_mut(exp.track_idx) {
-                    let boundary = left_snap.start + left_snap.length;
-                    for ev in &mut track.events {
-                        if ev.id == lid {
-                            ev.length = (left_snap.length + clamped_dt).max(fd);
-                            ev.fade_in.len = ev.fade_in.len.min(ev.length);
-                            ev.fade_out.len = ev.fade_out.len.min(ev.length - ev.fade_in.len);
-                        } else if !ev.locked && ev.start >= boundary - Ticks::from_millis_i64(2) {
-                            ev.start = (ev.start + clamped_dt).max(Ticks::ZERO);
-                        }
-                    }
-                }
-                let new_pt = self
-                    .project
-                    .event(lid)
-                    .map(|e| e.end())
-                    .unwrap_or(exp.edit_point);
-                if let Some(st) = self.expanded_edit.as_mut() {
-                    st.edit_point = new_pt;
-                }
-                self.cursor = new_pt;
-                self.changed();
-                true
-            }
-            (ExpandedEdgeFocus::RightIn, _, Some(rid))
-            | (ExpandedEdgeFocus::Both, None, Some(rid)) => {
-                let Some(right_snap) = snap.iter().find(|s| s.id == rid) else {
-                    return false;
-                };
-                let max_dt = right_snap.length - fd;
-                let mut clamped_dt = delta.min(max_dt);
-                if right_snap.start + clamped_dt < Ticks::ZERO {
-                    clamped_dt = -right_snap.start;
-                }
-                if !right_snap.looped && !right_snap.reverse {
-                    if let Some(back) = right_snap.rate.unscale_ticks(right_snap.offset) {
-                        clamped_dt = clamped_dt.max(-back);
-                    }
-                }
-                if clamped_dt == Ticks::ZERO {
-                    return false;
-                }
-                self.checkpoint();
-                if let Some(ev) = self.project.event_mut(rid) {
-                    ev.start = right_snap.start + clamped_dt;
-                    ev.length = (right_snap.length - clamped_dt).max(fd);
-                    if !ev.reverse {
-                        let new_off =
-                            (right_snap.offset + ev.rate.scale_ticks(clamped_dt)).max(Ticks::ZERO);
-                        let shift = new_off - ev.offset;
-                        ev.shift_offsets(shift);
-                    }
-                    ev.fade_in.len = ev.fade_in.len.min(ev.length);
-                    ev.fade_out.len = ev.fade_out.len.min(ev.length - ev.fade_in.len);
-                }
-                let new_pt = self
-                    .project
-                    .event(rid)
-                    .map(|e| e.start)
-                    .unwrap_or(exp.edit_point);
-                if let Some(st) = self.expanded_edit.as_mut() {
-                    st.edit_point = new_pt;
-                }
-                self.cursor = new_pt;
-                self.changed();
-                true
-            }
-            _ => false,
+        let fd_raw = fd.0.max(1) as i128;
+        let scaled = ((elapsed.0 as f64) * speed).round();
+        if !scaled.is_finite() {
+            return false;
         }
+        let delta_raw = scaled.clamp(-1e15, 1e15) as i128;
+        let step_ticks = {
+            let Some(dt) = self.dynamic_trim.as_mut() else {
+                return false;
+            };
+            dt.remainder = dt.remainder.saturating_add(delta_raw);
+            let whole_frames = dt.remainder / fd_raw;
+            if whole_frames == 0 {
+                return false;
+            }
+            dt.remainder -= whole_frames.saturating_mul(fd_raw);
+            let raw_step = whole_frames.saturating_mul(fd_raw).clamp(
+                -neoveg_common::time::MAX_TICKS as i128,
+                neoveg_common::time::MAX_TICKS as i128,
+            ) as i64;
+            Ticks::from_raw(raw_step)
+        };
+        if step_ticks == Ticks::ZERO {
+            return false;
+        }
+        let moved = self.apply_dynamic_trim_step(step_ticks);
+        if !moved {
+            // Chegou ao limite da mídia ou da borda: para a velocidade mantendo o estado pronto para confirmar.
+            if let Some(dt) = self.dynamic_trim.as_mut() {
+                dt.speed = 0.0;
+                dt.remainder = 0;
+            }
+        }
+        moved
+    }
+
+    fn apply_dynamic_trim_step(&mut self, step: Ticks) -> bool {
+        let Some(exp) = self.expanded_edit.clone() else {
+            self.dynamic_trim = None;
+            return false;
+        };
+        let Some(dt) = self.dynamic_trim.as_ref() else {
+            return false;
+        };
+        let target_delta = Ticks::from_raw(dt.applied_delta.0.saturating_add(step.0));
+        let mut probe = dt.base_project.clone();
+        let base_exp = ExpandedEditState {
+            edit_point: dt.base_edit_point,
+            ..exp
+        };
+        let new_pt = if target_delta == Ticks::ZERO {
+            dt.base_edit_point
+        } else {
+            match apply_expanded_edit_delta(&mut probe, &base_exp, target_delta) {
+                Some(pt) => pt,
+                None => return false,
+            }
+        };
+        let actual_delta = new_pt - dt.base_edit_point;
+        if actual_delta == dt.applied_delta {
+            return false;
+        }
+        self.project = probe;
+        if let Some(st) = self.expanded_edit.as_mut() {
+            st.edit_point = new_pt;
+        }
+        if let Some(st) = self.dynamic_trim.as_mut() {
+            st.applied_delta = actual_delta;
+        }
+        self.cursor = new_pt;
+        self.changed();
+        true
+    }
+
+    /// Confirma o aparo dinâmico ativo (`K`), gravando todo o deslocamento em 1 passo de Desfazer.
+    pub fn commit_dynamic_trim(&mut self) -> bool {
+        let Some(dt) = self.dynamic_trim.take() else {
+            return false;
+        };
+        if dt.applied_delta == Ticks::ZERO {
+            self.set_status(tr(self.lang, "Trim dinâmico pausado."));
+            return true;
+        }
+        let final_project = std::mem::replace(&mut self.project, dt.base_project);
+        self.checkpoint();
+        self.project = final_project;
+        let fd = self
+            .project
+            .settings
+            .frame_dur()
+            .max(Ticks::from_millis_i64(1));
+        let frames = dt.applied_delta.0 / fd.0.max(1);
+        let sign = if frames > 0 { "+" } else { "" };
+        self.set_status(format!("Trim dinâmico confirmado ({sign}{frames} q)."));
+        self.changed();
+        true
+    }
+
+    /// Cancela o aparo dinâmico em andamento (`Esc`), restaurando o projeto sem poluir o Desfazer.
+    pub fn cancel_dynamic_trim(&mut self) -> bool {
+        let Some(dt) = self.dynamic_trim.take() else {
+            return false;
+        };
+        self.project = dt.base_project;
+        if let Some(st) = self.expanded_edit.as_mut() {
+            st.edit_point = dt.base_edit_point;
+        }
+        self.cursor = dt.base_edit_point;
+        self.set_status(tr(self.lang, "Trim dinâmico cancelado."));
+        self.changed();
+        true
     }
 
     /// Alterna armar faixa de áudio para gravação (`Rec`).
@@ -7544,6 +7651,123 @@ impl EditorSession {
     }
 }
 
+/// Aplica um deslocamento `delta` em ticks sobre a junção `exp` em `project`,
+/// sem gravar checkpoint (usado por `nudge_expanded_edit` e pelo Trim dinâmico).
+/// Retorna o novo ponto de edição em `Ticks`, ou `None` se não houve movimento.
+pub(crate) fn apply_expanded_edit_delta(
+    project: &mut Project,
+    exp: &ExpandedEditState,
+    delta: Ticks,
+) -> Option<Ticks> {
+    let tr = project.tracks.get(exp.track_idx)?;
+    if tr.locked || delta == Ticks::ZERO {
+        return None;
+    }
+    let fd = project.settings.frame_dur().max(Ticks::from_millis_i64(1));
+    let snap: Vec<TrackEventSnapshot> = tr
+        .events
+        .iter()
+        .filter(|e| !e.locked)
+        .map(|e| TrackEventSnapshot {
+            id: e.id,
+            track_idx: exp.track_idx,
+            start: e.start,
+            length: e.length,
+            offset: e.offset,
+            rate: e.rate,
+            reverse: e.reverse,
+            looped: e.looped,
+            media_dur: project.media(e.media_id).and_then(|m| m.duration),
+        })
+        .collect();
+
+    match (exp.focus, exp.left_event_id, exp.right_event_id) {
+        (ExpandedEdgeFocus::Both, Some(_lid), Some(rid)) => {
+            if !apply_roll_from_snapshot(project, exp.track_idx, &snap, rid, true, delta, fd) {
+                return None;
+            }
+            Some(
+                project
+                    .event(rid)
+                    .map(|e| e.start)
+                    .unwrap_or(exp.edit_point),
+            )
+        }
+        (ExpandedEdgeFocus::LeftOut, Some(lid), _) | (ExpandedEdgeFocus::Both, Some(lid), None) => {
+            let left_snap = snap.iter().find(|s| s.id == lid)?;
+            let min_dt = fd - left_snap.length;
+            let mut clamped_dt = delta.max(min_dt);
+            if !left_snap.looped && !left_snap.reverse {
+                if let (Some(md), Some(avail)) = (
+                    left_snap.media_dur,
+                    left_snap.rate.unscale_ticks(left_snap.offset),
+                ) {
+                    if let Some(full) = left_snap.rate.unscale_ticks(md) {
+                        let max_len = (full - avail).max(fd);
+                        clamped_dt = clamped_dt.min(max_len - left_snap.length);
+                    }
+                }
+            }
+            if clamped_dt == Ticks::ZERO {
+                return None;
+            }
+            if let Some(track) = project.tracks.get_mut(exp.track_idx) {
+                let boundary = left_snap.start + left_snap.length;
+                for ev in &mut track.events {
+                    if ev.id == lid {
+                        ev.length = (left_snap.length + clamped_dt).max(fd);
+                        ev.fade_in.len = ev.fade_in.len.min(ev.length);
+                        ev.fade_out.len = ev.fade_out.len.min(ev.length - ev.fade_in.len);
+                    } else if !ev.locked && ev.start >= boundary - Ticks::from_millis_i64(2) {
+                        ev.start = (ev.start + clamped_dt).max(Ticks::ZERO);
+                    }
+                }
+            }
+            Some(
+                project
+                    .event(lid)
+                    .map(|e| e.end())
+                    .unwrap_or(exp.edit_point),
+            )
+        }
+        (ExpandedEdgeFocus::RightIn, _, Some(rid)) | (ExpandedEdgeFocus::Both, None, Some(rid)) => {
+            let right_snap = snap.iter().find(|s| s.id == rid)?;
+            let max_dt = right_snap.length - fd;
+            let mut clamped_dt = delta.min(max_dt);
+            if right_snap.start + clamped_dt < Ticks::ZERO {
+                clamped_dt = -right_snap.start;
+            }
+            if !right_snap.looped && !right_snap.reverse {
+                if let Some(back) = right_snap.rate.unscale_ticks(right_snap.offset) {
+                    clamped_dt = clamped_dt.max(-back);
+                }
+            }
+            if clamped_dt == Ticks::ZERO {
+                return None;
+            }
+            if let Some(ev) = project.event_mut(rid) {
+                ev.start = right_snap.start + clamped_dt;
+                ev.length = (right_snap.length - clamped_dt).max(fd);
+                if !ev.reverse {
+                    let new_off =
+                        (right_snap.offset + ev.rate.scale_ticks(clamped_dt)).max(Ticks::ZERO);
+                    let shift = new_off - ev.offset;
+                    ev.shift_offsets(shift);
+                }
+                ev.fade_in.len = ev.fade_in.len.min(ev.length);
+                ev.fade_out.len = ev.fade_out.len.min(ev.length - ev.fade_in.len);
+            }
+            Some(
+                project
+                    .event(rid)
+                    .map(|e| e.start)
+                    .unwrap_or(exp.edit_point),
+            )
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod input_bus_tests {
     use super::*;
@@ -8940,5 +9164,57 @@ mod tests {
         assert!(s.project.media.iter().any(|m| m.id == m1_id));
         assert!(s.project.media.iter().any(|m| m.id == m2_id));
         assert!(!s.project.media.iter().any(|m| m.id == m3_id));
+    }
+
+    #[test]
+    fn trim_dinamico_jkl_desloca_corte_e_desfaz_em_um_passo() {
+        let mut p = Project::new_default();
+        let m = sample_media(1, 1920, 1080, Some(FrameRate::FPS_30));
+        p.media.push(m.clone());
+        let mut e1 = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(4));
+        e1.id = 10;
+        let mut e2 = Event::new(&m, Ticks::from_secs_i64(4), Ticks::from_secs_i64(4));
+        e2.id = 11;
+        e2.offset = Ticks::from_secs_i64(2);
+        p.tracks[0].events.push(e1);
+        p.tracks[0].events.push(e2);
+
+        let mut s = EditorSession::new(p);
+        s.cursor = Ticks::from_secs_i64(4);
+        assert!(s.toggle_dynamic_trim_mode());
+        assert!(s.expanded_edit.is_some());
+
+        let undo_before = s.undo.len();
+        assert!(s.dynamic_trim_shuttle(true));
+        assert!(s.is_dynamic_trimming());
+        // Avança 0.5 s em 1× -> desloca vários quadros para a direita
+        assert!(s.advance_dynamic_trim(Ticks::from_millis_i64(500)));
+        let mid_pt = s.project.event(11).map(|e| e.start).unwrap();
+        assert!(mid_pt > Ticks::from_secs_i64(4));
+
+        // Confirma com K -> exatamente 1 passo de desfazer
+        assert!(s.commit_dynamic_trim());
+        assert!(!s.is_dynamic_trimming());
+        assert_eq!(s.undo.len(), undo_before + 1);
+        assert_eq!(s.project.event(11).map(|e| e.start), Some(mid_pt));
+
+        // Desfazer volta exatamente para 4 s
+        assert!(s.undo());
+        assert_eq!(
+            s.project.event(11).map(|e| e.start),
+            Some(Ticks::from_secs_i64(4))
+        );
+
+        // Cancelar com Esc não adiciona passo ao histórico
+        let undo_now = s.undo.len();
+        assert!(s.dynamic_trim_shuttle(false));
+        assert!(s.advance_dynamic_trim(Ticks::from_millis_i64(250)));
+        assert!(s.project.event(11).map(|e| e.start).unwrap() < Ticks::from_secs_i64(4));
+        assert!(s.cancel_dynamic_trim());
+        assert_eq!(s.undo.len(), undo_now);
+        assert_eq!(
+            s.project.event(11).map(|e| e.start),
+            Some(Ticks::from_secs_i64(4))
+        );
     }
 }
