@@ -16,6 +16,9 @@ pub struct ArchiveOptions {
     pub only_used_media: bool,
     /// Sobrescreve arquivos existentes na pasta de destino quando necessário.
     pub overwrite: bool,
+    /// Quando `true`, gera também um pacote `.zip` portátil (`<projeto>_arquivo.zip`)
+    /// contendo o projeto `.neoveg` e a subpasta `media/`.
+    pub create_zip: bool,
 }
 
 impl Default for ArchiveOptions {
@@ -23,6 +26,7 @@ impl Default for ArchiveOptions {
         Self {
             only_used_media: false,
             overwrite: true,
+            create_zip: false,
         }
     }
 }
@@ -31,6 +35,7 @@ impl Default for ArchiveOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ArchiveReport {
     pub project_file: PathBuf,
+    pub zip_file: Option<PathBuf>,
     pub copied_files: usize,
     pub missing_files: Vec<String>,
     pub skipped_unused: usize,
@@ -148,6 +153,7 @@ pub fn archive_project_to_dir(
 
     let mut copied_map: HashMap<PathBuf, String> = HashMap::new();
     let mut used_names: HashSet<String> = HashSet::new();
+    let mut archived_media_files: Vec<(String, PathBuf)> = Vec::new();
 
     for (idx, item) in archived.media.iter_mut().enumerate() {
         match &mut item.source {
@@ -169,6 +175,7 @@ pub fn archive_project_to_dir(
                         report.copied_files = report.copied_files.saturating_add(1);
                     }
                     let rel_str = rel_path.to_string_lossy().into_owned();
+                    archived_media_files.push((format!("media/{fname}"), dst));
                     copied_map.insert(src, rel_str.clone());
                     *path = rel_str;
                 } else {
@@ -195,6 +202,7 @@ pub fn archive_project_to_dir(
                             report.copied_files = report.copied_files.saturating_add(1);
                         }
                         let rel_str = rel_path.to_string_lossy().into_owned();
+                        archived_media_files.push((format!("media/{fname}"), dst));
                         copied_map.insert(src, rel_str.clone());
                         *p_str = rel_str;
                     } else {
@@ -212,8 +220,50 @@ pub fn archive_project_to_dir(
     let proj_file = dest_dir.join(format!("{clean_name}.neoveg"));
     archived.sort_events();
     archived.save_file(&proj_file)?;
-    report.project_file = proj_file;
+    report.project_file = proj_file.clone();
+    if opts.create_zip {
+        let zip_path = dest_dir.join(format!("{clean_name}_arquivo.zip"));
+        write_archive_zip(&zip_path, &clean_name, &proj_file, &archived_media_files)?;
+        report.zip_file = Some(zip_path);
+    }
     Ok(report)
+}
+
+fn write_archive_zip(
+    zip_path: &Path,
+    clean_name: &str,
+    proj_file: &Path,
+    media_files: &[(String, PathBuf)],
+) -> Result<(), String> {
+    let file = std::fs::File::create(zip_path).map_err(|e| {
+        format!(
+            "Não foi possível criar o arquivo ZIP '{}': {e}",
+            zip_path.display()
+        )
+    })?;
+    let mut zip = zip::ZipWriter::new(file);
+    let proj_opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file(format!("{clean_name}.neoveg"), proj_opts)
+        .map_err(|e| format!("Erro ao adicionar projeto ao ZIP: {e}"))?;
+    let mut proj_in =
+        std::fs::File::open(proj_file).map_err(|e| format!("Erro ao ler projeto salvo: {e}"))?;
+    std::io::copy(&mut proj_in, &mut zip)
+        .map_err(|e| format!("Erro ao gravar projeto no ZIP: {e}"))?;
+
+    let media_opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (entry_name, src_path) in media_files {
+        zip.start_file(entry_name, media_opts)
+            .map_err(|e| format!("Erro ao iniciar entrada '{entry_name}' no ZIP: {e}"))?;
+        let mut f = std::fs::File::open(src_path)
+            .map_err(|e| format!("Erro ao ler mídia '{}': {e}", src_path.display()))?;
+        std::io::copy(&mut f, &mut zip)
+            .map_err(|e| format!("Erro ao gravar mídia '{entry_name}' no ZIP: {e}"))?;
+    }
+    zip.finish()
+        .map_err(|e| format!("Erro ao finalizar arquivo ZIP: {e}"))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -283,6 +333,7 @@ mod tests {
             ArchiveOptions {
                 only_used_media: true,
                 overwrite: true,
+                create_zip: true,
             },
         )
         .expect("archive ok");
@@ -290,6 +341,12 @@ mod tests {
         assert_eq!(rep.skipped_unused, 1);
         assert!(rep.missing_files.is_empty());
         assert!(rep.project_file.is_file());
+        let zip_path = rep.zip_file.as_ref().expect("zip file created");
+        assert!(zip_path.is_file());
+        let zip_file = std::fs::File::open(zip_path).expect("open zip");
+        let mut zip_rd = zip::ZipArchive::new(zip_file).expect("valid zip");
+        assert!(zip_rd.by_name("meu_projeto.neoveg").is_ok());
+        assert!(zip_rd.by_name("media/clip.wav").is_ok());
         assert!(dst_dir.join("media").join("clip.wav").is_file());
         assert!(!dst_dir.join("media").join("unused.wav").exists());
 

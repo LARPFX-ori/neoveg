@@ -412,7 +412,7 @@ impl App {
             .into_iter()
             .filter(|k| match cat {
                 BrowserCat::All => true,
-                BrowserCat::ThirdParty => false,
+                BrowserCat::ThirdParty | BrowserCat::FilterPackages => false,
                 BrowserCat::Favorites => favs.contains(&k.fav_id()),
                 BrowserCat::Cat(c) => k.category() == c,
             })

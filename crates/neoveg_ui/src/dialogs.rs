@@ -17,10 +17,130 @@ use neoveg_engine::commands::{resolved_shortcut, Shortcut, ShortcutKey, COMMANDS
 use neoveg_engine::session::EditorSession;
 use std::path::{Path, PathBuf};
 
+/// Filtro por caso de uso (*Usecase*) do diálogo Renderizar Como (VEGAS Pro 2026).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderUsecase {
+    #[default]
+    All,
+    YouTube,
+    SocialMedia,
+    WebStreaming,
+    MasterVfx,
+    ImageSequence,
+    AudioOnly,
+}
+
+impl RenderUsecase {
+    const ALL: [RenderUsecase; 7] = [
+        RenderUsecase::All,
+        RenderUsecase::YouTube,
+        RenderUsecase::SocialMedia,
+        RenderUsecase::WebStreaming,
+        RenderUsecase::MasterVfx,
+        RenderUsecase::ImageSequence,
+        RenderUsecase::AudioOnly,
+    ];
+
+    fn label_key(self) -> &'static str {
+        match self {
+            RenderUsecase::All => "Todos os usos",
+            RenderUsecase::YouTube => "YouTube",
+            RenderUsecase::SocialMedia => "Redes Sociais",
+            RenderUsecase::WebStreaming => "Web & Streaming",
+            RenderUsecase::MasterVfx => "Master / VFX",
+            RenderUsecase::ImageSequence => "Sequência de Imagens",
+            RenderUsecase::AudioOnly => "Somente Áudio",
+        }
+    }
+}
+
+fn is_image_sequence_format(fmt: RenderFormat) -> bool {
+    matches!(
+        fmt,
+        RenderFormat::PngSequence
+            | RenderFormat::JpegSequence
+            | RenderFormat::TiffSequence
+            | RenderFormat::TgaSequence
+            | RenderFormat::BmpSequence
+            | RenderFormat::WebpSequence
+            | RenderFormat::PnmSequence
+            | RenderFormat::QoiSequence
+            | RenderFormat::DpxSequence
+            | RenderFormat::Dpx10Sequence
+            | RenderFormat::CineonSequence
+            | RenderFormat::ExrSequence
+    )
+}
+
+fn template_matches_usecase(t: &TemplateView, usecase: RenderUsecase) -> bool {
+    match usecase {
+        RenderUsecase::All => true,
+        RenderUsecase::AudioOnly => t.format.is_audio_only(),
+        RenderUsecase::ImageSequence => is_image_sequence_format(t.format),
+        RenderUsecase::YouTube => {
+            matches!(
+                t.format,
+                RenderFormat::Mp4H264
+                    | RenderFormat::Mp4Hevc
+                    | RenderFormat::Mp4Av1
+                    | RenderFormat::MovH264
+                    | RenderFormat::MovHevc
+                    | RenderFormat::MkvH264
+                    | RenderFormat::MkvHevc
+                    | RenderFormat::MkvVp9
+                    | RenderFormat::MkvAv1
+            ) && t.resolution.is_none_or(|(w, h)| w >= h)
+        }
+        RenderUsecase::SocialMedia => {
+            matches!(
+                t.format,
+                RenderFormat::Mp4H264
+                    | RenderFormat::Mp4Hevc
+                    | RenderFormat::MovH264
+                    | RenderFormat::AnimatedGif
+                    | RenderFormat::ThreeGp
+            ) || t.resolution.is_some_and(|(w, h)| h > w)
+        }
+        RenderUsecase::WebStreaming => matches!(
+            t.format,
+            RenderFormat::Mp4H264
+                | RenderFormat::Mp4Hevc
+                | RenderFormat::Mp4Av1
+                | RenderFormat::MkvVp9
+                | RenderFormat::MkvH264
+                | RenderFormat::Wmv
+                | RenderFormat::AnimatedGif
+                | RenderFormat::ThreeGp
+        ),
+        RenderUsecase::MasterVfx => matches!(
+            t.format,
+            RenderFormat::AviUncompressed
+                | RenderFormat::AviUncompressedBgra
+                | RenderFormat::AviUncompressedYuv422
+                | RenderFormat::AviUncompressedRgb10
+                | RenderFormat::MovUncompressedRgb
+                | RenderFormat::MovUncompressedYuv422
+                | RenderFormat::MovPng
+                | RenderFormat::MkvFfv1
+                | RenderFormat::MkvPng
+                | RenderFormat::Y4m
+                | RenderFormat::PngSequence
+                | RenderFormat::TiffSequence
+                | RenderFormat::TgaSequence
+                | RenderFormat::DpxSequence
+                | RenderFormat::Dpx10Sequence
+                | RenderFormat::CineonSequence
+                | RenderFormat::ExrSequence
+                | RenderFormat::AviMjpeg
+        ),
+    }
+}
+
 pub struct RenderDialogState {
     pub format: RenderFormat,
     pub template_id: String,
     pub filter: String,
+    pub usecase: RenderUsecase,
     pub only_favorites: bool,
     pub path: String,
     pub width: u32,
@@ -1710,6 +1830,7 @@ impl Dialogs {
             format,
             template_id,
             filter,
+            usecase: RenderUsecase::All,
             only_favorites,
             path,
             width: p.settings.width,
@@ -4603,6 +4724,26 @@ impl App {
                         }
                     });
                 }
+                if !audio && matches!(target, FxTarget::Event(_)) && !chain_copy.is_empty() {
+                    let pre_n = chain_copy.iter().filter(|f| f.pre_pan_crop).count();
+                    let post_n = chain_copy.len().saturating_sub(pre_n);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr(lang, "Ordem do sinal:"))
+                                .small()
+                                .weak(),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} ({pre_n})  ▶  [Pan/Crop]  ▶  {} ({post_n})",
+                                tr(lang, "Pré"),
+                                tr(lang, "Pós")
+                            ))
+                            .small()
+                            .monospace(),
+                        );
+                    });
+                }
                 ui.separator();
                 if chain_copy.is_empty() {
                     ui.label(tr(lang, "Nenhum efeito na cadeia."));
@@ -4645,6 +4786,27 @@ impl App {
                                         fx.kind.name_in(lang).to_string()
                                     };
                                     ui.label(egui::RichText::new(fx_title).strong());
+                                    if !audio && matches!(target, FxTarget::Event(_)) {
+                                        let stage_lbl = if fx.pre_pan_crop {
+                                            tr(lang, "Pré Pan/Crop")
+                                        } else {
+                                            tr(lang, "Pós Pan/Crop")
+                                        };
+                                        if ui
+                                            .selectable_label(
+                                                fx.pre_pan_crop,
+                                                egui::RichText::new(stage_lbl).small(),
+                                            )
+                                            .on_hover_text(tr(
+                                                lang,
+                                                "Alterna se este efeito é aplicado antes (Pré) ou depois (Pós) do Pan/Crop do evento",
+                                            ))
+                                            .clicked()
+                                        {
+                                            fx.pre_pan_crop = !fx.pre_pan_crop;
+                                            changed = true;
+                                        }
+                                    }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -5708,6 +5870,12 @@ impl App {
                         ui.toggle_value(&mut r.customizing, tr(lang, "Personalizar modelo..."));
                     });
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(tr(lang, "Caso de uso:")).small().weak());
+                    for uc in RenderUsecase::ALL {
+                        ui.selectable_value(&mut r.usecase, uc, tr(lang, uc.label_key()));
+                    }
+                });
                 ui.separator();
 
                 let query = r.filter.trim().to_lowercase();
@@ -5717,8 +5885,12 @@ impl App {
                     .map(|t| TemplateView::builtin(t, lang, proj_key))
                     .chain(customs.iter().map(|c| TemplateView::custom(c, proj_key)))
                     .collect();
-                let (only_fav, match_proj) = (r.only_favorites, r.match_project);
+                let (only_fav, match_proj, usecase) =
+                    (r.only_favorites, r.match_project, r.usecase);
                 let passes = |t: &TemplateView| {
+                    if !template_matches_usecase(t, usecase) {
+                        return false;
+                    }
                     if only_fav && !favs.contains(&t.id) {
                         return false;
                     }
@@ -9947,6 +10119,45 @@ mod render_list_height_tests {
         assert_eq!(tela.rate_control, RateControl::Quality);
         assert!((1..=100).contains(&tela.video_quality));
     }
+
+    #[test]
+    fn filtro_por_caso_de_uso_classifica_modelos_corretamente() {
+        let proj = (1920, 1080, crate::model::FrameRate::FPS_30);
+        let views: Vec<super::TemplateView> = RENDER_TEMPLATES
+            .iter()
+            .map(|t| super::TemplateView::builtin(t, neoveg_common::Language::PtBr, proj))
+            .collect();
+        for uc in super::RenderUsecase::ALL {
+            assert!(
+                views.iter().any(|v| super::template_matches_usecase(v, uc)),
+                "nenhum modelo corresponde ao caso de uso {uc:?}"
+            );
+        }
+        let wav = views
+            .iter()
+            .find(|v| v.format == RenderFormat::Wav)
+            .expect("wav");
+        assert!(super::template_matches_usecase(
+            wav,
+            super::RenderUsecase::AudioOnly
+        ));
+        assert!(!super::template_matches_usecase(
+            wav,
+            super::RenderUsecase::YouTube
+        ));
+        let exr = views
+            .iter()
+            .find(|v| v.format == RenderFormat::ExrSequence)
+            .expect("exr");
+        assert!(super::template_matches_usecase(
+            exr,
+            super::RenderUsecase::MasterVfx
+        ));
+        assert!(super::template_matches_usecase(
+            exr,
+            super::RenderUsecase::ImageSequence
+        ));
+    }
 }
 
 /// Velocidade atual da renderização: quadros por segundo medidos numa janela
@@ -10803,9 +11014,53 @@ fn parametric_eq_graph_ui(
     let mut low_g = fx.params[1].eval(local_t);
     let mut mid_f = fx.params[2].eval(local_t);
     let mut mid_g = fx.params[3].eval(local_t);
-    let mid_q = fx.params[4].eval(local_t);
+    let mut mid_q = fx.params[4].eval(local_t);
     let mut high_f = fx.params[5].eval(local_t);
     let mut high_g = fx.params[6].eval(local_t);
+    let mut changed = false;
+
+    // Presets rápidos de curva do Modern Equalizer (VEGAS Pro 2026)
+    const EQ_CURVE_PRESETS: &[(&str, [f32; 7])] = &[
+        ("Plano", [120.0, 0.0, 1000.0, 0.0, 1.0, 8000.0, 0.0]),
+        (
+            "Voz / Diálogo",
+            [110.0, -4.5, 2400.0, 3.5, 1.2, 9000.0, 2.0],
+        ),
+        (
+            "Corte de Graves",
+            [130.0, -14.0, 1000.0, 0.0, 1.0, 8000.0, 0.0],
+        ),
+        ("Presença", [100.0, 1.0, 3200.0, 4.5, 1.4, 10000.0, 2.5]),
+        ("Brilho", [100.0, 0.0, 1200.0, -1.0, 1.0, 7500.0, 5.5]),
+        (
+            "Rádio / Telefone",
+            [260.0, -16.0, 1500.0, 6.0, 2.2, 3600.0, -16.0],
+        ),
+        (
+            "Grave Reforçado",
+            [95.0, 6.0, 600.0, -2.0, 1.1, 8000.0, 1.5],
+        ),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(tr(lang, "Curvas EQ:")).small().weak());
+        for &(name, vals) in EQ_CURVE_PRESETS {
+            if ui.small_button(tr(lang, name)).clicked() {
+                for (i, &val) in vals.iter().enumerate() {
+                    if let (Some(param), Some(spec)) = (fx.params.get_mut(i), specs.get(i)) {
+                        param.edit_at(local_t, val.clamp(spec.min, spec.max), tol);
+                    }
+                }
+                low_f = fx.params[0].eval(local_t);
+                low_g = fx.params[1].eval(local_t);
+                mid_f = fx.params[2].eval(local_t);
+                mid_g = fx.params[3].eval(local_t);
+                mid_q = fx.params[4].eval(local_t);
+                high_f = fx.params[5].eval(local_t);
+                high_g = fx.params[6].eval(local_t);
+                changed = true;
+            }
+        }
+    });
 
     let w = ui.available_width().clamp(220.0, 560.0);
     let h = 166.0_f32;
@@ -10816,7 +11071,6 @@ fn parametric_eq_graph_ui(
     );
     let drag_id = ui.make_persistent_id(("eq_drag_band", fx.id));
     let mut active_band: Option<usize> = ui.data(|d| d.get_temp(drag_id));
-    let mut changed = false;
 
     let band_colors = [
         Color32::from_rgb(232, 82, 82),  // Graves (Low Shelf)
@@ -10883,6 +11137,16 @@ fn parametric_eq_graph_ui(
     }
     if resp.drag_stopped() {
         ui.data_mut(|d| d.insert_temp::<Option<usize>>(drag_id, None));
+    }
+    // Roda do mouse sobre o gráfico ajusta o fator Q da banda de Médios
+    if resp.hovered() {
+        let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll_y.abs() > 0.1 {
+            let factor = if scroll_y > 0.0 { 1.12_f32 } else { 0.89_f32 };
+            mid_q = (mid_q * factor).clamp(specs[4].min, specs[4].max);
+            fx.params[4].edit_at(local_t, mid_q, tol);
+            changed = true;
+        }
     }
     if resp.double_clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -11042,11 +11306,31 @@ fn parametric_eq_graph_ui(
                 col,
             );
         }
+
+        // Leitura numérica ao passar o mouse (frequência Hz / ganho dB / Q dos Médios)
+        if let Some(hover_pos) = resp.hover_pos() {
+            if plot.contains(hover_pos) {
+                let hz = eq_x_to_freq(hover_pos.x, plot.left(), plot.right());
+                let db = eq_y_to_db(hover_pos.y, plot.top(), plot.bottom());
+                let hz_lbl = if hz >= 1000.0 {
+                    format!("{:.2} kHz", hz / 1000.0)
+                } else {
+                    format!("{:.0} Hz", hz)
+                };
+                p.text(
+                    pos2(plot.right() - 4.0, plot.top() + 4.0),
+                    egui::Align2::RIGHT_TOP,
+                    format!("{hz_lbl}  {db:+.1} dB  Q={mid_q:.2}"),
+                    font,
+                    Color32::from_rgb(215, 222, 232),
+                );
+            }
+        }
     }
 
     let _ = resp.on_hover_text(tr(
         lang,
-        "Arraste os pontos para ajustar frequência e ganho; duplo clique zera o ganho",
+        "Arraste os pontos para ajustar frequência e ganho; roda do mouse ajusta Q; duplo clique zera o ganho",
     ));
     changed
 }

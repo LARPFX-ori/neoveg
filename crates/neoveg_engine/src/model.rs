@@ -7512,6 +7512,10 @@ pub struct FxInstance {
     /// Dados e quadros-chave para `FxKind::BezierMasking`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bezier_mask: Option<Box<crate::mask::BezierMaskData>>,
+    /// Quando `true` em efeitos de evento de vídeo, aplica o efeito ANTES do Pan/Crop
+    /// (cadeia Pré/Pós Pan/Crop do VEGAS Pro). Padrão `false` (Pós Pan/Crop).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pre_pan_crop: bool,
 }
 
 impl FxInstance {
@@ -7540,6 +7544,7 @@ impl FxInstance {
             vst3: None,
             color_grade: None,
             bezier_mask,
+            pre_pan_crop: false,
         }
     }
 

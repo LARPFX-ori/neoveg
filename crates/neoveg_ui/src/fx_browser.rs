@@ -27,20 +27,34 @@ pub(crate) enum BrowserCat<C> {
     All,
     ThirdParty,
     Favorites,
+    FilterPackages,
     Cat(C),
 }
 
-/// Linha de categorias no alto da janela.
+/// Linha de categorias no alto da janela (com opção de exibir *Pacotes de FX*).
 pub(crate) fn category_row<C: Copy + PartialEq>(
     ui: &mut egui::Ui,
     lang: Language,
     cat: &mut BrowserCat<C>,
     cats: &[(C, &str)],
 ) {
+    category_row_ex(ui, lang, cat, cats, false);
+}
+
+fn category_row_ex<C: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    lang: Language,
+    cat: &mut BrowserCat<C>,
+    cats: &[(C, &str)],
+    show_packages: bool,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(cat, BrowserCat::All, tr(lang, "Todos"));
         ui.selectable_value(cat, BrowserCat::ThirdParty, tr(lang, "Terceiros"));
         ui.selectable_value(cat, BrowserCat::Favorites, tr(lang, "Favoritos"));
+        if show_packages {
+            ui.selectable_value(cat, BrowserCat::FilterPackages, tr(lang, "Pacotes de FX"));
+        }
         ui.separator();
         for (c, name) in cats {
             ui.selectable_value(cat, BrowserCat::Cat(*c), *name);
@@ -281,30 +295,224 @@ impl OfxThumbs {
     }
 }
 
-/// Presets de um efeito (padrão + presets salvos pelo usuário nas Preferências).
+fn fx_with_values(k: FxKind, vals: &[f32]) -> FxInstance {
+    let mut fx = FxInstance::new(k);
+    for (p, &v) in fx.params.iter_mut().zip(vals) {
+        p.value = v;
+    }
+    fx
+}
+
+/// Presets de fábrica de um efeito de vídeo (VEGAS Pro style).
 pub(crate) fn presets(k: FxKind) -> Vec<(&'static str, FxInstance)> {
     let mut out = vec![("Padrão", FxInstance::new(k))];
-    if k == FxKind::PictureInPicture {
-        // caixa reduzida em cada canto e no centro, como os presets do VEGAS Pro
-        // (posição X, posição Y, escala)
-        for (name, x, y, sc) in [
-            ("Canto superior esquerdo", 0.2, 0.2, 0.35),
-            ("Canto superior direito", 0.8, 0.2, 0.35),
-            ("Canto inferior esquerdo", 0.2, 0.8, 0.35),
-            ("Canto inferior direito", 0.8, 0.8, 0.35),
-            ("Centro, metade do tamanho", 0.5, 0.5, 0.5),
-        ] {
-            let mut fx = FxInstance::new(k);
-            for (i, v) in [x, y, sc].into_iter().enumerate() {
-                if let Some(p) = fx.params.get_mut(i) {
-                    p.value = v;
-                }
-            }
-            out.push((name, fx));
-        }
+    let extra: &[(&'static str, &[f32])] = match k {
+        FxKind::PictureInPicture => &[
+            ("Canto superior esquerdo", &[0.2, 0.2, 0.35]),
+            ("Canto superior direito", &[0.8, 0.2, 0.35]),
+            ("Canto inferior esquerdo", &[0.2, 0.8, 0.35]),
+            ("Canto inferior direito", &[0.8, 0.8, 0.35]),
+            ("Centro, metade do tamanho", &[0.5, 0.5, 0.5]),
+        ],
+        FxKind::BrightnessContrast => &[
+            ("Mais claro", &[0.18, 0.05]),
+            ("Mais escuro", &[-0.22, 0.08]),
+            ("Alto contraste", &[0.02, 0.42]),
+            ("Contraste suave", &[0.04, -0.25]),
+        ],
+        FxKind::HslAdjust => &[
+            ("Vibrante", &[0.0, 1.45, 0.03]),
+            ("Dessaturado sutil", &[0.0, 0.55, 0.0]),
+            ("Tons quentes", &[-12.0, 1.18, 0.02]),
+            ("Tons frios", &[16.0, 1.12, -0.02]),
+        ],
+        FxKind::ColorCorrector => &[
+            (
+                "Quente cinematográfico",
+                &[-0.03, 0.95, 1.08, 0.28, -0.04, 1.12],
+            ),
+            ("Frio azulado", &[-0.04, 0.92, 1.05, -0.32, 0.03, 0.95]),
+            ("Sombras levantadas", &[0.08, 1.05, 0.98, 0.05, 0.0, 0.92]),
+            ("Punch comercial", &[-0.05, 1.02, 1.16, 0.06, 0.0, 1.25]),
+        ],
+        FxKind::Levels => &[
+            (
+                "Estúdio RGB para Computador RGB",
+                &[0.063, 0.922, 1.0, 0.0, 1.0],
+            ),
+            (
+                "Computador RGB para Estúdio RGB",
+                &[0.0, 1.0, 1.0, 0.063, 0.922],
+            ),
+            ("Contraste forte", &[0.08, 0.92, 0.95, 0.0, 1.0]),
+            ("Realçar sombras", &[0.0, 1.0, 1.35, 0.0, 1.0]),
+        ],
+        FxKind::BlackWhite => &[
+            ("Preto e branco suave (50%)", &[0.5]),
+            ("Preto e branco sutil (75%)", &[0.75]),
+        ],
+        FxKind::Sepia => &[
+            ("Sépia suave (45%)", &[0.45]),
+            ("Sépia envelhecido (80%)", &[0.80]),
+        ],
+        FxKind::GaussianBlur => &[
+            ("Desfoque leve", &[0.4, 0.4]),
+            ("Desfoque médio", &[2.2, 2.2]),
+            ("Desfoque forte", &[5.5, 5.5]),
+            ("Movimento horizontal", &[4.0, 0.0]),
+        ],
+        FxKind::Sharpen => &[
+            ("Nitidez leve", &[0.45]),
+            ("Nitidez média", &[1.25]),
+            ("Nitidez intensa", &[2.4]),
+        ],
+        FxKind::Vignette => &[
+            ("Vinheta suave", &[0.35, 0.9, 0.65]),
+            ("Vinheta cinematográfica", &[0.65, 0.72, 0.45]),
+            ("Vinheta intensa", &[0.92, 0.55, 0.35]),
+        ],
+        FxKind::Glow => &[
+            ("Brilho etéreo", &[0.55, 1.2, 3.5]),
+            ("Realce suave", &[0.78, 0.7, 1.8]),
+            ("Brilho neon", &[0.42, 2.2, 5.0]),
+        ],
+        FxKind::FilmGrain => &[
+            ("Grão 16mm sutil", &[0.08, 1.0]),
+            ("Grão 35mm cinema", &[0.2, 1.0]),
+            ("Grão colorido forte", &[0.38, 0.0]),
+        ],
+        FxKind::Pixelate => &[
+            ("Mosaico fino", &[0.8]),
+            ("Censura média", &[3.2]),
+            ("8-bit retrô", &[6.0]),
+        ],
+        FxKind::ColorBalance => &[
+            ("Ciano / Laranja leve", &[0.18, -0.02, -0.16, 1.0]),
+            ("Noite azulada", &[-0.22, -0.04, 0.28, 1.0]),
+            ("Pôr do sol dourado", &[0.26, 0.08, -0.24, 1.0]),
+        ],
+        FxKind::ChromaticAberration => &[
+            ("Lente sutil", &[0.25, 2.0, -2.0]),
+            ("Anamórfica forte", &[0.65, 8.0, -8.0]),
+            ("Prismático invertido", &[0.8, -10.0, 10.0]),
+        ],
+        FxKind::Glitch => &[
+            ("Interferência leve", &[0.22, 10.0, 3.0, 7.0]),
+            ("Sinal corrompido", &[0.68, 24.0, 14.0, 42.0]),
+            ("Sobrecarga digital", &[0.92, 38.0, 24.0, 99.0]),
+        ],
+        FxKind::LensFlare => &[
+            ("Sol no canto superior esquerdo", &[0.18, 0.16, 1.25, 0.28]),
+            ("Sol no canto superior direito", &[0.82, 0.18, 1.2, 0.26]),
+            ("Brilho central suave", &[0.5, 0.45, 0.75, 0.35]),
+        ],
+        FxKind::Border => &[
+            ("Moldura branca fina", &[2.0, 1.0, 1.0, 1.0, 0.0]),
+            ("Moldura preta cinema", &[4.5, 0.0, 0.0, 0.0, 0.0]),
+            ("Borda suave brilhante", &[3.5, 1.0, 0.95, 0.85, 3.0]),
+        ],
+        FxKind::RadialBlur => &[
+            ("Zoom sutil no centro", &[0.15, 0.5, 0.5]),
+            ("Impacto dramático", &[0.45, 0.5, 0.5]),
+            ("Foco superior", &[0.3, 0.5, 0.25]),
+        ],
+        FxKind::ColorCurves => &[
+            ("Curva em S suave", &[-0.08, 0.02, 0.08, 0.2]),
+            ("Curva em S forte", &[-0.18, 0.0, 0.18, 0.45]),
+            ("Look lavado (fade)", &[0.14, 0.04, -0.06, -0.18]),
+        ],
+        FxKind::FilmEffects => &[
+            ("Filme antigo suave", &[0.3, 0.15, 0.1, 0.12]),
+            ("Película 8mm desgastada", &[0.72, 0.55, 0.35, 0.45]),
+        ],
+        _ => &[],
+    };
+    for &(name, vals) in extra {
+        out.push((name, fx_with_values(k, vals)));
     }
     out
 }
+
+struct FactoryFilterPackage {
+    name: &'static str,
+    summary: &'static str,
+    build: fn() -> Vec<FxInstance>,
+}
+
+const FACTORY_FILTER_PACKAGES: &[FactoryFilterPackage] = &[
+    FactoryFilterPackage {
+        name: "Look Cinematográfico",
+        summary: "Corretor quente + Curva em S + Vinheta + Grão 16mm",
+        build: || {
+            vec![
+                fx_with_values(
+                    FxKind::ColorCorrector,
+                    &[-0.03, 0.96, 1.08, 0.22, -0.03, 1.08],
+                ),
+                fx_with_values(FxKind::ColorCurves, &[-0.08, 0.02, 0.08, 0.18]),
+                fx_with_values(FxKind::Vignette, &[0.48, 0.78, 0.52]),
+                fx_with_values(FxKind::FilmGrain, &[0.08, 1.0]),
+            ]
+        },
+    },
+    FactoryFilterPackage {
+        name: "Vintage 8mm",
+        summary: "Sépia suave + Efeitos de Filme + Grão + Vinheta intensa",
+        build: || {
+            vec![
+                fx_with_values(FxKind::Sepia, &[0.42]),
+                fx_with_values(FxKind::FilmEffects, &[0.62, 0.42, 0.28, 0.36]),
+                fx_with_values(FxKind::FilmGrain, &[0.24, 1.0]),
+                fx_with_values(FxKind::Vignette, &[0.72, 0.65, 0.4]),
+            ]
+        },
+    },
+    FactoryFilterPackage {
+        name: "Entrevista Limpa",
+        summary: "Níveis equilibrados + Nitidez leve + Vinheta discreta",
+        build: || {
+            vec![
+                fx_with_values(FxKind::BrightnessContrast, &[0.04, 0.12]),
+                fx_with_values(FxKind::Sharpen, &[0.42]),
+                fx_with_values(FxKind::Vignette, &[0.24, 0.92, 0.7]),
+            ]
+        },
+    },
+    FactoryFilterPackage {
+        name: "Neon Cyberpunk",
+        summary: "Balanço frio + Saturação alta + Brilho neon + Aberração cromática",
+        build: || {
+            vec![
+                fx_with_values(FxKind::ColorBalance, &[-0.18, -0.08, 0.32, 1.0]),
+                fx_with_values(FxKind::HslAdjust, &[8.0, 1.48, 0.0]),
+                fx_with_values(FxKind::Glow, &[0.48, 1.7, 3.8]),
+                fx_with_values(FxKind::ChromaticAberration, &[0.45, 5.0, -5.0]),
+            ]
+        },
+    },
+    FactoryFilterPackage {
+        name: "Noir Alto Contraste",
+        summary: "Preto e branco + Curva em S forte + Vinheta dramática",
+        build: || {
+            vec![
+                fx_with_values(FxKind::BlackWhite, &[1.0]),
+                fx_with_values(FxKind::ColorCurves, &[-0.22, -0.02, 0.22, 0.55]),
+                fx_with_values(FxKind::Vignette, &[0.8, 0.62, 0.38]),
+            ]
+        },
+    },
+    FactoryFilterPackage {
+        name: "Brilho Sonho (Dream Glow)",
+        summary: "Brilho etéreo + Contraste suave + Tons quentes",
+        build: || {
+            vec![
+                fx_with_values(FxKind::Glow, &[0.5, 1.35, 4.0]),
+                fx_with_values(FxKind::BrightnessContrast, &[0.06, -0.15]),
+                fx_with_values(FxKind::HslAdjust, &[-8.0, 1.1, 0.04]),
+            ]
+        },
+    },
+];
 
 /// A busca encontra o efeito pelo nome traduzido ou pelo nome do VEGAS Pro,
 /// com ou sem espaços e hífens ("picture in picture", "Picture-in-Picture").
@@ -453,7 +661,7 @@ impl FxBrowser {
     fn matches(&self, k: FxKind, favs: &[String], q: &str, lang: Language) -> bool {
         let in_cat = match self.cat {
             BrowserCat::All => true,
-            BrowserCat::ThirdParty => false,
+            BrowserCat::ThirdParty | BrowserCat::FilterPackages => false,
             BrowserCat::Favorites => favs.contains(&fav_id(k)),
             BrowserCat::Cat(c) => k.category() == Some(c),
         };
@@ -566,7 +774,7 @@ impl App {
             .iter()
             .map(|c| (*c, c.name_in(lang)))
             .collect();
-        category_row(ui, lang, &mut self.fx_browser.cat, &cats);
+        category_row_ex(ui, lang, &mut self.fx_browser.cat, &cats, true);
         ui.add(
             egui::TextEdit::singleline(&mut self.fx_browser.search)
                 .hint_text(tr(lang, "Buscar plug-ins"))
@@ -576,6 +784,10 @@ impl App {
 
         if self.fx_browser.cat == BrowserCat::ThirdParty {
             self.third_party_fx(ui);
+            return;
+        }
+        if self.fx_browser.cat == BrowserCat::FilterPackages {
+            self.filter_packages_browser(ui);
             return;
         }
 
@@ -729,7 +941,7 @@ impl App {
                                             .insert(ev_cache_key.clone(), tex);
                                     }
                                 }
-                            } else if *is_user
+                            } else if (*is_user || i > 0)
                                 && !self.fx_browser.user_thumbs.contains_key(&cache_key)
                             {
                                 let f = render_preview(fx, FX_PRESET_THUMB_W, FX_PRESET_THUMB_H);
@@ -738,7 +950,7 @@ impl App {
                                     &f.to_rgba8(),
                                 );
                                 let tex = ui.ctx().load_texture(
-                                    format!("fx_user_thumb_{}_{}", k.id(), name),
+                                    format!("fx_preset_thumb_{}_{}", k.id(), name),
                                     img,
                                     egui::TextureOptions::LINEAR,
                                 );
@@ -837,7 +1049,7 @@ impl App {
                                             }
                                         } else if event_base.is_some() {
                                             self.fx_browser.event_thumbs.get(&ev_cache_key).cloned()
-                                        } else if *is_user {
+                                        } else if *is_user || i > 0 {
                                             self.fx_browser.user_thumbs.get(&cache_key).cloned()
                                         } else {
                                             self.fx_browser.thumbs.get(&k).cloned()
@@ -927,6 +1139,184 @@ impl App {
                 self.prefs.fx_favorites.push(id);
             }
             let _ = self.prefs.save();
+        }
+    }
+
+    /// Categoria *Pacotes de FX* (*Filter Packages*, VEGAS Pro): cadeias multi-efeito
+    /// de fábrica e cadeias salvas pelo usuário, aplicadas com 1 clique.
+    fn filter_packages_browser(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
+        let q = self.fx_browser.search.trim().to_lowercase();
+        let mut apply_chain: Option<(String, Vec<FxInstance>, u8)> = None;
+        let sel_ev = self.selected_video_events();
+        let sel_tr = self
+            .sel_track
+            .filter(|&t| self.project.tracks.get(t).map(|x| x.kind) == Some(TrackKind::Video));
+
+        egui::ScrollArea::vertical()
+            .id_salt("fxb_packages")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.strong(tr(lang, "Pacotes de fábrica"));
+                ui.add_space(4.0);
+                for pkg in FACTORY_FILTER_PACKAGES {
+                    let title = tr(lang, pkg.name);
+                    let summary = tr(lang, pkg.summary);
+                    if !q.is_empty()
+                        && !title.to_lowercase().contains(&q)
+                        && !summary.to_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.strong(title);
+                                ui.label(egui::RichText::new(summary).small().weak());
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button(tr(lang, "Master")).clicked() {
+                                        apply_chain = Some((title.to_string(), (pkg.build)(), 2));
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            sel_tr.is_some(),
+                                            egui::Button::new(tr(lang, "Trilha")).small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        apply_chain = Some((title.to_string(), (pkg.build)(), 1));
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !sel_ev.is_empty(),
+                                            egui::Button::new(tr(lang, "Eventos")).small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        apply_chain = Some((title.to_string(), (pkg.build)(), 0));
+                                    }
+                                },
+                            );
+                        });
+                    });
+                    ui.add_space(2.0);
+                }
+
+                let saved_video: Vec<_> = self
+                    .prefs
+                    .fx_chains
+                    .iter()
+                    .filter(|c| !c.audio && (q.is_empty() || c.name.to_lowercase().contains(&q)))
+                    .cloned()
+                    .collect();
+                ui.add_space(6.0);
+                ui.strong(tr(lang, "Cadeias salvas pelo usuário"));
+                ui.add_space(4.0);
+                if saved_video.is_empty() {
+                    ui.label(
+                        egui::RichText::new(tr(
+                            lang,
+                            "Nenhuma cadeia de vídeo salva. Salve uma cadeia na janela de Efeitos para reutilizá-la aqui.",
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                } else {
+                    for chain in saved_video {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.strong(&chain.name);
+                                    let count = chain.items.len().to_string();
+                                    ui.label(
+                                        egui::RichText::new(tr_args(
+                                            lang,
+                                            "{n} efeito(s)",
+                                            &[("n", &count)],
+                                        ))
+                                        .small()
+                                        .weak(),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button(tr(lang, "Master")).clicked() {
+                                            let items = neoveg_engine::session::EditorSession::instantiate_saved_fx_chain(&chain);
+                                            apply_chain = Some((chain.name.clone(), items, 2));
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                sel_tr.is_some(),
+                                                egui::Button::new(tr(lang, "Trilha")).small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            let items = neoveg_engine::session::EditorSession::instantiate_saved_fx_chain(&chain);
+                                            apply_chain = Some((chain.name.clone(), items, 1));
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !sel_ev.is_empty(),
+                                                egui::Button::new(tr(lang, "Eventos")).small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            let items = neoveg_engine::session::EditorSession::instantiate_saved_fx_chain(&chain);
+                                            apply_chain = Some((chain.name.clone(), items, 0));
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                        ui.add_space(2.0);
+                    }
+                }
+            });
+
+        if let Some((pkg_name, items, mode)) = apply_chain {
+            if !items.is_empty() {
+                self.checkpoint();
+                match mode {
+                    0 => {
+                        for (idx, id) in sel_ev.iter().enumerate() {
+                            if let Some(ev) = self.project.event_mut(*id) {
+                                for fx in &items {
+                                    let mut inst = fx.clone();
+                                    if idx > 0 {
+                                        inst.id = neoveg_engine::model::new_id();
+                                    }
+                                    ev.fx.push(inst);
+                                }
+                            }
+                        }
+                        if let Some(&first) = sel_ev.first() {
+                            self.dlg.fx_target = Some(crate::app::FxTarget::Event(first));
+                        }
+                    }
+                    1 => {
+                        if let Some(ti) = sel_tr {
+                            if let Some(tr_ref) = self.project.tracks.get_mut(ti) {
+                                tr_ref.fx.extend(items);
+                                self.dlg.fx_target = Some(crate::app::FxTarget::Track(tr_ref.id));
+                            }
+                        }
+                    }
+                    _ => {
+                        self.project.master.video_fx.extend(items);
+                        self.dlg.fx_target = Some(crate::app::FxTarget::MasterVideo);
+                    }
+                }
+                self.changed();
+                self.set_status(tr_args(
+                    lang,
+                    "Pacote de FX aplicado: {name}",
+                    &[("name", &pkg_name)],
+                ));
+            }
         }
     }
 
@@ -1092,14 +1482,39 @@ mod pip_tests {
     fn presets_do_picture_in_picture_ficam_dentro_dos_limites() {
         let ps = presets(FxKind::PictureInPicture);
         assert_eq!(ps.len(), 6);
-        let specs = FxKind::PictureInPicture.params();
-        for (name, fx) in &ps {
-            assert_eq!(fx.params.len(), specs.len(), "{name}");
-            for (p, s) in fx.params.iter().zip(specs) {
-                assert!((s.min..=s.max).contains(&p.value), "{name}: {}", s.name);
+        for k in FxKind::VIDEO {
+            let specs = k.params();
+            for (name, fx) in presets(k) {
+                assert_eq!(fx.params.len(), specs.len(), "{k:?} / {name}");
+                for (p, s) in fx.params.iter().zip(specs) {
+                    assert!(
+                        (s.min..=s.max).contains(&p.value),
+                        "{k:?} / {name}: {} = {}",
+                        s.name,
+                        p.value
+                    );
+                }
             }
         }
-        // os outros efeitos continuam só com o padrão
-        assert_eq!(presets(FxKind::Sepia).len(), 1);
+        assert!(presets(FxKind::BrightnessContrast).len() >= 4);
+        assert!(presets(FxKind::Vignette).len() >= 3);
+        assert!(presets(FxKind::Sepia).len() >= 2);
+        for pkg in FACTORY_FILTER_PACKAGES {
+            let chain = (pkg.build)();
+            assert!(!chain.is_empty(), "pacote {}", pkg.name);
+            for fx in chain {
+                let specs = fx.kind.params();
+                for (p, s) in fx.params.iter().zip(specs) {
+                    assert!(
+                        (s.min..=s.max).contains(&p.value),
+                        "pacote {} / {:?}: {} = {}",
+                        pkg.name,
+                        fx.kind,
+                        s.name,
+                        p.value
+                    );
+                }
+            }
+        }
     }
 }

@@ -596,14 +596,50 @@ impl App {
             } else {
                 col
             };
-            painter.add(Shape::line(pts, Stroke::new(1.5_f32, line_col)));
+            // Preenchimento translúcido sutil sob curvas animadas (VEGAS Pro 2026)
+            if param.keys.len() >= 2 {
+                let fill = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 22);
+                let base_y = body_r.bottom() - 1.0;
+                for pair in pts.windows(2) {
+                    let a = pair[0];
+                    let b = pair[1];
+                    painter.add(Shape::convex_polygon(
+                        vec![pos2(a.x, base_y), a, b, pos2(b.x, base_y)],
+                        fill,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+            painter.add(Shape::line(pts, Stroke::new(1.75_f32, line_col)));
 
-            for &(kt, kv) in &param.keys {
+            for (ki, &(kt, kv)) in param.keys.iter().enumerate() {
                 let kx = self.tl.t2x(kt, left);
                 if kx < lanes.left() - 8.0 || kx > lanes.right() + 8.0 {
                     continue;
                 }
                 let ky = param_val_to_y(kv, spec.min, spec.max, plot_top, plot_h);
+                // Alças sutis de tangente Bézier para segmentos Smooth/Fast/Slow
+                if let Some(&(next_t, next_v)) = param.keys.get(ki + 1) {
+                    let curve = param.curves.get(ki).copied().unwrap_or(Curve::Linear);
+                    if matches!(curve, Curve::Smooth | Curve::Fast | Curve::Slow) {
+                        let nx = self.tl.t2x(next_t, left);
+                        let ny = param_val_to_y(next_v, spec.min, spec.max, plot_top, plot_h);
+                        let span_x = (nx - kx).clamp(0.0, 240.0);
+                        if span_x >= 24.0 {
+                            let h_len = (span_x * 0.24).min(26.0);
+                            let h_y = match curve {
+                                Curve::Smooth => ky,
+                                Curve::Fast => ky + (ny - ky) * 0.45,
+                                Curve::Slow => ky + (ny - ky) * 0.1,
+                                _ => ky,
+                            };
+                            let hp = pos2(kx + h_len, h_y.clamp(plot_top, plot_top + plot_h));
+                            let h_col = col.gamma_multiply(0.75);
+                            painter.line_segment([pos2(kx, ky), hp], Stroke::new(1.0_f32, h_col));
+                            painter.circle_filled(hp, 2.2, h_col);
+                        }
+                    }
+                }
                 paint_colored_diamond(painter, pos2(kx, ky), KF_DIAMOND_R, col, true);
             }
         }
