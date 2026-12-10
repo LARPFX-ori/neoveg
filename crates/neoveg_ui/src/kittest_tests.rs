@@ -4106,3 +4106,56 @@ fn kittest_letras_num_painel_de_lista_nao_viram_atalho() {
     type_s(&mut harness);
     assert_eq!(count(&harness), before + 1, "na timeline o S divide");
 }
+
+#[test]
+fn kittest_roteiro_sincronizado_scriptsync_salta_para_take() {
+    use neoveg_engine::speech::{Segment, Transcript, Word};
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(2);
+
+    let ms = Ticks::from_millis_i64;
+    {
+        let app = harness.state_mut();
+        let mut t = Transcript::new("pt");
+        t.segments.push(Segment {
+            id: 0,
+            start: ms(3_000),
+            end: ms(4_500),
+            speaker: Some(0),
+            text: "Olá mundo no estúdio".into(),
+            words: vec![
+                Word::new("Olá", ms(3_000), ms(3_300), Some(0)),
+                Word::new("mundo", ms(3_400), ms(3_800), Some(0)),
+                Word::new("no", ms(3_900), ms(4_000), Some(0)),
+                Word::new("estúdio", ms(4_100), ms(4_500), Some(0)),
+            ],
+        });
+        app.project.transcript = Some(t);
+        app.project.script_text = Some("MARIA: Olá mundo no estúdio!\n".into());
+        app.closed_tabs.remove(&DockTab::Transcript);
+        app.dock_tab = DockTab::Transcript;
+        app.pending_dock_focus = Some(DockTab::Transcript);
+    }
+    harness.run_steps(2);
+
+    harness
+        .get_by_label("Roteiro sincronizado (ScriptSync)")
+        .click();
+    harness.run_steps(2);
+
+    let take_btn = harness.get_by_label_contains("T1 ·");
+    take_btn.click();
+    harness.run_steps(2);
+
+    assert_eq!(harness.state().cursor, ms(3_000));
+    assert_eq!(
+        harness.state().session.time_sel,
+        Some((ms(3_000), ms(4_500)))
+    );
+
+    harness.get_by_label("Marcar falas na timeline").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().project.regions.len(), 1);
+}

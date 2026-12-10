@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pés e quadros 35 mm (16 quadros/pé)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 qps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 qps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 qps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 qps)",
+  "Sincronizar roteiro na timeline (ScriptSync)": "Sincronizar roteiro na timeline (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.",
+  "Roteiro sincronizado (ScriptSync)": "Roteiro sincronizado (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "Importar roteiro (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "Roteiro carregado para sincronização.",
+  "Marcar falas na timeline": "Marcar falas na timeline",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "Cria regiões na timeline da sequência ativa para cada fala sincronizada",
+  "Limpar roteiro": "Limpar roteiro",
+  "Texto do roteiro": "Texto do roteiro",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...",
+  "Nenhum roteiro carregado neste projeto.": "Nenhum roteiro carregado neste projeto.",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}",
+  "Sem take correspondente nas transcrições": "Sem take correspondente nas transcrições",
+  "Transcrição": "Transcrição"
 }

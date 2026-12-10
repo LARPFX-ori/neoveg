@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "フィートとフレーム 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sincronizar roteiro na timeline (ScriptSync)": "台本をタイムラインに同期 (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "アクティブなシーケンスの文字起こしに一致する新しい台詞がありませんでした。",
+  "Roteiro sincronizado (ScriptSync)": "同期台本 (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "台本を読み込む (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "同期用の台本を読み込みました。",
+  "Marcar falas na timeline": "台詞をタイムラインにマーク",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "同期された各台詞に対してアクティブシーケンスのタイムライン上にリージョンを作成します",
+  "Limpar roteiro": "台本をクリア",
+  "Texto do roteiro": "台本テキスト",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "台本をここに貼り付けてください（プレーンテキスト、登場人物: 台詞、または Fountain 形式）...",
+  "Nenhum roteiro carregado neste projeto.": "このプロジェクトに台本は読み込まれていません。",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": ".txt/.fountain ファイルを読み込むか、上に台詞を貼り付けて文字起こしと同期してください。",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "同期済みの台詞: {synced}/{total} ・ 見つかったテイク: {takes}",
+  "Sem take correspondente nas transcrições": "文字起こしに一致するテイクがありません",
+  "Transcrição": "文字起こし"
 }

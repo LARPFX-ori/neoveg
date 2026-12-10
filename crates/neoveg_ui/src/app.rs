@@ -4993,6 +4993,7 @@ impl App {
                 self.cmd_menu_btn(ui, "tools.auto_ducking");
                 self.cmd_menu_btn(ui, "tools.beat_detection");
                 self.cmd_menu_btn(ui, "speech.split_by_speaker");
+                self.cmd_menu_btn(ui, "speech.sync_script_markers");
                 ui.separator();
                 self.cmd_menu_btn(ui, "tools.reverse");
                 self.cmd_menu_btn(ui, "tools.freeze_frame");

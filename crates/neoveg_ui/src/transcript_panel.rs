@@ -6,8 +6,10 @@
 use super::App;
 use eframe::egui;
 use neoveg_common::time::format_ticks;
-use neoveg_common::tr;
-use neoveg_engine::speech::{self, SpeechConfig, WhisperModelSize};
+use neoveg_common::{tr, tr_args};
+use neoveg_engine::speech::{
+    self, ScriptLineKind, ScriptTakeMatch, SpeechConfig, WhisperModelSize,
+};
 use neoveg_engine::time::Ticks;
 
 impl App {
@@ -32,6 +34,32 @@ impl App {
             });
 
             ui.add_space(4.0);
+
+            let mode_id = egui::Id::new("transcript_panel_script_mode");
+            let mut script_mode = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<bool>(mode_id).unwrap_or(false));
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(!script_mode, tr(lang, "Transcrição"))
+                    .clicked()
+                {
+                    script_mode = false;
+                }
+                if ui
+                    .selectable_label(script_mode, tr(lang, "Roteiro sincronizado (ScriptSync)"))
+                    .clicked()
+                {
+                    script_mode = true;
+                }
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(mode_id, script_mode));
+            ui.separator();
+
+            if script_mode {
+                self.script_sync_view(ui);
+                return;
+            }
 
             // Barra de ferramentas de transcrição e edição
             ui.horizontal_wrapped(|ui| {
@@ -310,6 +338,202 @@ impl App {
             }
             self.session.cursor = h.start;
             self.session.time_sel = Some((h.start, h.end));
+            self.sync_after_session();
+        }
+    }
+
+    /// Aba de roteiro sincronizado (*ScriptSync*): importa ou edita um roteiro
+    /// `.txt`/`.fountain`, alinha cada fala contra as transcrições de todas as
+    /// sequências do projeto e permite saltar diretamente para qualquer take.
+    fn script_sync_view(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
+        let (fps, sr, fmt) = (
+            self.project.settings.fps,
+            self.project.settings.sample_rate,
+            self.opts.time_format,
+        );
+
+        let mut script_buf = self.project.script_text.clone().unwrap_or_default();
+        let mut script_changed = false;
+
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(tr(lang, "Importar roteiro (.txt / .fountain)"))
+                .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Roteiro", &["txt", "fountain", "md"])
+                    .pick_file()
+                {
+                    match speech::load_script_file(&path) {
+                        Ok(txt) => {
+                            self.checkpoint();
+                            script_buf = speech::clamp_script_text(&txt);
+                            script_changed = true;
+                            self.set_status(tr(lang, "Roteiro carregado para sincronização."));
+                        }
+                        Err(err) => {
+                            self.set_status(err);
+                        }
+                    }
+                }
+            }
+
+            if ui
+                .add_enabled(
+                    self.cmd_enabled("speech.sync_script_markers"),
+                    egui::Button::new(tr(lang, "Marcar falas na timeline")),
+                )
+                .on_hover_text(tr(
+                    lang,
+                    "Cria regiões na timeline da sequência ativa para cada fala sincronizada",
+                ))
+                .clicked()
+            {
+                self.exec_cmd(Some(ui.ctx()), "speech.sync_script_markers");
+            }
+
+            if !script_buf.trim().is_empty() && ui.button(tr(lang, "Limpar roteiro")).clicked() {
+                self.checkpoint();
+                script_buf.clear();
+                script_changed = true;
+            }
+        });
+
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(tr(lang, "Texto do roteiro"))
+            .default_open(script_buf.trim().is_empty())
+            .show(ui, |ui| {
+                let resp = ui.add(
+                    egui::TextEdit::multiline(&mut script_buf)
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(tr(
+                            lang,
+                            "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...",
+                        )),
+                );
+                if resp.changed() {
+                    script_buf = speech::clamp_script_text(&script_buf);
+                    script_changed = true;
+                }
+            });
+
+        if script_changed {
+            self.project.script_text = if script_buf.trim().is_empty() {
+                None
+            } else {
+                Some(script_buf.clone())
+            };
+            self.changed();
+        }
+
+        ui.separator();
+
+        if script_buf.trim().is_empty() {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                ui.label(tr(lang, "Nenhum roteiro carregado neste projeto."));
+                ui.small(tr(
+                    lang,
+                    "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.",
+                ));
+            });
+            return;
+        }
+
+        let report =
+            speech::sync_script_to_project(&self.project, &script_buf, speech::DEFAULT_MIN_SCORE);
+
+        ui.horizontal(|ui| {
+            ui.small(tr_args(
+                lang,
+                "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}",
+                &[
+                    ("synced", &report.synced_lines),
+                    ("total", &report.dialogue_lines),
+                    ("takes", &report.total_takes),
+                ],
+            ));
+        });
+        ui.separator();
+
+        let mut pick: Option<ScriptTakeMatch> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("script_sync_lines")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for item in &report.lines {
+                    match item.line.kind {
+                        ScriptLineKind::SceneHeading => {
+                            ui.add_space(4.0);
+                            ui.strong(&item.line.text);
+                        }
+                        ScriptLineKind::Parenthetical => {
+                            ui.small(
+                                egui::RichText::new(&item.line.text)
+                                    .italics()
+                                    .color(self.theme.text_muted),
+                            );
+                        }
+                        ScriptLineKind::Dialogue => {
+                            ui.group(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.small(
+                                        egui::RichText::new(format!("L{}", item.line.line_number))
+                                            .color(self.theme.text_muted),
+                                    );
+                                    if let Some(ch) = &item.line.character {
+                                        ui.colored_label(self.theme.accent, ch);
+                                    }
+                                    ui.label(&item.line.text);
+                                });
+                                if item.takes.is_empty() {
+                                    ui.small(
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Sem take correspondente nas transcrições",
+                                        ))
+                                        .color(self.theme.text_muted),
+                                    );
+                                } else {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (ti, tk) in item.takes.iter().enumerate() {
+                                            let pct = (tk.score * 100.0).round() as u32;
+                                            let label = format!(
+                                                "T{} · {} · {} ({}%)",
+                                                ti + 1,
+                                                tk.sequence_name,
+                                                format_ticks(tk.start, fps, sr, fmt),
+                                                pct
+                                            );
+                                            if ui
+                                                .small_button(label)
+                                                .on_hover_text(&tk.matched_text)
+                                                .clicked()
+                                            {
+                                                pick = Some(tk.clone());
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(2.0);
+                        }
+                    }
+                }
+            });
+
+        if let Some(tk) = pick {
+            if let Some(seq) = tk.sequence {
+                if !self.session.switch_sequence(seq) {
+                    return;
+                }
+                self.sync_after_session();
+            }
+            self.session.cursor = tk.start;
+            self.session.time_sel = Some((tk.start, tk.end));
             self.sync_after_session();
         }
     }

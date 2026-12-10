@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Feet & Frames 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Sincronizar roteiro na timeline (ScriptSync)": "סנכרן תסריט לציר הזמן (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "לא נמצאו שורות תסריט חדשות התואמות לתמלול הרצף הפעיל.",
+  "Roteiro sincronizado (ScriptSync)": "תסריט מסונכרן (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "ייבא תסריט (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "התסריט נטען לסנכרון.",
+  "Marcar falas na timeline": "סמן שורות בציר הזמן",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "יוצר אזורים בציר הזמן של הרצף הפעיל לכל שורת תסריט מסונכרנת",
+  "Limpar roteiro": "נקה תסריט",
+  "Texto do roteiro": "טקסט התסריט",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "הדבק את התסריט כאן (טקסט רגיל, דמות: שורה או פורמט Fountain)...",
+  "Nenhum roteiro carregado neste projeto.": "לא נטען תסריט בפרויקט זה.",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": "ייבא קובץ .txt/.fountain או הדבק שורות למעלה כדי לסנכרן עם התמלולים.",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "שורות מסונכרנות: {synced}/{total} · טייקים שנמצאו: {takes}",
+  "Sem take correspondente nas transcrições": "אין טייק תואם בתמלולים",
+  "Transcrição": "תמלול"
 }

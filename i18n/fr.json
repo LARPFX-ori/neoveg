@@ -3563,5 +3563,20 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pieds et images 35 mm (16 i/p)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 i/s)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 i/s)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)",
+  "Sincronizar roteiro na timeline (ScriptSync)": "Synchroniser le script sur la timeline (ScriptSync)",
+  "Nenhuma fala nova do roteiro correspondeu à transcrição da sequência ativa.": "Aucune nouvelle réplique du script ne correspond à la transcription de la séquence active.",
+  "Roteiro sincronizado (ScriptSync)": "Script synchronisé (ScriptSync)",
+  "Importar roteiro (.txt / .fountain)": "Importer un script (.txt / .fountain)",
+  "Roteiro carregado para sincronização.": "Script chargé pour la synchronisation.",
+  "Marcar falas na timeline": "Marquer les répliques sur la timeline",
+  "Cria regiões na timeline da sequência ativa para cada fala sincronizada": "Crée des régions sur la timeline de la séquence active pour chaque réplique synchronisée",
+  "Limpar roteiro": "Effacer le script",
+  "Texto do roteiro": "Texte du script",
+  "Cole o roteiro aqui (texto simples, PERSONAGEM: fala ou formato Fountain)...": "Collez le script ici (texte brut, PERSONNAGE : réplique ou format Fountain)...",
+  "Nenhum roteiro carregado neste projeto.": "Aucun script chargé dans ce projet.",
+  "Importe um arquivo .txt/.fountain ou cole as falas acima para alinhar com as transcrições.": "Importez un fichier .txt/.fountain ou collez les répliques ci-dessus pour les aligner avec les transcriptions.",
+  "Falas sincronizadas: {synced}/{total} · Takes encontrados: {takes}": "Répliques synchronisées : {synced}/{total} · Prises trouvées : {takes}",
+  "Sem take correspondente nas transcrições": "Aucune prise correspondante dans les transcriptions",
+  "Transcrição": "Transcription"
 }
