@@ -3563,5 +3563,16 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pés e quadros 35 mm (16 quadros/pé)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 qps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 qps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 qps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 qps)",
+  "Luz de preenchimento": "Luz de preenchimento",
+  "Dimensionalidade de camada": "Dimensionalidade de camada",
+  "Filtro LUT": "Filtro LUT",
+  "Igualar cor": "Igualar cor",
+  "Desembaçar (Dehaze)": "Desembaçar (Dehaze)",
+  "Controle de cintilação": "Controle de cintilação",
+  "Deformação em malha": "Deformação em malha",
+  "Rotação de cena 360°": "Rotação de cena 360°",
+  "Ajuste estéreo 3D": "Ajuste estéreo 3D",
+  "Desenho (Cartoon)": "Desenho (Cartoon)",
+  "Suavização de pele": "Suavização de pele"
 }

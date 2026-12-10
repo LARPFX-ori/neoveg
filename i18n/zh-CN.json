@@ -3563,5 +3563,16 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "Luz de preenchimento": "补光",
+  "Dimensionalidade de camada": "图层立体化",
+  "Filtro LUT": "LUT 滤镜",
+  "Igualar cor": "颜色匹配",
+  "Desembaçar (Dehaze)": "去雾 (Dehaze)",
+  "Controle de cintilação": "闪烁控制",
+  "Deformação em malha": "网格变形",
+  "Rotação de cena 360°": "360° 场景旋转",
+  "Ajuste estéreo 3D": "立体 3D 调整",
+  "Desenho (Cartoon)": "卡通效果",
+  "Suavização de pele": "磨皮平滑"
 }

@@ -5486,6 +5486,28 @@ pub enum FxKind {
     ChromaticAberration,
     Glitch,
     Halftone,
+    /// Luz de preenchimento nas sombras (*Fill Light*).
+    FillLight,
+    /// Sombra projetada, brilho externo e chanfro em camadas com alfa (*Layer Dimensionality*).
+    LayerDimensionality,
+    /// Filtro LUT / Look cinematográfico independente na cadeia de efeitos (*LUT Filter*).
+    LutFilter,
+    /// Igualação de exposição, contraste e balanço de cor entre clipes (*Color Match*).
+    ColorMatch,
+    /// Remoção de névoa, neblina ou fumaça (*Dehaze*).
+    Dehaze,
+    /// Redução ou simulação estilizada de cintilação de exposição (*Flicker Control*).
+    FlickerControl,
+    /// Deformação em malha / Corner Pin (*Mesh Warp*).
+    MeshWarp,
+    /// Rotação esférica Yaw/Pitch/Roll em vídeo 360° (*Scene Rotation*).
+    SceneRotation360,
+    /// Ajuste de convergência e modos Anáglifo / Lado a Lado / Cima-Baixo (*Stereoscopic 3D*).
+    Stereoscopic3D,
+    /// Estilização em desenho/contorno (*Cartoon / Sketch*).
+    Cartoon,
+    /// Suavização seletiva em tons de pele preservando bordas (*Skin Smoothen*).
+    SkinSmoothen,
     // áudio
     Gain,
     ParametricEq,
@@ -5894,7 +5916,11 @@ impl FxKind {
             | FxKind::ColorCurves
             | FxKind::LabAdjust
             | FxKind::SoftContrast
-            | FxKind::ChromaBlur => Some(FxCategory::Color),
+            | FxKind::ChromaBlur
+            | FxKind::FillLight
+            | FxKind::LutFilter
+            | FxKind::ColorMatch
+            | FxKind::Dehaze => Some(FxCategory::Color),
             FxKind::UnsharpMask
             | FxKind::LinearBlur
             | FxKind::RadialBlur
@@ -5905,7 +5931,8 @@ impl FxKind {
             | FxKind::MotionBlur
             | FxKind::ConvolutionKernel
             | FxKind::Defocus
-            | FxKind::DirectionalBlur => Some(FxCategory::BlurSharpen),
+            | FxKind::DirectionalBlur
+            | FxKind::SkinSmoothen => Some(FxCategory::BlurSharpen),
             FxKind::Wave
             | FxKind::Swirl
             | FxKind::Spherize
@@ -5914,7 +5941,9 @@ impl FxKind {
             | FxKind::LensCorrection
             | FxKind::Deform
             | FxKind::TinyPlanet
-            | FxKind::ChromaticAberration => Some(FxCategory::Distort),
+            | FxKind::ChromaticAberration
+            | FxKind::MeshWarp
+            | FxKind::SceneRotation360 => Some(FxCategory::Distort),
             FxKind::LensFlare
             | FxKind::LightRays
             | FxKind::BumpMap
@@ -5926,13 +5955,17 @@ impl FxKind {
             | FxKind::Newsprint
             | FxKind::RadialPixelate
             | FxKind::Glitch
-            | FxKind::Halftone => Some(FxCategory::Stylize),
+            | FxKind::Halftone
+            | FxKind::FlickerControl
+            | FxKind::Cartoon => Some(FxCategory::Stylize),
             FxKind::Border
             | FxKind::BlackBarFill
             | FxKind::PictureInPicture
             | FxKind::CookieCutter
             | FxKind::Crop
-            | FxKind::Timecode => Some(FxCategory::Composite),
+            | FxKind::Timecode
+            | FxKind::LayerDimensionality
+            | FxKind::Stereoscopic3D => Some(FxCategory::Composite),
             FxKind::MaskGenerator => Some(FxCategory::Key),
             FxKind::Gain
             | FxKind::ParametricEq
@@ -5951,7 +5984,7 @@ impl FxKind {
         }
     }
 
-    pub const VIDEO: [FxKind; 73] = [
+    pub const VIDEO: [FxKind; 84] = [
         FxKind::BrightnessContrast,
         FxKind::HslAdjust,
         FxKind::ColorCorrector,
@@ -6025,9 +6058,20 @@ impl FxKind {
         FxKind::ChromaticAberration,
         FxKind::Glitch,
         FxKind::Halftone,
+        FxKind::FillLight,
+        FxKind::LayerDimensionality,
+        FxKind::LutFilter,
+        FxKind::ColorMatch,
+        FxKind::Dehaze,
+        FxKind::FlickerControl,
+        FxKind::MeshWarp,
+        FxKind::SceneRotation360,
+        FxKind::Stereoscopic3D,
+        FxKind::Cartoon,
+        FxKind::SkinSmoothen,
     ];
     /// Efeitos complementares implementados em `engine::vfx_extra`.
-    pub const VIDEO_EXTRA: [FxKind; 53] = [
+    pub const VIDEO_EXTRA: [FxKind; 64] = [
         FxKind::WhiteBalance,
         FxKind::ColorBalance,
         FxKind::SaturationAdjust,
@@ -6081,6 +6125,17 @@ impl FxKind {
         FxKind::ChromaticAberration,
         FxKind::Glitch,
         FxKind::Halftone,
+        FxKind::FillLight,
+        FxKind::LayerDimensionality,
+        FxKind::LutFilter,
+        FxKind::ColorMatch,
+        FxKind::Dehaze,
+        FxKind::FlickerControl,
+        FxKind::MeshWarp,
+        FxKind::SceneRotation360,
+        FxKind::Stereoscopic3D,
+        FxKind::Cartoon,
+        FxKind::SkinSmoothen,
     ];
     pub const AUDIO: [FxKind; 12] = [
         FxKind::Gain,
@@ -6176,6 +6231,17 @@ impl FxKind {
             FxKind::ChromaticAberration => "ChromaticAberration",
             FxKind::Glitch => "Glitch",
             FxKind::Halftone => "Halftone",
+            FxKind::FillLight => "FillLight",
+            FxKind::LayerDimensionality => "LayerDimensionality",
+            FxKind::LutFilter => "LutFilter",
+            FxKind::ColorMatch => "ColorMatch",
+            FxKind::Dehaze => "Dehaze",
+            FxKind::FlickerControl => "FlickerControl",
+            FxKind::MeshWarp => "MeshWarp",
+            FxKind::SceneRotation360 => "SceneRotation360",
+            FxKind::Stereoscopic3D => "Stereoscopic3D",
+            FxKind::Cartoon => "Cartoon",
+            FxKind::SkinSmoothen => "SkinSmoothen",
             FxKind::Gain => "Gain",
             FxKind::ParametricEq => "ParametricEq",
             FxKind::HighPass => "HighPass",
@@ -6276,6 +6342,17 @@ impl FxKind {
             FxKind::ChromaticAberration => "Aberração cromática",
             FxKind::Glitch => "Glitch",
             FxKind::Halftone => "Meio-tom",
+            FxKind::FillLight => "Luz de preenchimento",
+            FxKind::LayerDimensionality => "Dimensionalidade de camada",
+            FxKind::LutFilter => "Filtro LUT",
+            FxKind::ColorMatch => "Igualar cor",
+            FxKind::Dehaze => "Desembaçar (Dehaze)",
+            FxKind::FlickerControl => "Controle de cintilação",
+            FxKind::MeshWarp => "Deformação em malha",
+            FxKind::SceneRotation360 => "Rotação de cena 360°",
+            FxKind::Stereoscopic3D => "Ajuste estéreo 3D",
+            FxKind::Cartoon => "Desenho (Cartoon)",
+            FxKind::SkinSmoothen => "Suavização de pele",
             FxKind::Gain => "Ganho",
             FxKind::ParametricEq => "EQ Paramétrico",
             FxKind::HighPass => "Passa-Altas",
@@ -6927,6 +7004,111 @@ impl FxKind {
                         p("Tamanho do ponto", 2.0, 24.0, 6.0),
                         p("Ângulo (°)", 0.0, 90.0, 45.0),
                         p("Mistura", 0.0, 1.0, 1.0),
+                    ]
+                }
+            }
+            FxKind::FillLight => {
+                const {
+                    &[
+                        p("Intensidade", 0.0, 1.0, 0.35),
+                        p("Faixa de sombras", 0.1, 1.0, 0.55),
+                        p("Preservar pretos", 0.0, 0.3, 0.05),
+                    ]
+                }
+            }
+            FxKind::LayerDimensionality => {
+                const {
+                    &[
+                        p("Sombra X (px)", -40.0, 40.0, 6.0),
+                        p("Sombra Y (px)", -40.0, 40.0, 6.0),
+                        p("Desfoque sombra", 0.0, 24.0, 6.0),
+                        p("Opacidade sombra", 0.0, 1.0, 0.6),
+                        p("Brilho externo", 0.0, 1.0, 0.0),
+                        p("Chanfro (Bevel)", 0.0, 1.0, 0.2),
+                    ]
+                }
+            }
+            FxKind::LutFilter => {
+                const {
+                    &[
+                        p("Estilo (0..5)", 0.0, 5.0, 0.0),
+                        p("Intensidade", 0.0, 1.0, 0.8),
+                        p("Contraste", 0.5, 1.8, 1.0),
+                        p("Saturação", 0.0, 2.0, 1.0),
+                    ]
+                }
+            }
+            FxKind::ColorMatch => {
+                const {
+                    &[
+                        p("Brilho alvo", 0.1, 0.9, 0.5),
+                        p("Contraste alvo", 0.05, 0.5, 0.22),
+                        p("Temperatura alvo", -1.0, 1.0, 0.0),
+                        p("Matiz alvo", -1.0, 1.0, 0.0),
+                        p("Intensidade", 0.0, 1.0, 0.75),
+                    ]
+                }
+            }
+            FxKind::Dehaze => {
+                const {
+                    &[
+                        p("Intensidade", 0.0, 1.0, 0.5),
+                        p("Recuperação de cor", 0.0, 1.5, 0.35),
+                    ]
+                }
+            }
+            FxKind::FlickerControl => {
+                const {
+                    &[
+                        p("Modo (0=Reduzir 1=Simular)", 0.0, 1.0, 0.0),
+                        p("Intensidade", 0.0, 1.0, 0.4),
+                        p("Frequência (Hz)", 1.0, 30.0, 12.0),
+                    ]
+                }
+            }
+            FxKind::MeshWarp => {
+                const {
+                    &[
+                        p("Curvatura H", -0.5, 0.5, 0.0),
+                        p("Curvatura V", -0.5, 0.5, 0.0),
+                        p("Perspectiva H", -0.5, 0.5, 0.0),
+                        p("Perspectiva V", -0.5, 0.5, 0.0),
+                    ]
+                }
+            }
+            FxKind::SceneRotation360 => {
+                const {
+                    &[
+                        p("Guinada / Yaw (°)", -180.0, 180.0, 0.0),
+                        p("Arfagem / Pitch (°)", -90.0, 90.0, 0.0),
+                        p("Rolagem / Roll (°)", -180.0, 180.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::Stereoscopic3D => {
+                const {
+                    &[
+                        p("Modo (0=Anáglifo 1=SBS 2=TB)", 0.0, 2.0, 0.0),
+                        p("Paralaxe (px)", -40.0, 40.0, 8.0),
+                        p("Convergência", -0.5, 0.5, 0.0),
+                    ]
+                }
+            }
+            FxKind::Cartoon => {
+                const {
+                    &[
+                        p("Níveis de cor", 2.0, 16.0, 6.0),
+                        p("Limiar de borda", 0.05, 0.8, 0.22),
+                        p("Força do traço", 0.0, 1.0, 0.85),
+                    ]
+                }
+            }
+            FxKind::SkinSmoothen => {
+                const {
+                    &[
+                        p("Intensidade", 0.0, 1.0, 0.55),
+                        p("Raio", 1.0, 12.0, 4.0),
+                        p("Preservar detalhes", 0.02, 0.4, 0.12),
                     ]
                 }
             }
