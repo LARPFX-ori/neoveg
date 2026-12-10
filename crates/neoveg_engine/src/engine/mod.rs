@@ -1,6 +1,7 @@
 //! Motor de renderização: composição de vídeo e mixagem de áudio.
 
 pub mod afx;
+mod afx_extra;
 pub mod audio;
 pub mod audio_tools;
 pub mod fx_preview;

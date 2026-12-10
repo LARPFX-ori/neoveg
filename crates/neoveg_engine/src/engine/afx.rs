@@ -138,6 +138,8 @@ pub enum FxState {
     },
     /// Notches em cascata: `[x1, x2, y1, y2]` por filtro e canal (L, R, L, R...).
     Notches(Vec<[f32; 4]>),
+    /// Efeitos de áudio complementares (`afx_extra.rs`).
+    Extra(Box<crate::engine::afx_extra::ExtraAfxState>),
 }
 
 impl FxState {
@@ -163,7 +165,9 @@ impl FxState {
                 pos: 0,
                 phase: 0.0,
             },
-            _ => FxState::None,
+            other => crate::engine::afx_extra::ExtraAfxState::new(other, sr)
+                .map(|s| FxState::Extra(Box::new(s)))
+                .unwrap_or(FxState::None),
         }
     }
 }
@@ -365,6 +369,9 @@ pub fn process(fx: &FxInstance, st: &mut FxState, sr: u32, buf: &mut [f32], t: T
                 }
             }
         }
+        (kind, FxState::Extra(extra)) => {
+            crate::engine::afx_extra::process_extra(kind, extra, sr, buf, &v);
+        }
         _ => {}
     }
 }
@@ -398,6 +405,78 @@ mod tests {
         let mut buf = vec![f32::NAN, f32::INFINITY, 1e30, -1e30];
         process(&fx, &mut st, sr, &mut buf, Ticks::ZERO);
         assert!(buf.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn todos_os_novos_efeitos_de_audio_vegas_processam_e_toleram_entradas_hostis() {
+        let sr = 48_000;
+        let extras = [
+            FxKind::DeEsser,
+            FxKind::Expander,
+            FxKind::MultiBandDynamics,
+            FxKind::WaveHammer,
+            FxKind::GraphicEq,
+            FxKind::ResonantFilter,
+            FxKind::SmoothEnhance,
+            FxKind::Flanger,
+            FxKind::Phaser,
+            FxKind::WahWah,
+            FxKind::Tremolo,
+            FxKind::Vibrato,
+            FxKind::MultiTapDelay,
+            FxKind::StereoWidener,
+            FxKind::Dither,
+            FxKind::PitchShiftFx,
+        ];
+        for kind in extras {
+            assert!(kind.is_audio(), "{kind:?} deve ser efeito de áudio");
+            let mut fx = FxInstance::new(kind);
+            if kind == FxKind::GraphicEq {
+                fx.params[5].value = 6.0;
+            } else if kind == FxKind::SmoothEnhance {
+                fx.params[0].value = 50.0;
+            } else if kind == FxKind::PitchShiftFx {
+                fx.params[0].value = 4.0;
+            }
+            let mut st = FxState::new(kind, sr);
+            let mut buf = sine_buf(sr, 440.0, 2048, 0.4);
+            process(&fx, &mut st, sr, &mut buf, Ticks::ZERO);
+            assert!(
+                buf.iter().all(|x| x.is_finite()),
+                "{kind:?} gerou NaN/Inf em senoide válida"
+            );
+            let mut hostile = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e20, -1e20, 0.0];
+            process(&fx, &mut st, sr, &mut hostile, Ticks::ZERO);
+            assert!(
+                hostile.iter().all(|x| x.is_finite()),
+                "{kind:?} gerou NaN/Inf em entrada hostil"
+            );
+        }
+
+        // Verifica que WaveHammer respeita estritamente o teto configurado (-6 dB ≈ 0.501)
+        let mut wh = FxInstance::new(FxKind::WaveHammer);
+        wh.params[2].value = 18.0; // boost alto
+        wh.params[3].value = -6.0; // teto -6 dB
+        let mut st = FxState::new(FxKind::WaveHammer, sr);
+        let mut loud = sine_buf(sr, 440.0, 4096, 0.9);
+        process(&wh, &mut st, sr, &mut loud, Ticks::ZERO);
+        let max_amp = loud.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+        assert!(max_amp <= db_to_lin(-6.0) + 1e-3, "max_amp={max_amp}");
+
+        // Verifica que DeEsser atenua sibilância em 6.5 kHz
+        let mut ds = FxInstance::new(FxKind::DeEsser);
+        ds.params[0].value = 6500.0;
+        ds.params[1].value = -30.0;
+        ds.params[2].value = 18.0;
+        let mut dst = FxState::new(FxKind::DeEsser, sr);
+        let mut sib = sine_buf(sr, 6500.0, 8192, 0.6);
+        let before: f32 = sib.iter().skip(4096).map(|x| x * x).sum();
+        process(&ds, &mut dst, sr, &mut sib, Ticks::ZERO);
+        let after: f32 = sib.iter().skip(4096).map(|x| x * x).sum();
+        assert!(
+            after < before * 0.5,
+            "DeEsser não atenuou 6.5 kHz: {after} vs {before}"
+        );
     }
 
     fn sine_buf(sr: u32, freq: f32, frames: usize, amp: f32) -> Vec<f32> {

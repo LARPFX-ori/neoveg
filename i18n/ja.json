@@ -3563,5 +3563,21 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "フィートとフレーム 35mm (16 fpf)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "De-Esser (sibilância)": "ディエッサー（歯擦音除去）",
+  "Expansor": "エキスパンダー",
+  "Dinâmica Multibanda": "マルチバンドダイナミクス",
+  "Wave Hammer (Maximizer)": "Wave Hammer（マキシマイザー）",
+  "EQ Gráfico (10 bandas)": "グラフィック EQ（10バンド）",
+  "Filtro Ressonante": "レゾナントフィルター",
+  "Suavizar / Realçar": "スムース / エンハンス",
+  "Flanger": "フランジャー",
+  "Phaser": "フェイザー",
+  "Wah-Wah / Auto-Wah": "ワウワウ / オートワウ",
+  "Modulação de Amplitude / Tremolo": "振幅変調 / トレモロ",
+  "Vibrato": "ビブラート",
+  "Delay Multi-Tap / Ping-Pong": "マルチタップ / ピンポンディレイ",
+  "Largura Estéreo (Mid/Side)": "ステレオ幅（Mid/Side）",
+  "Dither (Noise Shaping)": "ディザー（ノイズシェーピング）",
+  "Mudança de Tom (Pitch Shift)": "ピッチシフト FX"
 }

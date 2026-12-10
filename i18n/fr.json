@@ -3563,5 +3563,21 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "Pieds et images 35 mm (16 i/p)",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 i/s)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 i/s)",
-  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)"
+  "SMPTE 30 (30 qps)": "SMPTE 30 (30 i/s)",
+  "De-Esser (sibilância)": "De-Esser (sibilance)",
+  "Expansor": "Expanseur",
+  "Dinâmica Multibanda": "Dynamique multibande",
+  "Wave Hammer (Maximizer)": "Wave Hammer (Maximiseur)",
+  "EQ Gráfico (10 bandas)": "Égaliseur graphique (10 bandes)",
+  "Filtro Ressonante": "Filtre résonant",
+  "Suavizar / Realçar": "Adoucir / Rehausser",
+  "Flanger": "Flanger",
+  "Phaser": "Phaser",
+  "Wah-Wah / Auto-Wah": "Wah-Wah / Auto-Wah",
+  "Modulação de Amplitude / Tremolo": "Modulation d'amplitude / Trémolo",
+  "Vibrato": "Vibrato",
+  "Delay Multi-Tap / Ping-Pong": "Délai multi-tap / Ping-Pong",
+  "Largura Estéreo (Mid/Side)": "Largeur stéréo (Mid/Side)",
+  "Dither (Noise Shaping)": "Dither (mise en forme du bruit)",
+  "Mudança de Tom (Pitch Shift)": "Décalage de hauteur (Pitch Shift)"
 }

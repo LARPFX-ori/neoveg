@@ -5500,6 +5500,38 @@ pub enum FxKind {
     /// Removedor de zumbido da rede elétrica (50/60 Hz e harmônicos).
     DeHummer,
     Limiter,
+    /// Redutor dinâmico de sibilância vocal (De-Esser).
+    DeEsser,
+    /// Expansor descendente de faixa dinâmica.
+    Expander,
+    /// Compressor multibanda de 3 faixas (Graves / Médios / Agudos).
+    MultiBandDynamics,
+    /// Compressor + maximizador de volume para masterização (Wave Hammer).
+    WaveHammer,
+    /// Equalizador gráfico ISO de 10 bandas (31 Hz a 16 kHz).
+    GraphicEq,
+    /// Filtro ressonante selecionável (Passa-Baixas / Passa-Faixa / Passa-Altas).
+    ResonantFilter,
+    /// Suavização de agudos ásperos ou realce de brilho/presença (Smooth/Enhance).
+    SmoothEnhance,
+    /// Modulação de atraso curto com feedback (Flanger).
+    Flanger,
+    /// Modulação de fase em 4 estágios all-pass (Phaser).
+    Phaser,
+    /// Filtro passa-faixa modulado por LFO ou envelope (Wah-Wah / Auto-Wah).
+    WahWah,
+    /// Modulação de amplitude estéreo (Amplitude Modulation / Tremolo).
+    Tremolo,
+    /// Modulação de afinação (Vibrato).
+    Vibrato,
+    /// Delay multi-tap estéreo / ping-pong com 3 taps.
+    MultiTapDelay,
+    /// Expansor/controlador de imagem estéreo Mid-Side com mono-bass.
+    StereoWidener,
+    /// Dither TPDF 8–24 bits com moldagem de ruído (Noise Shaping).
+    Dither,
+    /// Deslocamento de afinação em semitons na cadeia de efeitos (Pitch Shift FX).
+    PitchShiftFx,
     /// Efeito de vídeo OpenFX de terceiros (ver `FxInstance::ofx`), processado
     /// no host isolado `neoveg --plugin-host`.
     Ofx,
@@ -5946,6 +5978,22 @@ impl FxKind {
             | FxKind::Distortion
             | FxKind::DeHummer
             | FxKind::Limiter
+            | FxKind::DeEsser
+            | FxKind::Expander
+            | FxKind::MultiBandDynamics
+            | FxKind::WaveHammer
+            | FxKind::GraphicEq
+            | FxKind::ResonantFilter
+            | FxKind::SmoothEnhance
+            | FxKind::Flanger
+            | FxKind::Phaser
+            | FxKind::WahWah
+            | FxKind::Tremolo
+            | FxKind::Vibrato
+            | FxKind::MultiTapDelay
+            | FxKind::StereoWidener
+            | FxKind::Dither
+            | FxKind::PitchShiftFx
             | FxKind::Ofx
             | FxKind::Vst3 => None,
         }
@@ -6082,19 +6130,35 @@ impl FxKind {
         FxKind::Glitch,
         FxKind::Halftone,
     ];
-    pub const AUDIO: [FxKind; 12] = [
+    pub const AUDIO: [FxKind; 28] = [
         FxKind::Gain,
         FxKind::ParametricEq,
+        FxKind::GraphicEq,
         FxKind::HighPass,
         FxKind::LowPass,
+        FxKind::ResonantFilter,
+        FxKind::SmoothEnhance,
         FxKind::Compressor,
+        FxKind::MultiBandDynamics,
+        FxKind::Expander,
         FxKind::Limiter,
+        FxKind::WaveHammer,
         FxKind::NoiseGate,
+        FxKind::DeEsser,
+        FxKind::DeHummer,
         FxKind::Delay,
+        FxKind::MultiTapDelay,
         FxKind::Reverb,
         FxKind::Chorus,
+        FxKind::Flanger,
+        FxKind::Phaser,
+        FxKind::WahWah,
+        FxKind::Tremolo,
+        FxKind::Vibrato,
         FxKind::Distortion,
-        FxKind::DeHummer,
+        FxKind::StereoWidener,
+        FxKind::PitchShiftFx,
+        FxKind::Dither,
     ];
 
     pub fn is_audio(self) -> bool {
@@ -6188,6 +6252,22 @@ impl FxKind {
             FxKind::Distortion => "Distortion",
             FxKind::DeHummer => "DeHummer",
             FxKind::Limiter => "Limiter",
+            FxKind::DeEsser => "DeEsser",
+            FxKind::Expander => "Expander",
+            FxKind::MultiBandDynamics => "MultiBandDynamics",
+            FxKind::WaveHammer => "WaveHammer",
+            FxKind::GraphicEq => "GraphicEq",
+            FxKind::ResonantFilter => "ResonantFilter",
+            FxKind::SmoothEnhance => "SmoothEnhance",
+            FxKind::Flanger => "Flanger",
+            FxKind::Phaser => "Phaser",
+            FxKind::WahWah => "WahWah",
+            FxKind::Tremolo => "Tremolo",
+            FxKind::Vibrato => "Vibrato",
+            FxKind::MultiTapDelay => "MultiTapDelay",
+            FxKind::StereoWidener => "StereoWidener",
+            FxKind::Dither => "Dither",
+            FxKind::PitchShiftFx => "PitchShiftFx",
             FxKind::Ofx => "Ofx",
             FxKind::Vst3 => "Vst3",
         }
@@ -6288,6 +6368,22 @@ impl FxKind {
             FxKind::Distortion => "Distorção",
             FxKind::DeHummer => "Removedor de zumbido",
             FxKind::Limiter => "Limiter",
+            FxKind::DeEsser => "De-Esser (sibilância)",
+            FxKind::Expander => "Expansor",
+            FxKind::MultiBandDynamics => "Dinâmica Multibanda",
+            FxKind::WaveHammer => "Wave Hammer (Maximizer)",
+            FxKind::GraphicEq => "EQ Gráfico (10 bandas)",
+            FxKind::ResonantFilter => "Filtro Ressonante",
+            FxKind::SmoothEnhance => "Suavizar / Realçar",
+            FxKind::Flanger => "Flanger",
+            FxKind::Phaser => "Phaser",
+            FxKind::WahWah => "Wah-Wah / Auto-Wah",
+            FxKind::Tremolo => "Modulação de Amplitude / Tremolo",
+            FxKind::Vibrato => "Vibrato",
+            FxKind::MultiTapDelay => "Delay Multi-Tap / Ping-Pong",
+            FxKind::StereoWidener => "Largura Estéreo (Mid/Side)",
+            FxKind::Dither => "Dither (Noise Shaping)",
+            FxKind::PitchShiftFx => "Mudança de Tom (Pitch Shift)",
             FxKind::Ofx => "Plug-in OFX",
             FxKind::Vst3 => "Plug-in VST3",
         };
@@ -7027,6 +7123,159 @@ impl FxKind {
                         p("Teto (dB)", -24.0, 0.0, -0.3),
                     ]
                 }
+            }
+            FxKind::DeEsser => {
+                const {
+                    &[
+                        p("Frequência (Hz)", 3000.0, 12000.0, 6500.0),
+                        p("Limiar (dB)", -60.0, 0.0, -22.0),
+                        p("Redução máx. (dB)", 0.0, 24.0, 10.0),
+                    ]
+                }
+            }
+            FxKind::Expander => {
+                const {
+                    &[
+                        p("Limiar (dB)", -80.0, 0.0, -36.0),
+                        p("Razão", 1.0, 10.0, 2.0),
+                        p("Ataque (ms)", 0.5, 100.0, 5.0),
+                        p("Liberação (ms)", 10.0, 2000.0, 120.0),
+                    ]
+                }
+            }
+            FxKind::MultiBandDynamics => {
+                const {
+                    &[
+                        p("Corte graves (Hz)", 60.0, 1000.0, 250.0),
+                        p("Corte agudos (Hz)", 1200.0, 12000.0, 3500.0),
+                        p("Limiar graves (dB)", -60.0, 0.0, -18.0),
+                        p("Limiar médios (dB)", -60.0, 0.0, -18.0),
+                        p("Limiar agudos (dB)", -60.0, 0.0, -18.0),
+                        p("Razão", 1.0, 16.0, 3.0),
+                        p("Makeup (dB)", -12.0, 24.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::WaveHammer => {
+                const {
+                    &[
+                        p("Limiar (dB)", -60.0, 0.0, -14.0),
+                        p("Razão", 1.0, 20.0, 3.0),
+                        p("Ganho maximizer (dB)", 0.0, 24.0, 4.0),
+                        p("Teto (dB)", -24.0, 0.0, -0.3),
+                    ]
+                }
+            }
+            FxKind::GraphicEq => {
+                const {
+                    &[
+                        p("31 Hz (dB)", -18.0, 18.0, 0.0),
+                        p("62 Hz (dB)", -18.0, 18.0, 0.0),
+                        p("125 Hz (dB)", -18.0, 18.0, 0.0),
+                        p("250 Hz (dB)", -18.0, 18.0, 0.0),
+                        p("500 Hz (dB)", -18.0, 18.0, 0.0),
+                        p("1 kHz (dB)", -18.0, 18.0, 0.0),
+                        p("2 kHz (dB)", -18.0, 18.0, 0.0),
+                        p("4 kHz (dB)", -18.0, 18.0, 0.0),
+                        p("8 kHz (dB)", -18.0, 18.0, 0.0),
+                        p("16 kHz (dB)", -18.0, 18.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::ResonantFilter => {
+                const {
+                    &[
+                        p("Modo (0=LP 1=BP 2=HP)", 0.0, 2.0, 0.0),
+                        p("Frequência (Hz)", 30.0, 18000.0, 1200.0),
+                        p("Ressonância (Q)", 0.3, 18.0, 3.0),
+                        p("Mix", 0.0, 1.0, 1.0),
+                    ]
+                }
+            }
+            FxKind::SmoothEnhance => {
+                const {
+                    &[
+                        p("Suavizar / Realçar (%)", -100.0, 100.0, 0.0),
+                        p("Frequência (Hz)", 1000.0, 12000.0, 4000.0),
+                    ]
+                }
+            }
+            FxKind::Flanger => {
+                const {
+                    &[
+                        p("Taxa (Hz)", 0.05, 8.0, 0.4),
+                        p("Profundidade (ms)", 0.2, 10.0, 3.0),
+                        p("Feedback", -0.9, 0.9, 0.45),
+                        p("Mix", 0.0, 1.0, 0.5),
+                    ]
+                }
+            }
+            FxKind::Phaser => {
+                const {
+                    &[
+                        p("Taxa (Hz)", 0.05, 8.0, 0.5),
+                        p("Profundidade", 0.0, 1.0, 0.75),
+                        p("Feedback", -0.85, 0.85, 0.4),
+                        p("Mix", 0.0, 1.0, 0.5),
+                    ]
+                }
+            }
+            FxKind::WahWah => {
+                const {
+                    &[
+                        p("Taxa LFO (0=Auto)", 0.0, 10.0, 1.5),
+                        p("Profundidade", 0.0, 1.0, 0.8),
+                        p("Ressonância (Q)", 0.8, 14.0, 4.0),
+                        p("Mix", 0.0, 1.0, 0.85),
+                    ]
+                }
+            }
+            FxKind::Tremolo => {
+                const {
+                    &[
+                        p("Taxa (Hz)", 0.1, 20.0, 4.0),
+                        p("Profundidade", 0.0, 1.0, 0.6),
+                        p("Estéreo", 0.0, 1.0, 0.0),
+                    ]
+                }
+            }
+            FxKind::Vibrato => {
+                const {
+                    &[
+                        p("Taxa (Hz)", 0.1, 16.0, 5.0),
+                        p("Profundidade (ms)", 0.0, 12.0, 2.5),
+                    ]
+                }
+            }
+            FxKind::MultiTapDelay => {
+                const {
+                    &[
+                        p("Tap 1 (ms)", 10.0, 1500.0, 180.0),
+                        p("Tap 2 (ms)", 10.0, 2000.0, 360.0),
+                        p("Tap 3 (ms)", 10.0, 2500.0, 540.0),
+                        p("Feedback", 0.0, 0.88, 0.35),
+                        p("Mix", 0.0, 1.0, 0.35),
+                    ]
+                }
+            }
+            FxKind::StereoWidener => {
+                const {
+                    &[
+                        p("Largura estéreo", 0.0, 2.5, 1.3),
+                        p("Mono graves (Hz)", 0.0, 400.0, 120.0),
+                    ]
+                }
+            }
+            FxKind::Dither => {
+                const {
+                    &[
+                        p("Profundidade (bits)", 8.0, 24.0, 16.0),
+                        p("Noise shaping", 0.0, 1.0, 0.5),
+                    ]
+                }
+            }
+            FxKind::PitchShiftFx => {
+                const { &[p("Semitons", -12.0, 12.0, 0.0), p("Mix", 0.0, 1.0, 1.0)] }
             }
         }
     }
