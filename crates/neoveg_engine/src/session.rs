@@ -708,6 +708,40 @@ impl EditorSession {
         true
     }
 
+    /// Nomes dos passos de desfazer, do mais recente ao mais antigo (a lista da
+    /// seta ao lado do Desfazer no VEGAS Pro). Cada nome vem da diferença entre
+    /// o projeto antes e depois do passo.
+    pub fn undo_history(&self) -> Vec<&'static str> {
+        let mut after = &self.project;
+        let mut out = Vec::with_capacity(self.undo.len());
+        for before in self.undo.iter().rev() {
+            out.push(describe_change(before, after));
+            after = before;
+        }
+        out
+    }
+
+    /// Nomes dos passos de refazer, do próximo ao mais distante.
+    pub fn redo_history(&self) -> Vec<&'static str> {
+        let mut before = &self.project;
+        let mut out = Vec::with_capacity(self.redo.len());
+        for after in self.redo.iter().rev() {
+            out.push(describe_change(before, after));
+            before = after;
+        }
+        out
+    }
+
+    /// Desfaz `n` passos de uma vez (clique na lista do Desfazer).
+    pub fn undo_many(&mut self, n: usize) -> usize {
+        (0..n).take_while(|_| self.undo()).count()
+    }
+
+    /// Refaz `n` passos de uma vez.
+    pub fn redo_many(&mut self, n: usize) -> usize {
+        (0..n).take_while(|_| self.redo()).count()
+    }
+
     fn after_history(&mut self) {
         self.sel_events
             .retain(|id| self.project.find_event(*id).is_some());
@@ -1847,12 +1881,26 @@ impl EditorSession {
 
     /// Remove o intervalo da seleção de tempo de todas as trilhas (ripple).
     pub fn delete_time_range(&mut self) {
+        self.cut_time_range(true);
+    }
+
+    /// Lift (edição em três pontos do Premiere e do Avid): apaga o que está na
+    /// seleção de tempo em todas as trilhas e deixa o buraco; nada anda.
+    pub fn lift_time_range(&mut self) {
+        self.cut_time_range(false);
+    }
+
+    /// Apaga o conteúdo da seleção de tempo; `close_gap` fecha o buraco
+    /// (ripple, *Extract*) ou o deixa (*Lift*).
+    fn cut_time_range(&mut self, close_gap: bool) {
         let Some((a, b)) = self.time_sel else { return };
         if b <= a {
             return;
         }
         self.checkpoint();
-        let len = b - a;
+        // sem fechar o buraco, o que vem depois fica onde está
+        let len = if close_gap { b - a } else { Ticks::ZERO };
+        let right_start = if close_gap { a } else { b };
         let mut new_events: Vec<(usize, Event)> = vec![];
         for (ti, t) in self.project.tracks.iter_mut().enumerate() {
             let mut keep = vec![];
@@ -1868,7 +1916,7 @@ impl EditorSession {
                     let mut right = e.clone();
                     right.id = new_id();
                     let cut = b - e.start;
-                    right.start = a;
+                    right.start = right_start;
                     right.length = e.end() - b;
                     right.shift_offsets(right.rate.scale_ticks(cut));
                     right.fade_in = Fade::default();
@@ -1883,7 +1931,7 @@ impl EditorSession {
                     let d = b - e.start;
                     e.shift_offsets(e.rate.scale_ticks(d));
                     e.length -= d;
-                    e.start = a;
+                    e.start = right_start;
                     keep.push(e);
                 }
             }
@@ -1894,14 +1942,16 @@ impl EditorSession {
                 track.events.push(e);
             }
         }
-        self.project.markers.retain(|m| m.t < a || m.t >= b);
-        for m in &mut self.project.markers {
-            if m.t >= b {
-                m.t -= len;
+        if close_gap {
+            self.project.markers.retain(|m| m.t < a || m.t >= b);
+            for m in &mut self.project.markers {
+                if m.t >= b {
+                    m.t -= len;
+                }
             }
+            self.time_sel = None;
+            self.cursor = a;
         }
-        self.time_sel = None;
-        self.cursor = a;
         self.changed();
     }
 
@@ -7202,6 +7252,71 @@ fn ripple_track_spans(t: &mut Track, spans: &[(Ticks, Ticks)]) {
         ripple_points(&mut t.shadow_2d.keys, end, back);
         ripple_points(&mut t.glow_2d.keys, end, back);
     }
+}
+
+/// Nome de um passo de edição, pela diferença entre dois estados do projeto.
+/// Os textos passam por `tr` na interface.
+pub fn describe_change(before: &Project, after: &Project) -> &'static str {
+    let events = |p: &Project| p.tracks.iter().map(|t| t.events.len()).sum::<usize>();
+    let (eb, ea) = (events(before), events(after));
+    if before.tracks.len() < after.tracks.len() {
+        return "Adicionar trilha";
+    }
+    if before.tracks.len() > after.tracks.len() {
+        return "Excluir trilha";
+    }
+    if ea > eb {
+        return "Adicionar eventos";
+    }
+    if ea < eb {
+        return "Excluir eventos";
+    }
+    if before.media.len() != after.media.len() {
+        return "Mídia do projeto";
+    }
+    if before.markers.len() != after.markers.len()
+        || before.regions.len() != after.regions.len()
+        || serde_json::to_string(&before.markers).ok() != serde_json::to_string(&after.markers).ok()
+    {
+        return "Marcadores e regiões";
+    }
+    let pos = |p: &Project| -> Vec<(Ticks, Ticks)> {
+        p.tracks
+            .iter()
+            .flat_map(|t| t.events.iter().map(|e| (e.start, e.length)))
+            .collect()
+    };
+    if pos(before) != pos(after) {
+        return "Mover ou aparar eventos";
+    }
+    let env = |p: &Project| {
+        serde_json::to_string(&p.tracks.iter().map(|t| &t.envelopes).collect::<Vec<_>>()).ok()
+    };
+    if env(before) != env(after) {
+        return "Envelopes";
+    }
+    let fx = |p: &Project| {
+        serde_json::to_string(
+            &p.tracks
+                .iter()
+                .map(|t| (&t.fx, t.events.iter().map(|e| &e.fx).collect::<Vec<_>>()))
+                .collect::<Vec<_>>(),
+        )
+        .ok()
+    };
+    if fx(before) != fx(after) {
+        return "Efeitos";
+    }
+    let tracks = |p: &Project| {
+        p.tracks
+            .iter()
+            .map(|t| (t.name.clone(), t.mute, t.solo))
+            .collect::<Vec<_>>()
+    };
+    if tracks(before) != tracks(after) {
+        return "Trilhas";
+    }
+    "Editar eventos"
 }
 
 /// Desloca em `delta` os pontos a partir de `at`. Num ripple para trás, os

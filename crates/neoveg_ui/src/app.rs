@@ -52,6 +52,7 @@ pub(crate) const MORE_TOOLS_COMMANDS: &[&[&str]] = &[
         "edit.trim_start",
         "edit.trim_end",
         "edit.delete_range_ripple",
+        "edit.lift_range",
         "edit.insert_time",
         "edit.close_gaps",
     ],
@@ -3748,6 +3749,53 @@ impl App {
         is_command_enabled(id, &self.session, &host)
     }
 
+    /// Lista dos passos de desfazer (mais recente primeiro) e de refazer;
+    /// clicar num passo desfaz ou refaz até ele, inclusive.
+    pub(crate) fn undo_history_list(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
+        let undo = self.session.undo_history();
+        let redo = self.session.redo_history();
+        if undo.is_empty() && redo.is_empty() {
+            ui.label(tr(lang, "Nada para desfazer"));
+            return;
+        }
+        let mut pick: Option<(bool, usize)> = None;
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                for (i, name) in redo.iter().enumerate().rev() {
+                    if ui
+                        .button(egui::RichText::new(format!("↷ {}", tr(lang, name))).weak())
+                        .on_hover_text(tr(lang, "Refazer até aqui"))
+                        .clicked()
+                    {
+                        pick = Some((false, i + 1));
+                    }
+                }
+                if !redo.is_empty() && !undo.is_empty() {
+                    ui.separator();
+                }
+                for (i, name) in undo.iter().enumerate() {
+                    if ui
+                        .button(format!("↶ {}", tr(lang, name)))
+                        .on_hover_text(tr(lang, "Desfazer até aqui"))
+                        .clicked()
+                    {
+                        pick = Some((true, i + 1));
+                    }
+                }
+            });
+        if let Some((is_undo, n)) = pick {
+            if is_undo {
+                self.session.undo_many(n);
+            } else {
+                self.session.redo_many(n);
+            }
+            self.sync_after_session();
+            ui.close_menu();
+        }
+    }
+
     pub fn exec_cmd(&mut self, ctx: Option<&egui::Context>, id: &str) {
         // Delete com pontos de envelope selecionados apaga os pontos, não os eventos
         if id == "edit.delete" && self.has_env_point_selection() {
@@ -4615,6 +4663,10 @@ impl App {
             ui.menu_button(tr(lang, "Editar"), |ui| {
                 self.cmd_menu_btn(ui, "edit.undo");
                 self.cmd_menu_btn(ui, "edit.redo");
+                // a lista da seta ao lado do Desfazer/Refazer no VEGAS Pro
+                ui.menu_button(tr(lang, "Histórico de desfazer"), |ui| {
+                    self.undo_history_list(ui);
+                });
                 ui.separator();
                 self.cmd_menu_btn(ui, "edit.cut");
                 self.cmd_menu_btn(ui, "edit.copy");
@@ -4686,6 +4738,7 @@ impl App {
                 });
                 self.cmd_menu_btn(ui, "edit.trim_to_selection");
                 self.cmd_menu_btn(ui, "edit.delete_range_ripple");
+                self.cmd_menu_btn(ui, "edit.lift_range");
                 ui.menu_button(tr(lang, "Ripple pós-edição"), |ui| {
                     self.cmd_menu_btn(ui, "edit.post_ripple_tracks");
                     self.cmd_menu_btn(ui, "edit.post_ripple_markers");
@@ -4976,6 +5029,7 @@ impl App {
                 self.cmd_menu_btn(ui, "insert.marker_command");
                 self.cmd_menu_btn(ui, "insert.region");
                 self.cmd_menu_btn(ui, "insert.subtitles_from_regions");
+                self.cmd_menu_btn(ui, "speech.animated_captions");
                 ui.separator();
                 self.cmd_menu_btn(ui, "insert.gen_text");
                 self.cmd_menu_btn(ui, "insert.gen_credit_roll");
@@ -5012,6 +5066,7 @@ impl App {
                 self.cmd_menu_btn(ui, "tools.auto_normalize");
                 self.cmd_menu_btn(ui, "tools.auto_ducking");
                 self.cmd_menu_btn(ui, "tools.beat_detection");
+                self.cmd_menu_btn(ui, "speech.split_by_speaker");
                 ui.separator();
                 self.cmd_menu_btn(ui, "tools.reverse");
                 self.cmd_menu_btn(ui, "tools.freeze_frame");

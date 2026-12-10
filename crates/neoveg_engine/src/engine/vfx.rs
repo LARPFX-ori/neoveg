@@ -240,6 +240,13 @@ fn apply_color_grade_curves(
             }
         }
     }
+    if !cg.luma_sat.is_empty() {
+        let y = super::luma(c).clamp(0.0, 1.0);
+        let m = ColorGradeCurves::eval_curve(&cg.luma_sat, y) * 2.0;
+        if (m - 1.0).abs() > 1e-4 {
+            c = saturate(c, m);
+        }
+    }
     let strg = if cg.lut_strength.is_finite() {
         cg.lut_strength.clamp(0.0, 1.0)
     } else {
@@ -1089,6 +1096,25 @@ mod tests {
         let mut fx = FxInstance::new(FxKind::ColorCorrector);
         let mut hsl = crate::model::ColorGradeCurves::default_hsl_bands();
         hsl[0] = [0.25, -0.5, 0.2];
+        // Luminância × Saturação: zera a cor só nas sombras; o claro fica
+        let ls = crate::model::ColorGradeCurves {
+            luma_sat: vec![[0.0, 0.0], [0.3, 0.0], [0.5, 0.5], [1.0, 0.5]],
+            ..Default::default()
+        };
+        assert!(!ls.is_identity());
+        let escuro = apply_color_grade_curves([0.2, 0.05, 0.05], &ls, None);
+        assert!((escuro[0] - escuro[1]).abs() < 1e-4 && (escuro[1] - escuro[2]).abs() < 1e-4);
+        let claro = apply_color_grade_curves([0.9, 0.6, 0.6], &ls, None);
+        assert!((claro[0] - 0.9).abs() < 1e-4 && (claro[1] - 0.6).abs() < 1e-4);
+        let neutra = crate::model::ColorGradeCurves {
+            luma_sat: crate::model::ColorGradeCurves::default_luma_sat(),
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_color_grade_curves([0.2, 0.05, 0.05], &neutra, None),
+            [0.2, 0.05, 0.05]
+        );
+
         let cg = crate::model::ColorGradeCurves {
             red: vec![[0.0, 0.25], [1.0, 1.0]],
             hsl_bands: hsl,
