@@ -5014,8 +5014,34 @@ impl App {
             }
         }
         ui.separator();
+        if kind == TrackKind::Audio {
+            let (ctl, lis) = {
+                let t = &self.project.tracks[ti];
+                (t.duck_control, t.duck_listen.is_some())
+            };
+            let (mut c, mut l) = (ctl, lis);
+            ui.checkbox(&mut c, tr(lang, "Controla o ducking automático"))
+                .on_hover_text(tr(
+                    lang,
+                    "O som desta trilha abaixa as trilhas que ouvem o ducking.",
+                ));
+            ui.checkbox(&mut l, tr(lang, "Abaixa com o ducking automático"))
+                .on_hover_text(tr(
+                    lang,
+                    "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.",
+                ));
+            if (c, l) != (ctl, lis) {
+                self.checkpoint();
+                if let Some(t) = self.project.tracks.get_mut(ti) {
+                    t.duck_control = c;
+                    let prev = t.duck_listen.unwrap_or_default();
+                    t.duck_listen = l.then_some(prev);
+                }
+                self.changed();
+            }
+        }
         let envs: &[EnvKind] = if kind == TrackKind::Audio {
-            &[EnvKind::Volume, EnvKind::Pan]
+            &[EnvKind::Volume, EnvKind::Pan, EnvKind::DuckingControl]
         } else {
             &[EnvKind::Opacity, EnvKind::FadeToColor]
         };
@@ -7883,6 +7909,25 @@ impl App {
         ui.checkbox(&mut flags.1, tr(lang, "Travado"));
         ui.checkbox(&mut flags.2, tr(lang, "Loop"));
         ui.checkbox(&mut flags.3, tr(lang, "Inverter (reverse)"));
+        if !is_video {
+            let mut norm = e.normalize.is_some();
+            if ui
+                .checkbox(&mut norm, tr(lang, "Normalizar"))
+                .on_hover_text(tr(
+                    lang,
+                    "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.",
+                ))
+                .changed()
+            {
+                let map = self.media.audio_map();
+                neoveg_engine::engine::audio_tools::set_normalize_selected(
+                    &mut self.session,
+                    &map,
+                    norm,
+                    crate::app::NORMALIZE_TARGET_DBFS,
+                );
+            }
+        }
         if is_video {
             ui.checkbox(&mut flags.4, tr(lang, "Manter proporção"));
             ui.checkbox(
@@ -8049,6 +8094,7 @@ impl App {
             });
             ui.menu_button(tr(lang, "Ferramentas de áudio"), |ui| {
                 self.cmd_menu_btn(ui, "tools.auto_normalize");
+                self.cmd_menu_btn(ui, "tools.sync_by_audio");
                 self.cmd_menu_btn(ui, "tools.auto_ducking");
                 self.cmd_menu_btn(ui, "tools.beat_detection");
             });
@@ -8136,6 +8182,7 @@ impl App {
                 EnvKind::FadeToColor => self.envelope_color(3, self.theme.tl_env_secondary),
                 EnvKind::Velocity => Color32::from_rgb(76, 224, 108),
                 EnvKind::MotionBlur => Color32::from_rgb(186, 132, 245),
+                EnvKind::DuckingControl => Color32::from_rgb(240, 170, 60),
             };
             let mut pts = vec![];
             let mut x = lanes.left();

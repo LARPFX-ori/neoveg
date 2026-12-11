@@ -346,10 +346,26 @@ impl App {
                 .any(|b| b[0].abs() > 1e-4 || b[1].abs() > 1e-4 || b[2].abs() > 1e-4)
         });
 
+        // Curvas fixadas (VEGAS Pro 23): RGB e HSL ficam à vista em qualquer seção
+        let pin_id = egui::Id::new("cg_curves_pinned");
+        let mut pinned = ui
+            .ctx()
+            .data_mut(|d| *d.get_persisted_mut_or_default::<bool>(pin_id));
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.toggle_value(&mut pinned, tr(lang, "Fixar curvas"))
+                    .on_hover_text(tr(
+                        lang,
+                        "Mantém as curvas RGB e HSL à vista em todas as seções.",
+                    ));
+            });
+        });
+        ui.ctx().data_mut(|d| d.insert_persisted(pin_id, pinned));
         ui.add_space(2.0);
         let theme = self.theme.clone();
         let avail_total_w = ui.available_width();
-        let show_right_curves = section == ColorGradingSection::All && avail_total_w >= 680.0;
+        let show_right_curves =
+            (section == ColorGradingSection::All || pinned) && avail_total_w >= 680.0;
 
         let render_main_column = |ui: &mut egui::Ui,
                                   active_sec: ColorGradingSection,
@@ -509,8 +525,9 @@ impl App {
                         });
                     }
 
-                    let show_curves_inline = !show_right_curves && active_sec.show_curves();
-                    let show_hsl_inline = !show_right_curves && active_sec.show_hsl();
+                    let show_curves_inline =
+                        !show_right_curves && (pinned || active_sec.show_curves());
+                    let show_hsl_inline = !show_right_curves && (pinned || active_sec.show_hsl());
                     if active_sec.show_rl_wheels()
                         || active_sec.show_utilities()
                         || active_sec.show_luts()
@@ -2217,6 +2234,73 @@ fn draw_hsl_spectrum_panel(
     (changed, ckpt)
 }
 
+/// Vista do editor de curvas: zoom (1×..8×) e centro, no espaço 0..1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CurveView {
+    zoom: f32,
+    cx: f32,
+    cy: f32,
+}
+
+impl Default for CurveView {
+    fn default() -> Self {
+        CurveView {
+            zoom: 1.0,
+            cx: 0.5,
+            cy: 0.5,
+        }
+    }
+}
+
+impl CurveView {
+    /// Ponto da curva (0..1) para a fração da área (0..1, y para cima).
+    fn curve_to_view(self, x: f32, y: f32) -> (f32, f32) {
+        (
+            (x - self.cx) * self.zoom + 0.5,
+            (y - self.cy) * self.zoom + 0.5,
+        )
+    }
+
+    fn view_to_curve(self, vx: f32, vy: f32) -> (f32, f32) {
+        let z = self.zoom.max(1.0);
+        ((vx - 0.5) / z + self.cx, (vy - 0.5) / z + self.cy)
+    }
+
+    /// Mantém a vista dentro da curva e o zoom em 1×..8× (§0.4).
+    fn clamped(self) -> Self {
+        let zoom = if self.zoom.is_finite() {
+            self.zoom.clamp(1.0, 8.0)
+        } else {
+            1.0
+        };
+        let half = 0.5 / zoom;
+        let c = |v: f32| {
+            if v.is_finite() {
+                v.clamp(half, 1.0 - half)
+            } else {
+                0.5
+            }
+        };
+        CurveView {
+            zoom,
+            cx: c(self.cx),
+            cy: c(self.cy),
+        }
+    }
+
+    /// Zoom por `factor` mantendo parado o ponto sob o ponteiro (`vx`, `vy`).
+    fn zoom_at(self, factor: f32, vx: f32, vy: f32) -> Self {
+        let (px, py) = self.view_to_curve(vx, vy);
+        let zoom = (self.zoom * factor).clamp(1.0, 8.0);
+        CurveView {
+            zoom,
+            cx: px - (vx - 0.5) / zoom,
+            cy: py - (vy - 0.5) / zoom,
+        }
+        .clamped()
+    }
+}
+
 fn draw_rgb_curve_editor(
     ui: &mut egui::Ui,
     lang: Language,
@@ -2245,33 +2329,46 @@ fn draw_rgb_curve_editor(
         painter.line_segment([pos2(gx, rect.top()), pos2(gx, rect.bottom())], grid_stroke);
         painter.line_segment([pos2(rect.left(), gy), pos2(rect.right(), gy)], grid_stroke);
     }
-    let ref_stroke = Stroke::new(1.0_f32, theme.border.gamma_multiply(0.7));
-    if let (Some(a), Some(b)) = (neutral.first(), neutral.last()) {
-        let at = |p: &[f32; 2]| {
-            pos2(
-                rect.left() + p[0] * rect.width(),
-                rect.bottom() - p[1] * rect.height(),
-            )
-        };
-        painter.line_segment([at(a), at(b)], ref_stroke);
-    }
-
     let drag_id = ui.id().with("cg_curve_drag_idx");
+    let view_id = ui.id().with("cg_curve_view");
+    let mut view: CurveView = ui.ctx().data(|d| d.get_temp(view_id)).unwrap_or_default();
+    let (w, h) = (rect.width().max(1.0), rect.height().max(1.0));
+    let frac = |p: Pos2| ((p.x - rect.left()) / w, (rect.bottom() - p.y) / h);
+    // Ctrl+roda: zoom no ponteiro; botão do meio: arrasta; duplo clique: 1×
+    if resp.hovered() {
+        let (scroll, ctrl) = ui.input(|i| (i.raw_scroll_delta.y, i.modifiers.ctrl));
+        if ctrl && scroll != 0.0 {
+            if let Some(p) = resp.hover_pos() {
+                let (vx, vy) = frac(p);
+                view = view.zoom_at((scroll * 0.01).exp(), vx, vy);
+            }
+        }
+    }
+    if resp.dragged_by(egui::PointerButton::Middle) {
+        let d = resp.drag_delta();
+        view = CurveView {
+            cx: view.cx - d.x / (w * view.zoom),
+            cy: view.cy + d.y / (h * view.zoom),
+            ..view
+        }
+        .clamped();
+    }
+    if resp.double_clicked() {
+        view = CurveView::default();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(view_id, view));
     let mut changed = false;
     let to_screen = |x: f32, y: f32| -> Pos2 {
-        let sx = rect.left() + x.clamp(0.0, 1.0) * rect.width();
-        let sy = rect.bottom() - y.clamp(0.0, 1.0) * rect.height();
-        pos2(sx, sy)
+        let (vx, vy) = view.curve_to_view(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        pos2(rect.left() + vx * w, rect.bottom() - vy * h)
     };
     let to_norm = |p: Pos2| -> [f32; 2] {
-        let w = rect.width().max(1.0);
-        let h = rect.height().max(1.0);
-        let nx = ((p.x - rect.left()) / w).clamp(0.0, 1.0);
-        let ny = ((rect.bottom() - p.y) / h).clamp(0.0, 1.0);
-        [nx, ny]
+        let (vx, vy) = frac(p);
+        let (x, y) = view.view_to_curve(vx, vy);
+        [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)]
     };
 
-    if resp.drag_started() {
+    if resp.drag_started_by(egui::PointerButton::Primary) {
         if let Some(pos) = resp.interact_pointer_pos() {
             if pts.is_empty() {
                 *pts = neutral.to_vec();
@@ -2297,7 +2394,7 @@ fn draw_rgb_curve_editor(
             ui.ctx().data_mut(|d| d.insert_temp(drag_id, Some(idx)));
         }
     }
-    if resp.dragged() {
+    if resp.dragged_by(egui::PointerButton::Primary) {
         if let Some(pos) = resp.interact_pointer_pos() {
             let drag_idx = ui
                 .ctx()
@@ -2333,17 +2430,27 @@ fn draw_rgb_curve_editor(
         }
     }
 
+    let ref_stroke = Stroke::new(1.0_f32, theme.border.gamma_multiply(0.7));
+    if let (Some(a), Some(b)) = (neutral.first(), neutral.last()) {
+        painter.line_segment([to_screen(a[0], a[1]), to_screen(b[0], b[1])], ref_stroke);
+    } else {
+        painter.line_segment([to_screen(0.0, 0.0), to_screen(1.0, 1.0)], ref_stroke);
+    }
+    // amostra só o trecho visível (mais detalhe com zoom)
+    let (x0, _) = view.view_to_curve(0.0, 0.0);
+    let (x1, _) = view.view_to_curve(1.0, 0.0);
+    let (x0, x1) = (x0.clamp(0.0, 1.0), x1.clamp(0.0, 1.0));
+    let xs: Vec<f32> = (0..=64).map(|s| x0 + (x1 - x0) * s as f32 / 64.0).collect();
+
     // Curvas dos outros canais editados desenhadas ao fundo (sobreposição RGB)
     for (g_pts, g_col) in ghosts {
         if g_pts.is_empty() {
             continue;
         }
-        let mut g_samp = Vec::with_capacity(33);
-        for s in 0..=32 {
-            let x = s as f32 / 32.0;
-            let y = ColorGradeCurves::eval_curve(g_pts, x);
-            g_samp.push(to_screen(x, y));
-        }
+        let g_samp: Vec<Pos2> = xs
+            .iter()
+            .map(|&x| to_screen(x, ColorGradeCurves::eval_curve(g_pts, x)))
+            .collect();
         for w in g_samp.windows(2) {
             painter.line_segment(
                 [w[0], w[1]],
@@ -2352,16 +2459,15 @@ fn draw_rgb_curve_editor(
         }
     }
 
-    let mut sampled = Vec::with_capacity(33);
-    for s in 0..=32 {
-        let x = s as f32 / 32.0;
-        let y = if pts.is_empty() {
-            ColorGradeCurves::eval_curve(neutral, x)
-        } else {
-            ColorGradeCurves::eval_curve(pts, x)
-        };
-        sampled.push(to_screen(x, y));
-    }
+    let active_pts = if pts.is_empty() {
+        neutral
+    } else {
+        pts.as_slice()
+    };
+    let sampled: Vec<Pos2> = xs
+        .iter()
+        .map(|&x| to_screen(x, ColorGradeCurves::eval_curve(active_pts, x)))
+        .collect();
     for w in sampled.windows(2) {
         painter.line_segment([w[0], w[1]], Stroke::new(1.8_f32, line_col));
     }
@@ -2377,7 +2483,7 @@ fn draw_rgb_curve_editor(
     }
     resp.on_hover_text(tr(
         lang,
-        "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove)",
+        "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.",
     ));
     changed
 }
@@ -2386,6 +2492,41 @@ fn draw_rgb_curve_editor(
 mod tests {
     use super::*;
     use crate::theme::{palette, ThemeId};
+
+    /// Zoom das curvas: o ponto sob o ponteiro fica parado, o zoom fica em
+    /// 1×..8× e a vista não sai da curva, nem com entrada hostil.
+    #[test]
+    fn zoom_das_curvas_fica_no_ponteiro_e_dentro_da_curva() {
+        let v = CurveView::default();
+        assert_eq!(v.curve_to_view(0.25, 0.75), (0.25, 0.75));
+        let z = v.zoom_at(2.0, 0.5, 0.5);
+        assert_eq!(z.zoom, 2.0);
+        let (x, y) = z.view_to_curve(0.5, 0.5);
+        assert!((x - 0.5).abs() < 1e-6 && (y - 0.5).abs() < 1e-6);
+        // ida e volta
+        let (vx, vy) = z.curve_to_view(0.6, 0.4);
+        let (bx, by) = z.view_to_curve(vx, vy);
+        assert!((bx - 0.6).abs() < 1e-5 && (by - 0.4).abs() < 1e-5);
+        // no canto, a vista para na borda da curva
+        let c = v.zoom_at(4.0, 0.0, 0.0);
+        assert_eq!((c.cx, c.cy), (0.125, 0.125));
+        assert_eq!(v.zoom_at(100.0, 0.5, 0.5).zoom, 8.0);
+        assert_eq!(v.zoom_at(0.01, 0.5, 0.5).zoom, 1.0);
+        let h = CurveView {
+            zoom: f32::NAN,
+            cx: f32::INFINITY,
+            cy: -3.0,
+        }
+        .clamped();
+        assert_eq!(
+            h,
+            CurveView {
+                zoom: 1.0,
+                cx: 0.5,
+                cy: 0.5
+            }
+        );
+    }
 
     #[test]
     fn widgets_color_grading_desenham_em_todos_os_temas_e_dimensoes_hostis() {
