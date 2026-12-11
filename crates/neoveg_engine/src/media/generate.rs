@@ -824,12 +824,27 @@ pub fn box_blur_mask(m: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     out
 }
 
-fn render_text(ts: &TextSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImage {
-    let mut img = RgbaImage::from_pixel(w, h, image::Rgba(rgba8(ts.background)));
-    let Some(font) = fonts.get(&ts.font_path) else {
-        return img;
+fn text_anim_state(ts: &TextSpec, t: f64, w: u32, h: u32) -> (String, (f32, f32), f32) {
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
+    let size = if ts.size.is_finite() {
+        ts.size.clamp(0.5, 100.0)
+    } else {
+        10.0
     };
-    let dur = ts.anim_duration.max(0.1) as f64;
+    let line_spacing = if ts.line_spacing.is_finite() {
+        ts.line_spacing.clamp(0.5, 5.0)
+    } else {
+        1.2
+    };
+    let x = if ts.x.is_finite() { ts.x } else { 0.5 };
+    let y = if ts.y.is_finite() { ts.y } else { 0.5 };
+    let dur = if ts.anim_duration.is_finite() {
+        ts.anim_duration.max(0.1) as f64
+    } else {
+        5.0
+    };
+    let t = if t.is_finite() { t } else { 0.0 };
     let prog = (t / dur).clamp(0.0, 1.0) as f32;
     let mut text = ts.text.clone();
     let mut offset = (0.0f32, 0.0f32);
@@ -838,16 +853,16 @@ fn render_text(ts: &TextSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImag
         TextAnim::None => {}
         TextAnim::ScrollUp => {
             let lines = ts.text.split('\n').count() as f32;
-            let block = lines * ts.size / 100.0 * h as f32 * ts.line_spacing * 1.2;
-            let travel = h as f32 + block;
+            let block = lines * size / 100.0 * hf * line_spacing * 1.2;
+            let travel = hf + block;
             // começa abaixo do quadro e termina acima
-            let start = h as f32 * (1.0 - ts.y) + block / 2.0;
+            let start = hf * (1.0 - y) + block / 2.0;
             offset.1 = start - travel * prog;
         }
         TextAnim::CrawlLeft => {
-            let approx_w = ts.text.chars().count() as f32 * ts.size / 100.0 * h as f32 * 0.55;
-            let start = w as f32 * (1.0 - ts.x) + approx_w / 2.0;
-            offset.0 = start - (w as f32 + approx_w) * prog;
+            let approx_w = ts.text.chars().count() as f32 * size / 100.0 * hf * 0.55;
+            let start = wf * (1.0 - x) + approx_w / 2.0;
+            offset.0 = start - (wf + approx_w) * prog;
         }
         TextAnim::Typewriter => {
             let n = ts.text.chars().count();
@@ -865,6 +880,122 @@ fn render_text(ts: &TextSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImag
             };
         }
     }
+    (text, offset, alpha)
+}
+
+/// Calcula a caixa envolvente normalizada (`[x0, y0, x1, y1]` em `0..1` da imagem)
+/// e o ponto central (`[cx, cy]`) do texto `ts` no instante `t`, seguindo o mesmo
+/// layout usado por `render_text`. Usado pelos controles interativos na Prévia de Vídeo.
+pub fn measure_text_bounds(
+    ts: &TextSpec,
+    t: f64,
+    w: u32,
+    h: u32,
+    fonts: &Fonts,
+) -> ([f32; 4], [f32; 2]) {
+    let w = w.max(1);
+    let h = h.max(1);
+    let (wf, hf) = (w as f32, h as f32);
+    let size = if ts.size.is_finite() {
+        ts.size.clamp(0.5, 100.0)
+    } else {
+        10.0
+    };
+    let line_spacing = if ts.line_spacing.is_finite() {
+        ts.line_spacing.clamp(0.5, 5.0)
+    } else {
+        1.2
+    };
+    let tracking = if ts.tracking.is_finite() {
+        ts.tracking.clamp(-0.5, 2.0)
+    } else {
+        0.0
+    };
+    let wrap_width = if ts.wrap_width.is_finite() {
+        ts.wrap_width.clamp(10.0, 100.0)
+    } else {
+        80.0
+    };
+    let x = if ts.x.is_finite() {
+        ts.x.clamp(-10.0, 10.0)
+    } else {
+        0.5
+    };
+    let y = if ts.y.is_finite() {
+        ts.y.clamp(-10.0, 10.0)
+    } else {
+        0.5
+    };
+
+    let (text, offset, _alpha) = text_anim_state(ts, t, w, h);
+    let px = (size / 100.0 * hf).max(4.0);
+    let max_wrap_w = (wrap_width / 100.0 * wf).max(50.0);
+
+    let (block_w, block_h) = if let Some(font) = fonts.get(&ts.font_path) {
+        let scale = PxScale::from(px);
+        let sf = font.as_scaled(scale);
+        let tracking_px = tracking * px;
+        let line_h =
+            (sf.ascent() - sf.descent() + sf.line_gap()).max(px * 0.5) * line_spacing.max(0.5);
+        let laid_lines = layout_text_lines_directed(
+            &text,
+            &font,
+            scale,
+            tracking_px,
+            ts.wrap,
+            max_wrap_w,
+            ts.direction,
+        );
+        let bw = laid_lines
+            .iter()
+            .map(|(_, lw)| *lw)
+            .fold(0.0f32, f32::max)
+            .max(px * 0.8);
+        let bh = (line_h * laid_lines.len().max(1) as f32).max(px);
+        (bw, bh)
+    } else {
+        let lines_count = text.split('\n').count().max(1) as f32;
+        let max_chars = text
+            .split('\n')
+            .map(|l| l.chars().count())
+            .max()
+            .unwrap_or(1)
+            .max(1) as f32;
+        let raw_w = max_chars * px * 0.55;
+        let bw = if ts.wrap {
+            raw_w.min(max_wrap_w)
+        } else {
+            raw_w
+        }
+        .max(px * 0.8);
+        let bh = (lines_count * px * line_spacing.max(0.5)).max(px);
+        (bw, bh)
+    };
+
+    // Quando a quebra automática está ativa, a caixa cobre ao menos a largura de quebra
+    // configurada para que as alças laterais correspondam 1:1 a `wrap_width`.
+    let eff_w = if ts.wrap {
+        block_w.max(max_wrap_w)
+    } else {
+        block_w
+    };
+    let cx = x * wf + offset.0;
+    let cy = y * hf + offset.1;
+    let bounds = [
+        (cx - eff_w * 0.5) / wf,
+        (cy - block_h * 0.5) / hf,
+        (cx + eff_w * 0.5) / wf,
+        (cy + block_h * 0.5) / hf,
+    ];
+    (bounds, [cx / wf, cy / hf])
+}
+
+fn render_text(ts: &TextSpec, t: f64, w: u32, h: u32, fonts: &Fonts) -> RgbaImage {
+    let mut img = RgbaImage::from_pixel(w, h, image::Rgba(rgba8(ts.background)));
+    let Some(font) = fonts.get(&ts.font_path) else {
+        return img;
+    };
+    let (text, offset, alpha) = text_anim_state(ts, t, w, h);
     let laid = layout_mask(ts, &text, &font, w, h, offset);
     let (wu, hu) = (laid.w, laid.h);
     let outline_px = (ts.outline / 100.0 * h as f32).round() as usize;
@@ -1182,5 +1313,56 @@ mod tests {
         );
         assert_eq!(arabic_lines.len(), 1);
         assert!(!arabic_lines[0].0.is_empty());
+    }
+
+    #[test]
+    fn measure_text_bounds_acompanha_posicao_tamanho_quebra_e_entradas_hostis() {
+        let fonts = Fonts::default();
+        let ts = TextSpec {
+            text: "Neoveg".into(),
+            size: 12.0,
+            x: 0.5,
+            y: 0.5,
+            wrap: false,
+            ..TextSpec::default()
+        };
+        let (b, c) = measure_text_bounds(&ts, 0.0, 1280, 720, &fonts);
+        assert!((c[0] - 0.5).abs() < 1e-4 && (c[1] - 0.5).abs() < 1e-4);
+        assert!(b[0] < 0.5 && b[2] > 0.5 && b[1] < 0.5 && b[3] > 0.5);
+
+        // Aumentar o tamanho amplia a caixa envolvente
+        let bigger = TextSpec {
+            size: 24.0,
+            ..ts.clone()
+        };
+        let (b2, _) = measure_text_bounds(&bigger, 0.0, 1280, 720, &fonts);
+        assert!((b2[2] - b2[0]) > (b[2] - b[0]));
+        assert!((b2[3] - b2[1]) > (b[3] - b[1]));
+
+        // Com wrap ligado, a largura da caixa cobre ao menos wrap_width
+        let wrapped = TextSpec {
+            wrap: true,
+            wrap_width: 60.0,
+            ..ts.clone()
+        };
+        let (bw, _) = measure_text_bounds(&wrapped, 0.0, 1280, 720, &fonts);
+        assert!((bw[2] - bw[0]) >= 0.59);
+
+        // Entradas hostis (NaN, 0x0, texto vazio) retornam valores finitos sem pânico
+        let hostile = TextSpec {
+            text: String::new(),
+            size: f32::NAN,
+            x: f32::INFINITY,
+            y: f32::NEG_INFINITY,
+            line_spacing: f32::NAN,
+            tracking: f32::NAN,
+            wrap_width: f32::NAN,
+            anim_duration: f32::NAN,
+            ..TextSpec::default()
+        };
+        let (bh, ch) = measure_text_bounds(&hostile, f64::NAN, 0, 0, &fonts);
+        assert!(bh.iter().all(|v| v.is_finite()));
+        assert!(ch.iter().all(|v| v.is_finite()));
+        assert!(bh[2] > bh[0] && bh[3] > bh[1]);
     }
 }

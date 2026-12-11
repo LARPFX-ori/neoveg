@@ -56,6 +56,7 @@ mod scrollbars;
 mod splash;
 mod store_panel;
 mod surround_panel;
+mod text_interact;
 pub mod theme;
 mod timeline;
 mod track_motion_window;
