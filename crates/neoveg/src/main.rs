@@ -27,6 +27,35 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// `println!` que não entra em pânico quando o stdout é um pipe fechado
+/// (`neoveg --list-commands | head`, issue #222).
+macro_rules! out {
+    ($($arg:tt)*) => {
+        stdout_line(format_args!($($arg)*))
+    };
+}
+
+/// Escreve uma linha no stdout. Pipe fechado pelo leitor não é erro: o
+/// processo encerra com código 0, como as ferramentas de linha de comando
+/// fazem. Outra falha de escrita (ex.: disco cheio num redirecionamento)
+/// encerra com código 1 e avisa no stderr.
+fn stdout_line(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    let res = writeln!(stdout, "{args}").and_then(|()| stdout.flush());
+    match res {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Neoveg: falha ao escrever no stdout: {e}"
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Cli {
     Help,
@@ -484,7 +513,7 @@ const HELP: &str = "Uso:\n  neoveg [--lang <código>] [--nologo] [--open] [proje
 fn print_probe<T: serde::Serialize>(res: Result<T, String>) -> i32 {
     match res.and_then(|list| serde_json::to_string(&list).map_err(|e| e.to_string())) {
         Ok(json) => {
-            println!("{json}");
+            out!("{json}");
             0
         }
         Err(e) => {
@@ -557,7 +586,7 @@ fn main() -> anyhow::Result<()> {
         Err(msg) => {
             if args.iter().skip(1).any(|a| a == "--json") {
                 let payload = json!({ "ok": false, "error": msg });
-                println!("{payload}");
+                out!("{payload}");
             } else {
                 eprintln!("{msg}");
             }
@@ -571,7 +600,7 @@ fn main() -> anyhow::Result<()> {
     let open = match cli_cmd {
         Cli::Help => {
             if json_out {
-                println!(
+                out!(
                     "{}",
                     json!({
                         "ok": true,
@@ -580,13 +609,13 @@ fn main() -> anyhow::Result<()> {
                     })
                 );
             } else {
-                println!("{}", help_text(effective_lang));
+                out!("{}", help_text(effective_lang));
             }
             return Ok(());
         }
         Cli::ListCommands => {
             if json_out {
-                println!(
+                out!(
                     "{}",
                     format_commands_json(&boot_prefs.shortcuts, effective_lang)
                 );
@@ -594,7 +623,7 @@ fn main() -> anyhow::Result<()> {
                 for (id, menu, label, sc) in
                     neoveg_scripting::list_commands_in(&boot_prefs.shortcuts, effective_lang)
                 {
-                    println!(
+                    out!(
                         "{:<28} {:<36} {} ({})",
                         id,
                         menu,
@@ -608,12 +637,12 @@ fn main() -> anyhow::Result<()> {
         Cli::Inspect(proj_path) => match model::Project::load_file(&proj_path) {
             Ok((p, fixes)) => {
                 if json_out {
-                    println!(
+                    out!(
                         "{}",
                         mcp::project_summary_json(&p, Some(&proj_path), &fixes)
                     );
                 } else {
-                    println!(
+                    out!(
                             "{}: {}x{} @ {:.3} fps, {} Hz, trilhas={}, midia={}, marcadores={}, regioes={}",
                             proj_path.display(),
                             p.settings.width,
@@ -630,7 +659,7 @@ fn main() -> anyhow::Result<()> {
             }
             Err(e) => {
                 if json_out {
-                    println!(
+                    out!(
                         "{}",
                         json!({ "ok": false, "path": proj_path.display().to_string(), "error": e })
                     );
@@ -652,7 +681,7 @@ fn main() -> anyhow::Result<()> {
             if let Err(e) = render_cli(&proj, &out, rate.as_deref(), effective_lang) {
                 let err_s = format!("{e:#}");
                 if json_out {
-                    println!(
+                    out!(
                         "{}",
                         json!({
                             "ok": false,
@@ -674,7 +703,7 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
             if json_out {
-                println!(
+                out!(
                     "{}",
                     json!({
                         "ok": true,
@@ -693,7 +722,7 @@ fn main() -> anyhow::Result<()> {
             if let Err(e) = encode_cli(&src, &out, preset_id.as_deref(), effective_lang) {
                 let err_s = format!("{e:#}");
                 if json_out {
-                    println!(
+                    out!(
                         "{}",
                         json!({
                             "ok": false,
@@ -716,7 +745,7 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
             if json_out {
-                println!(
+                out!(
                     "{}",
                     json!({
                         "ok": true,
@@ -735,7 +764,7 @@ fn main() -> anyhow::Result<()> {
             );
             if let Err(e) = neoveg_scripting::run_cs_script(&s, &mut ctx) {
                 if json_out {
-                    println!(
+                    out!(
                         "{}",
                         json!({
                             "ok": false,
@@ -749,7 +778,7 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(2);
             }
             if json_out {
-                println!(
+                out!(
                     "{}",
                     json!({
                         "ok": true,
@@ -763,13 +792,13 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             for msg in &ctx.messages {
-                println!("{msg}");
+                out!("{msg}");
             }
             let path_s = s.display().to_string();
             let trk_n = ctx.session.project.tracks.len().to_string();
             let mrk_n = ctx.session.project.markers.len().to_string();
             let bus_n = ctx.session.project.audio_buses.len().to_string();
-            println!(
+            out!(
                 "{}",
                 tr_args(
                     effective_lang,
@@ -793,7 +822,7 @@ fn main() -> anyhow::Result<()> {
             ) {
                 Ok(msg) => {
                     if json_out {
-                        println!(
+                        out!(
                             "{}",
                             json!({
                                 "ok": true,
@@ -804,13 +833,13 @@ fn main() -> anyhow::Result<()> {
                             })
                         );
                     } else {
-                        println!("{msg}");
+                        out!("{msg}");
                     }
                     return Ok(());
                 }
                 Err(e) => {
                     if json_out {
-                        println!(
+                        out!(
                             "{}",
                             json!({
                                 "ok": false,
