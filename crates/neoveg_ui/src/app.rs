@@ -139,6 +139,9 @@ pub enum FxTarget {
     InputBus(Id),
     MasterAudio,
     MasterVideo,
+    /// *Media FX*: efeitos de um item da Mídia do Projeto, valem em todo
+    /// evento que usa a mídia (manual do VEGAS Pro 21).
+    Media(Id),
 }
 
 #[derive(Clone, Copy)]
