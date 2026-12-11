@@ -757,6 +757,8 @@ pub struct Mixer {
     pub bypass_fx: bool,
     /// Eventos MIDI do bloco atual (evento ou trilha) para instrumentos VST3.
     pending_midi: Vec<crate::midi::Vst3MidiEvent>,
+    /// Ganho atual do *Auto Ducking* de cada trilha ouvinte (suavizado).
+    duck_gain: HashMap<Id, f32>,
 }
 
 impl Drop for Mixer {
@@ -856,6 +858,7 @@ impl Mixer {
             offline: false,
             bypass_fx: false,
             pending_midi: Vec::new(),
+            duck_gain: HashMap::new(),
         }
     }
 
@@ -874,6 +877,7 @@ impl Mixer {
         self.pitch_shifters.clear();
         self.delay_lines.clear();
         self.pending_midi.clear();
+        self.duck_gain.clear();
         crate::plugin_host::vst3_reset_owner(self.vst3_owner);
     }
 
@@ -1433,6 +1437,19 @@ impl Mixer {
         }
 
         let any_solo = p.any_solo(TrackKind::Audio);
+        // Auto Ducking: nível das controladoras no bloco anterior (um bloco
+        // de atraso, ~10 ms, deixa a ordem das trilhas livre), vezes o envelope
+        let duck_level = p
+            .tracks
+            .iter()
+            .filter(|t| t.duck_control && t.kind == TrackKind::Audio)
+            .filter_map(|t| {
+                let rms = self.meters.track_rms.get(&t.id)?;
+                let v = rms[0].max(rms[1]) * t.env_value(EnvKind::DuckingControl, t0);
+                v.is_finite().then_some(v)
+            })
+            .fold(0.0_f32, f32::max);
+        let block_ms = n as f32 * 1000.0 / sr.max(1) as f32;
         let mut track_buf = std::mem::take(&mut self.track_buf);
         let mut ev_buf = std::mem::take(&mut self.ev_buf);
         let mut pad_buf = std::mem::take(&mut self.pad_buf);
@@ -1473,7 +1490,7 @@ impl Mixer {
                 };
                 let dur = m.duration.or_else(|| Some(a.duration()));
                 let (fi, fo) = effective_fades(track, ei);
-                let g = db_to_lin(e.gain_db);
+                let g = db_to_lin(e.gain_db) * e.normalize_factor();
                 let ev_has_instrument = !self.bypass_fx
                     && e.fx.iter().any(|fx| {
                         fx.enabled
@@ -1565,6 +1582,21 @@ impl Mixer {
             if track.invert_phase {
                 for s in &mut track_buf[..n * 2] {
                     *s = -*s;
+                }
+            }
+
+            if let Some(d) = track.duck_listen.filter(|_| !track.duck_control) {
+                let g = duck_step(
+                    self.duck_gain.get(&track.id).copied().unwrap_or(1.0),
+                    duck_level,
+                    &d,
+                    block_ms,
+                );
+                self.duck_gain.insert(track.id, g);
+                if g < 0.9999 {
+                    for s in &mut track_buf[..n * 2] {
+                        *s *= g;
+                    }
                 }
             }
 
@@ -1892,6 +1924,27 @@ pub fn render_input_bus_take(bus: &crate::model::InputBus, stereo: &[f32], sr: u
     out
 }
 
+/// Próximo ganho de uma trilha ouvinte do *Auto Ducking*: vai para a
+/// atenuação quando a controladora passa do limiar, e volta a 1 quando
+/// ela cala, suavizado pelo ataque e pela liberação.
+fn duck_step(cur: f32, level: f32, d: &DuckListen, block_ms: f32) -> f32 {
+    let on = level > 0.0 && lin_to_db(level) > d.threshold_db;
+    let target = if on { db_to_lin(d.attenuation_db) } else { 1.0 };
+    let tau = if target < cur {
+        d.attack_ms
+    } else {
+        d.release_ms
+    }
+    .max(1.0);
+    let k = 1.0 - (-block_ms.max(0.0) / tau).exp();
+    let g = cur + (target - cur) * k;
+    if g.is_finite() {
+        g.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 fn master_gain(p: &Project) -> f32 {
     if p.master.mute {
         0.0
@@ -2017,6 +2070,75 @@ mod tests {
             info: "test".into(),
             proxy_path: None,
         }
+    }
+
+    /// Auto Ducking em tempo real: com a controladora soando, a ouvinte
+    /// abaixa até a atenuação; o envelope de controle em 0 desliga o efeito.
+    #[test]
+    fn auto_ducking_abaixa_a_ouvinte_enquanto_a_controladora_soa() {
+        let mut p = Project::new_default();
+        p.tracks.retain(|t| t.kind != TrackKind::Audio);
+        let (mc, ml) = (new_id(), new_id());
+        let (ic, il) = (test_audio_item(mc, 2), test_audio_item(ml, 2));
+        let mut ctl = Track::new(TrackKind::Audio, "Voz");
+        ctl.duck_control = true;
+        ctl.events
+            .push(Event::new(&ic, Ticks::ZERO, Ticks::from_secs_i64(2)));
+        let mut lis = Track::new(TrackKind::Audio, "Música");
+        lis.duck_listen = Some(DuckListen::default());
+        lis.events
+            .push(Event::new(&il, Ticks::ZERO, Ticks::from_secs_i64(2)));
+        let lis_id = lis.id;
+        p.tracks.push(ctl);
+        p.tracks.push(lis);
+        p.media.push(ic);
+        p.media.push(il);
+        let mut audio = HashMap::new();
+        audio.insert(
+            mc,
+            Arc::new(AudioData::from_stereo(48000, vec![0.5; 96000 * 2])),
+        );
+        audio.insert(
+            ml,
+            Arc::new(AudioData::from_stereo(48000, vec![0.5; 96000 * 2])),
+        );
+        let mut mixer = Mixer::new(48000);
+        let mut out = vec![0.0_f32; 480 * 2];
+        // 1 s em blocos de 10 ms
+        for b in 0..100 {
+            mixer.process(&p, &audio, b * 480, &mut out);
+        }
+        let g = mixer.duck_gain.get(&lis_id).copied().unwrap_or(1.0);
+        assert!(
+            (g - db_to_lin(-12.0)).abs() < 0.02,
+            "abaixou para -12 dB: {g}"
+        );
+        // envelope de controle em 0: a ouvinte volta
+        let mut env = Envelope::new(EnvKind::DuckingControl);
+        env.points = vec![EnvPoint {
+            t: Ticks::ZERO,
+            v: 0.0,
+            curve: Curve::Linear,
+            smoothness: 0.0,
+        }];
+        if let Some(t) = p.tracks.iter_mut().find(|t| t.duck_control) {
+            t.envelopes.push(env);
+        }
+        for b in 100..200 {
+            mixer.process(&p, &audio, b * 480, &mut out);
+        }
+        let g = mixer.duck_gain.get(&lis_id).copied().unwrap_or(0.0);
+        assert!(g > 0.9, "liberou: {g}");
+        // entrada hostil
+        let mut d = DuckListen {
+            attenuation_db: f32::NAN,
+            threshold_db: 99.0,
+            attack_ms: -1.0,
+            release_ms: f32::INFINITY,
+        };
+        d.sanitize();
+        assert_eq!(d.threshold_db, -3.0);
+        assert!(duck_step(1.0, f32::NAN, &d, f32::NAN).is_finite());
     }
 
     #[test]

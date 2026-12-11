@@ -17,7 +17,7 @@ use crate::media::mkv::{MkvAudioCodec, MkvVideoCodec, MkvWriter};
 use crate::media::mov::{MovVideoCodec, MovWriter};
 use crate::media::y4m::Y4mWriter;
 use crate::media::MediaCache;
-use crate::model::{FrameRate, Project, Ticks, TICKS_PER_SEC};
+use crate::model::{FrameRate, MediaSource, Project, Ticks, TICKS_PER_SEC};
 use crate::util::lock;
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
@@ -982,6 +982,94 @@ fn run_audio_only_with_pause(
     }
 }
 
+/// Normaliza um caminho para comparação de identidade mesmo quando o arquivo de
+/// saída ainda não existe: canonicaliza o próprio caminho se existir ou a pasta
+/// pai existente + nome do arquivo (case-insensitive no Windows).
+fn normalized_path_key(path: &Path) -> PathBuf {
+    let resolved = if let Ok(c) = std::fs::canonicalize(path) {
+        c
+    } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        let base = if parent.as_os_str().is_empty() {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        } else {
+            parent.to_path_buf()
+        };
+        std::fs::canonicalize(&base).unwrap_or(base).join(name)
+    } else {
+        path.to_path_buf()
+    };
+    #[cfg(windows)]
+    {
+        PathBuf::from(resolved.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        resolved
+    }
+}
+
+/// Garante que o arquivo de saída (e eventual WAV lateral) não sobrescreva nenhuma
+/// mídia de origem do projeto (§0: jamais destruir gravação original do usuário).
+fn ensure_output_does_not_overwrite_source_media(p: &Project, s: &RenderSettings) -> Result<()> {
+    let mut outputs = vec![(s.path.clone(), normalized_path_key(&s.path))];
+    if s.include_audio
+        && !s.format.is_audio_only()
+        && !s.format.has_embedded_audio()
+        && s.format.image_seq().is_none()
+    {
+        let side = s.path.with_extension("wav");
+        let key = normalized_path_key(&side);
+        outputs.push((side, key));
+    }
+
+    let check_src = |src_str: &str| -> Result<()> {
+        if src_str.trim().is_empty() {
+            return Ok(());
+        }
+        let src_key = normalized_path_key(Path::new(src_str));
+        for (out_path, out_key) in &outputs {
+            if *out_key == src_key {
+                bail!(
+                    "O destino '{}' é uma mídia de origem do projeto. Escolha outro nome ou pasta para não sobrescrever o original.",
+                    out_path.display()
+                );
+            }
+        }
+        Ok(())
+    };
+
+    for m in &p.media {
+        match &m.source {
+            MediaSource::File { path } | MediaSource::NestedProject { path } => {
+                check_src(path)?;
+            }
+            MediaSource::ImageSequence { paths, .. } => {
+                for path in paths {
+                    check_src(path)?;
+                }
+            }
+            MediaSource::Generated(_) | MediaSource::Sequence { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// Gera o caminho temporário `<nome>.parcial.<ext>` na mesma pasta do destino
+/// final, preservando a extensão (exigida pelo Media Foundation no Windows) para
+/// renomeação atômica apenas em caso de sucesso (§0).
+fn partial_render_path(dest: &Path) -> PathBuf {
+    let stem = dest
+        .file_stem()
+        .map(|x| x.to_string_lossy().into_owned())
+        .filter(|x| !x.is_empty())
+        .unwrap_or_else(|| "render".into());
+    let file_name = match dest.extension().and_then(|e| e.to_str()) {
+        Some(ext) if !ext.is_empty() => format!("{stem}.parcial.{ext}"),
+        _ => format!("{stem}.parcial"),
+    };
+    dest.with_file_name(file_name)
+}
+
 pub fn run(
     p: &Project,
     media: &MediaCache,
@@ -1001,6 +1089,7 @@ pub fn run_with_options(
     if s.end <= s.start {
         bail!("intervalo de renderização vazio");
     }
+    ensure_output_does_not_overwrite_source_media(p, s)?;
     // sem a rotação de saída: o projeto sai como foi editado, sem girar
     let unrotated;
     let p = if !s.use_output_rotation
@@ -1013,7 +1102,50 @@ pub fn run_with_options(
     } else {
         p
     };
-    run_inner(p, media, s, prog, opts)?;
+
+    if s.format.image_seq().is_none() {
+        let partial = partial_render_path(&s.path);
+        let has_side_wav = !s.format.is_audio_only() && !s.format.has_embedded_audio();
+        let side_partial = has_side_wav.then(|| partial.with_extension("wav"));
+        let mut staged = s.clone();
+        staged.path = partial.clone();
+
+        let res = run_inner(p, media, &staged, prog, opts);
+        let canceled = prog.cancel.load(Ordering::Relaxed);
+        if res.is_ok() && !canceled {
+            std::fs::rename(&partial, &s.path).with_context(|| {
+                format!(
+                    "movendo renderização final de {} para {}",
+                    partial.display(),
+                    s.path.display()
+                )
+            })?;
+            if let Some(sp) = &side_partial {
+                if sp.exists() {
+                    let side_final = s.path.with_extension("wav");
+                    std::fs::rename(sp, &side_final).with_context(|| {
+                        format!(
+                            "movendo áudio lateral de {} para {}",
+                            sp.display(),
+                            side_final.display()
+                        )
+                    })?;
+                }
+            }
+        } else {
+            let _ = std::fs::remove_file(&partial);
+            if let Some(sp) = &side_partial {
+                let _ = std::fs::remove_file(sp);
+            }
+            res?;
+            if canceled {
+                bail!("cancelado");
+            }
+        }
+    } else {
+        run_inner(p, media, s, prog, opts)?;
+    }
+
     if s.loudness_log && (s.include_audio || s.format.is_audio_only()) {
         write_loudness_log(p, media, s, prog);
     }
@@ -2225,6 +2357,112 @@ mod wav_tests {
         let log =
             std::fs::read_to_string(dir.join("som_loud.txt")).expect("log ao lado do arquivo");
         assert!(log.contains("som.wav") && log.contains("LUFS"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_recusa_sobrescrever_midia_de_origem_do_projeto() {
+        let dir = std::env::temp_dir().join(format!(
+            "neoveg_render_src_guard_{}_{}",
+            std::process::id(),
+            crate::model::new_id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("criar dir");
+        let orig = dir.join("reuniao.wav");
+        let sentinel = b"CONTEUDO_ORIGINAL_INTACTO";
+        std::fs::write(&orig, sentinel).expect("gravar original");
+
+        let mut p = Project::new_default();
+        p.media.push(crate::model::MediaItem {
+            id: crate::model::new_id(),
+            name: "reuniao.wav".into(),
+            source: MediaSource::File {
+                path: orig.to_string_lossy().into_owned(),
+            },
+            duration: Some(Ticks::from_secs_i64(2)),
+            has_video: false,
+            has_audio: true,
+            width: 0,
+            height: 0,
+            fps: None,
+            info: String::new(),
+            proxy_path: None,
+        });
+        let s = RenderSettings {
+            format: RenderFormat::Wav,
+            path: orig.clone(),
+            start: Ticks::ZERO,
+            end: Ticks::from_secs_i64(1),
+            include_audio: true,
+            ..RenderSettings::default()
+        };
+
+        let err = run(&p, &MediaCache::default(), &s, &RenderProgress::default())
+            .expect_err("render não pode sobrescrever mídia de origem");
+        assert!(
+            err.to_string().contains("mídia de origem"),
+            "mensagem clara esperada: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&orig).expect("ler original"),
+            sentinel,
+            "arquivo original deve permanecer intacto"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_cancelado_ou_com_erro_preserva_arquivo_anterior_e_remove_parcial() {
+        let dir = std::env::temp_dir().join(format!(
+            "neoveg_render_partial_{}_{}",
+            std::process::id(),
+            crate::model::new_id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("criar dir");
+        let out = dir.join("saida.wav");
+        let previous = b"RENDER_ANTERIOR_BOM";
+        std::fs::write(&out, previous).expect("gravar anterior");
+        let partial = partial_render_path(&out);
+        assert_eq!(partial, dir.join("saida.parcial.wav"));
+
+        let s = RenderSettings {
+            format: RenderFormat::Wav,
+            path: out.clone(),
+            start: Ticks::ZERO,
+            end: Ticks::from_secs_i64(1),
+            include_audio: true,
+            ..RenderSettings::default()
+        };
+        let prog = RenderProgress::default();
+        prog.cancel.store(true, Ordering::Relaxed);
+        let res = run(&Project::new_default(), &MediaCache::default(), &s, &prog);
+        assert!(res.is_err(), "render cancelado deve falhar com cancelado");
+        assert_eq!(
+            std::fs::read(&out).expect("ler anterior"),
+            previous,
+            "arquivo anterior deve permanecer intacto após cancelamento"
+        );
+        assert!(
+            !partial.exists(),
+            "arquivo parcial deve ser removido no cancelamento"
+        );
+
+        // Quando concluir com sucesso, substitui o destino final e não deixa .parcial
+        run(
+            &Project::new_default(),
+            &MediaCache::default(),
+            &s,
+            &RenderProgress::default(),
+        )
+        .expect("render ok");
+        assert_ne!(
+            std::fs::read(&out).expect("ler novo"),
+            previous,
+            "render bem-sucedido substitui o destino final"
+        );
+        assert!(!partial.exists(), "sem arquivo parcial após sucesso");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
