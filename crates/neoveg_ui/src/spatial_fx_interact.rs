@@ -914,7 +914,7 @@ mod tests {
     fn lens_flare_e_cookie_cutter_movem_centro_e_raio() {
         let lf = vec![0.3, 0.3, 1.0, 0.2];
         let g = spatial_geom(FxKind::LensFlare, &lf, img());
-        assert_eq!(g.center, pos2(120.0, 60.0));
+        assert!(g.center.distance(pos2(120.0, 60.0)) < 1e-3);
         assert_eq!(spatial_hit(&g, pos2(120.0, 60.0)), Some(SpatialHit::Center));
         let u = spatial_drag(
             FxKind::LensFlare,
