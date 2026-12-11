@@ -3586,5 +3586,8 @@
   "Produção e arquivo": "制作和存档",
   "Sequência de imagens": "图像序列",
   "Lista completa": "完整列表",
-  "Mostra todos os formatos; desligada, só os mais usados.": "显示所有格式；关闭时仅显示常用格式。"
+  "Mostra todos os formatos; desligada, só os mais usados.": "显示所有格式；关闭时仅显示常用格式。",
+  "Fixar curvas": "固定曲线",
+  "Mantém as curvas RGB e HSL à vista em todas as seções.": "在所有部分中保持 RGB 和 HSL 曲线可见。",
+  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "拖动点进行调整（单击空白处添加；右键删除）。Ctrl+滚轮：缩放；中键：平移；双击：正常大小。"
 }

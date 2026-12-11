@@ -3586,5 +3586,8 @@
   "Produção e arquivo": "Produktion und Archiv",
   "Sequência de imagens": "Bildsequenz",
   "Lista completa": "Vollständige Liste",
-  "Mostra todos os formatos; desligada, só os mais usados.": "Zeigt alle Formate; aus, nur die meistgenutzten."
+  "Mostra todos os formatos; desligada, só os mais usados.": "Zeigt alle Formate; aus, nur die meistgenutzten.",
+  "Fixar curvas": "Kurven anheften",
+  "Mantém as curvas RGB e HSL à vista em todas as seções.": "Hält die RGB- und HSL-Kurven in allen Bereichen sichtbar.",
+  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "Punkte ziehen zum Anpassen (Klick auf leere Fläche fügt hinzu; Rechtsklick entfernt). Strg+Rad: Zoom; mittlere Taste: verschieben; Doppelklick: Normalgröße."
 }
