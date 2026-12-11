@@ -226,20 +226,20 @@ impl App {
     /// Desenha e trata os controles do Picture in Picture sobre o quadro
     /// desenhado em `img`. Fica por cima da área da prévia (zoom e
     /// deslocamento), então só pega o ponteiro sobre a caixa e as alças.
-    pub(crate) fn pip_interacts(&mut self, ui: &mut egui::Ui, img: Rect) {
+    pub(crate) fn pip_interacts(&mut self, ui: &mut egui::Ui, img: Rect) -> bool {
         let drag_id = ui.id().with("pip_interact_drag");
         let active = self
             .active_fx(FxKind::PictureInPicture)
             .map(|(t, s, lt, fx)| (t, s, lt, fx.values(lt)));
         let Some((target, slot, local_t, vals)) = active else {
             ui.data_mut(|d| d.remove::<PipDrag>(drag_id));
-            return;
+            return false;
         };
         let g = pip_geom(&vals, img);
         let mut area = Rect::from_points(&g.corners).expand(HANDLE_HIT + 2.0);
         area = area.intersect(ui.clip_rect());
         if !area.is_positive() {
-            return;
+            return true;
         }
         let resp = ui.interact(area, ui.id().with("pip_interact"), Sense::click_and_drag());
         let pointer = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
@@ -321,6 +321,7 @@ impl App {
                 egui::StrokeKind::Inside,
             );
         }
+        true
     }
 }
 

@@ -399,8 +399,8 @@ impl App {
     }
 
     /// Controles do efeito selecionado na janela de efeitos sobre o quadro
-    /// desenhado em `img`.
-    pub(crate) fn fx_interacts(&mut self, ui: &mut egui::Ui, img: Rect) {
+    /// desenhado em `img`. Retorna `true` quando um controle de efeito está ativo.
+    pub(crate) fn fx_interacts(&mut self, ui: &mut egui::Ui, img: Rect) -> bool {
         let kind = self
             .dlg
             .fx_target
@@ -413,11 +413,11 @@ impl App {
         }
     }
 
-    fn crop_interacts(&mut self, ui: &mut egui::Ui, img: Rect) {
+    fn crop_interacts(&mut self, ui: &mut egui::Ui, img: Rect) -> bool {
         let drag_id = ui.id().with("crop_interact_drag");
         let Some((target, slot, local_t, fx)) = self.active_fx(FxKind::Crop) else {
             ui.data_mut(|d| d.remove::<FxDrag<CropHit>>(drag_id));
-            return;
+            return false;
         };
         let vals = fx.values(local_t);
         let g = crop_geom(&vals, img);
@@ -425,7 +425,7 @@ impl App {
             .expand(HIT + 2.0)
             .intersect(ui.clip_rect());
         if !area.is_positive() {
-            return;
+            return true;
         }
         let resp = ui.interact(area, ui.id().with("crop_interact"), Sense::click_and_drag());
         let pointer = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
@@ -482,20 +482,21 @@ impl App {
         for i in 0..4 {
             draw_handle(&p, crop_edge_mid(&g, i), anchor == Some(i));
         }
+        true
     }
 
-    fn mask_interacts(&mut self, ui: &mut egui::Ui, img: Rect) {
+    fn mask_interacts(&mut self, ui: &mut egui::Ui, img: Rect) -> bool {
         let drag_id = ui.id().with("mask_interact_drag");
         let Some((target, slot, local_t, fx)) = self.active_fx(FxKind::BezierMasking) else {
             ui.data_mut(|d| d.remove::<FxDrag<MaskHit>>(drag_id));
-            return;
+            return false;
         };
         let Some(md) = fx.bezier_mask.as_deref() else {
-            return;
+            return false;
         };
         let (path, feather, opacity, expansion) = md.evaluate_at(local_t);
         let Some(g) = mask_geom(&path, img) else {
-            return;
+            return false;
         };
         let mut pts: Vec<Pos2> = g.corners.to_vec();
         pts.extend(g.points.iter().copied());
@@ -503,7 +504,7 @@ impl App {
             .expand(HIT + 2.0)
             .intersect(ui.clip_rect());
         if !area.is_positive() {
-            return;
+            return true;
         }
         let resp = ui.interact(area, ui.id().with("mask_interact"), Sense::click_and_drag());
         let pointer = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
@@ -583,6 +584,7 @@ impl App {
             p.circle_filled(q, 3.5, Color32::from_rgb(255, 200, 60));
             p.circle_stroke(q, 3.5, Stroke::new(1.0_f32, Color32::from_gray(30)));
         }
+        true
     }
 
     /// Grava valores de parâmetros como a janela de efeitos: quadro-chave no
