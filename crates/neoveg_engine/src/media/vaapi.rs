@@ -76,7 +76,9 @@ pub(crate) fn select_vaapi_video_track(
             continue;
         }
         let cands = VaCodecProfile::candidates_for_codec(&tr.codec);
-        if !cands.is_empty() {
+        // shortcut: só JPEG passa (com recuo para software); H.264/HEVC/VP9/AV1 exigem
+        // buffers de parâmetros que `decode_slice_buffer` não monta (#224), até a #11.
+        if matches!(cands, [VaCodecProfile::JpegBaseline]) {
             return Some((idx, cands));
         }
     }
@@ -749,5 +751,35 @@ mod tests {
         assert!(VaCodecProfile::candidates_for_codec("unknown").is_empty());
         assert_eq!(VaCodecProfile::H264High.va_profile_id(), 7);
         assert_eq!(VaCodecProfile::HevcMain.va_profile_id(), 17);
+    }
+
+    /// Issue #224: H.264 abria "com sucesso" pelo VA-API e a prévia ficava
+    /// preta. Codecs que exigem buffers de parâmetros não podem ser escolhidos.
+    #[test]
+    fn vaapi_so_seleciona_codecs_sem_buffers_de_parametros() {
+        let track = |codec: &str| DemuxTrack {
+            id: 1,
+            kind: TrackKind::Video,
+            codec: codec.into(),
+            extra: Vec::new(),
+            timescale: 25,
+            duration: None,
+            width: 160,
+            height: 90,
+            fps: None,
+            sample_rate: 0,
+            channels: 0,
+            codec_delay: crate::model::Ticks::ZERO,
+        };
+        for codec in ["avc1", "V_MPEG4/ISO/AVC", "hvc1", "vp09", "av01"] {
+            assert!(
+                select_vaapi_video_track(&[track(codec)]).is_none(),
+                "{codec}"
+            );
+        }
+        assert_eq!(
+            select_vaapi_video_track(&[track("jpeg")]),
+            Some((0, &[VaCodecProfile::JpegBaseline][..]))
+        );
     }
 }
