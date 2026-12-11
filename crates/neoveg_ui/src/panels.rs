@@ -1016,7 +1016,10 @@ impl App {
                             });
                         });
                         ui.separator();
-                    } else {
+                    } else if !matches!(
+                        active_pane,
+                        crate::dock::DockPane::Tab(t) if crate::layout::window_only(t)
+                    ) {
                         ui.horizontal(|ui| {
                             ui.menu_button(tr(lang, "Adicionar aba a esta janela"), |ui| {
                                 for p in crate::dock::DockPane::all_canonical() {

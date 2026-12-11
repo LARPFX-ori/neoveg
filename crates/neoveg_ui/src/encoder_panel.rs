@@ -754,8 +754,7 @@ impl App {
                     // como no AME: predefinições e pastas à esquerda, fila e
                     // codificação à direita
                     ui.columns(2, |cols| {
-                        let presets_h = (avail.y - 160.0).clamp(140.0, (avail.y * 0.62).max(140.0));
-                        let queue_h = (avail.y - 210.0).clamp(140.0, (avail.y * 0.55).max(140.0));
+                        let (presets_h, queue_h) = encoder_all_panel_heights(avail.y);
                         self.encoder_presets_section(&mut cols[0], &theme, presets_h);
                         self.encoder_watch_section(&mut cols[0], &theme);
                         self.encoder_queue_section(&mut cols[1], &theme, queue_h);
@@ -2683,9 +2682,23 @@ fn overlay_pos_controls(
     });
 }
 
+/// Alturas das seções superiores (*Navegador de predefinições* e *Fila*) no
+/// modo 4 painéis do Neoveg Encoder: acompanha a altura real quando a janela é
+/// maximizada sem deixar faixa vazia na parte inferior.
+fn encoder_all_panel_heights(avail_y: f32) -> (f32, f32) {
+    let h = if avail_y.is_finite() {
+        avail_y.max(0.0)
+    } else {
+        0.0
+    };
+    let presets_h = (h - 165.0).max(140.0);
+    let queue_h = (h - 235.0).max(140.0);
+    (presets_h, queue_h)
+}
+
 #[cfg(test)]
 mod progresso_tests {
-    use super::progress_text;
+    use super::{encoder_all_panel_heights, progress_text};
     use neoveg_common::Language;
 
     #[test]
@@ -2695,5 +2708,14 @@ mod progresso_tests {
         assert_eq!(progress_text(0.125, Language::PtBr), "12%");
         assert_eq!(progress_text(f32::NAN, Language::PtBr), "0,0%");
         assert_eq!(progress_text(7.0, Language::PtBr), "100%");
+    }
+
+    #[test]
+    fn alturas_do_encoder_preenchem_janela_maximizada() {
+        let (p, q) = encoder_all_panel_heights(960.0);
+        assert!(p >= 750.0, "predefinições deve crescer em 1080p: {p}");
+        assert!(q >= 700.0, "fila deve crescer em 1080p: {q}");
+        let (p_min, q_min) = encoder_all_panel_heights(f32::NAN);
+        assert_eq!((p_min, q_min), (140.0, 140.0));
     }
 }
