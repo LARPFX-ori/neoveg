@@ -99,12 +99,12 @@ pub fn set_normalize_selected(
         .project
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Audio)
+        .filter(|t| t.kind == TrackKind::Audio && !t.locked)
     {
         for ev in track
             .events
             .iter()
-            .filter(|e| session.sel_events.contains(&e.id))
+            .filter(|e| session.sel_events.contains(&e.id) && !e.locked)
         {
             let new = if on {
                 audio_map
@@ -1035,5 +1035,78 @@ mod tests {
         assert!((l - 1.0).abs() < 1e-5 && r.abs() < 1e-5);
         let (l, r) = AudioPanMode::Film.apply_stereo(1.0, 1.0, 0.0);
         assert!((l - 0.5946).abs() < 0.01 && (r - 0.5946).abs() < 0.01);
+    }
+
+    #[test]
+    fn set_normalize_selected_respeita_trava_do_evento_e_da_trilha() {
+        let mid = new_id();
+        let m = make_audio_media(mid, "voz", 2);
+        let samples = vec![0.25_f32; 48_000 * 2 * 2];
+        let mut audio_map = HashMap::new();
+        audio_map.insert(mid, Arc::new(AudioData::from_stereo(48_000, samples)));
+
+        let mut p = Project::new_default();
+        p.tracks.clear();
+
+        let mut t_free = Track::new(TrackKind::Audio, "A1");
+        let ev_free = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(2));
+        let id_free = ev_free.id;
+        let mut ev_locked = Event::new(&m, Ticks::from_secs_i64(3), Ticks::from_secs_i64(2));
+        ev_locked.locked = true;
+        let id_ev_locked = ev_locked.id;
+        t_free.events.push(ev_free);
+        t_free.events.push(ev_locked);
+
+        let mut t_locked = Track::new(TrackKind::Audio, "A2 Travada");
+        t_locked.locked = true;
+        let ev_on_locked_track = Event::new(&m, Ticks::ZERO, Ticks::from_secs_i64(2));
+        let id_track_locked = ev_on_locked_track.id;
+        t_locked.events.push(ev_on_locked_track);
+
+        p.media.push(m);
+        p.tracks.extend([t_free, t_locked]);
+
+        let mut sess = EditorSession::new(p);
+        sess.sel_events
+            .extend([id_free, id_ev_locked, id_track_locked]);
+
+        let changed = set_normalize_selected(&mut sess, &audio_map, true, -0.1);
+        assert_eq!(changed, 1, "apenas o evento destravado deve ser alterado");
+        assert!(sess
+            .project
+            .event(id_free)
+            .and_then(|e| e.normalize)
+            .is_some());
+        assert!(sess
+            .project
+            .event(id_ev_locked)
+            .and_then(|e| e.normalize)
+            .is_none());
+        assert!(sess
+            .project
+            .event(id_track_locked)
+            .and_then(|e| e.normalize)
+            .is_none());
+
+        // Agora desliga normalizar e confirma que evento travado pré-normalizado não muda
+        if let Some(ev) = sess.project.event_mut(id_ev_locked) {
+            ev.normalize = Some(NormalizeGain {
+                gain_db: 6.0,
+                offset: Ticks::ZERO,
+                length: Ticks::from_secs_i64(2),
+            });
+        }
+        let changed_off = set_normalize_selected(&mut sess, &audio_map, false, -0.1);
+        assert_eq!(changed_off, 1);
+        assert!(sess
+            .project
+            .event(id_free)
+            .and_then(|e| e.normalize)
+            .is_none());
+        assert!(sess
+            .project
+            .event(id_ev_locked)
+            .and_then(|e| e.normalize)
+            .is_some());
     }
 }
