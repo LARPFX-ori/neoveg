@@ -2372,8 +2372,17 @@ fn draw_button(ui: &mut egui::Ui, opts: BtnOpts<'_>, theme: &ThemeColors) -> egu
         draggable,
         a11y,
     } = opts;
-    let active_bg = button_highlight(theme);
+    let active_bg = if active && icon == Icon::RecordDot {
+        theme.record_accent
+    } else {
+        button_highlight(theme)
+    };
     let sel_fg = crate::theme::contrast_on(active_bg);
+    let corner = if theme.high_contrast {
+        0.0_f32
+    } else {
+        2.0_f32
+    };
     let label_fg = if !enabled {
         theme.text_muted
     } else if active {
@@ -2420,13 +2429,21 @@ fn draw_button(ui: &mut egui::Ui, opts: BtnOpts<'_>, theme: &ThemeColors) -> egu
             Color32::TRANSPARENT
         };
         if fill != Color32::TRANSPARENT {
-            p.rect_filled(rect, 3.0_f32, fill);
+            p.rect_filled(rect, corner, fill);
         }
         if active || hovered || theme.high_contrast {
-            let border = if active { theme.accent } else { theme.border };
+            let border = if active {
+                if icon == Icon::RecordDot {
+                    theme.record_accent
+                } else {
+                    theme.accent
+                }
+            } else {
+                theme.border
+            };
             p.rect_stroke(
                 rect,
-                3.0_f32,
+                corner,
                 Stroke::new(1.0_f32, border),
                 StrokeKind::Inside,
             );

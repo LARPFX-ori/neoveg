@@ -122,49 +122,57 @@ impl App {
             .filter(|t| self.preview_tool_visible(*t, is_floating))
             .collect();
         let width_id = |t: PreviewTool| egui::Id::new(("preview_tool_w", is_floating, t as u8));
-        ui.horizontal(|ui| {
-            let gap = ui.spacing().item_spacing.x;
-            let widths: Vec<f32> = tools
-                .iter()
-                .map(|t| {
-                    ui.ctx()
-                        .data(|d| d.get_temp::<f32>(width_id(*t)))
-                        .unwrap_or_else(|| t.default_width())
-                })
-                .collect();
-            let inline = preview_tools_that_fit(&widths, ui.available_width(), gap);
-            let (shown, rest) = tools.split_at(inline.min(tools.len()));
-            // ids fixos por ferramenta e para o "⋯": quantas ferramentas cabem
-            // muda de um quadro para outro (ex.: o rótulo do zoom muda de
-            // largura), e com ids automáticos os menus abertos (zoom, "⋯")
-            // trocariam de id e fechariam sozinhos
-            for tool in shown {
-                let rect = ui
-                    .push_id(("preview_tool", *tool as u8), |ui| {
-                        self.preview_tool_inline(ui, *tool, is_floating)
-                    })
-                    .response
-                    .rect;
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(width_id(*tool), rect.width()));
-            }
-            if !rest.is_empty() {
-                let more = ui
-                    .push_id("preview_tool_more", |ui| {
-                        ui.menu_button("…", |ui| {
-                            for tool in rest {
-                                self.preview_tool_menu(ui, *tool);
-                            }
+        let th_bg = self.theme.toolbar_bg;
+        let th_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(th_bg)
+            .inner_margin(egui::Margin::symmetric(4, 2))
+            .stroke(egui::Stroke::new(1.0_f32, th_border))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let gap = ui.spacing().item_spacing.x;
+                    let widths: Vec<f32> = tools
+                        .iter()
+                        .map(|t| {
+                            ui.ctx()
+                                .data(|d| d.get_temp::<f32>(width_id(*t)))
+                                .unwrap_or_else(|| t.default_width())
                         })
-                    })
-                    .inner;
-                let label = tr(lang, "Mais ferramentas da prévia");
-                more.response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                        .collect();
+                    let inline = preview_tools_that_fit(&widths, ui.available_width(), gap);
+                    let (shown, rest) = tools.split_at(inline.min(tools.len()));
+                    // ids fixos por ferramenta e para o "⋯": quantas ferramentas cabem
+                    // muda de um quadro para outro (ex.: o rótulo do zoom muda de
+                    // largura), e com ids automáticos os menus abertos (zoom, "⋯")
+                    // trocariam de id e fechariam sozinhos
+                    for tool in shown {
+                        let rect = ui
+                            .push_id(("preview_tool", *tool as u8), |ui| {
+                                self.preview_tool_inline(ui, *tool, is_floating)
+                            })
+                            .response
+                            .rect;
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(width_id(*tool), rect.width()));
+                    }
+                    if !rest.is_empty() {
+                        let more = ui
+                            .push_id("preview_tool_more", |ui| {
+                                ui.menu_button("…", |ui| {
+                                    for tool in rest {
+                                        self.preview_tool_menu(ui, *tool);
+                                    }
+                                })
+                            })
+                            .inner;
+                        let label = tr(lang, "Mais ferramentas da prévia");
+                        more.response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                        });
+                        more.response.on_hover_text(label);
+                    }
                 });
-                more.response.on_hover_text(label);
-            }
-        });
+            });
     }
 
     /// A ferramenta como botão da barra.

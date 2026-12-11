@@ -3550,6 +3550,11 @@
   "Esquerda para direita (LTR)": "Izquierda a derecha (LTR)",
   "Direita para esquerda (RTL)": "Derecha a izquierda (RTL)",
   "Acelerar compositor, FX, transições, Pan/Crop, 3D e cor na GPU (wgpu)": "Acelerar compositor, FX, transiciones, Pan/Crop, 3D y color en GPU (wgpu)",
+  "Iniciar prévia": "Iniciar vista previa",
+  "Parar prévia": "Detener vista previa",
+  "Prévia automática: tocar o arquivo ao selecioná-lo": "Vista previa automática: reproducir el archivo al seleccionarlo",
+  "Este arquivo não tem áudio para a prévia.": "Este archivo no tiene audio para la vista previa.",
+  "Prévia falhou: {err}": "Falló la vista previa: {err}",
   "Desligar o computador ao terminar a renderização": "Apagar el equipo al terminar el renderizado",
   "Grava a cópia de recuperação do projeto e desliga 60 s depois de terminar, se a renderização der certo.": "Guarda la copia de recuperación del proyecto y apaga 60 s después de un renderizado correcto.",
   "Desligamento cancelado: a cópia de recuperação falhou ({err}).": "Apagado cancelado: falló la copia de recuperación ({err}).",
@@ -3564,6 +3569,11 @@
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync (24 fps)",
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
   "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
+  "Efeitos de mídia...": "Efectos de medios...",
+  "Efeitos de mídia — {name}": "Efectos de medios — {name}",
+  "Sincronizar eventos pelo áudio": "Sincronizar eventos por audio",
+  "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Seleccione dos o más eventos de audio (el de la pista superior es la referencia).",
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} evento(s) sincronizado(s) por audio; {k} sin coincidencia.",
   "Normalizar": "Normalizar",
   "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Lleva el pico del tramo a -0,1 dBFS y lo recalcula al dividir o recortar."
 }

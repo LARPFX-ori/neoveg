@@ -139,6 +139,9 @@ pub enum FxTarget {
     InputBus(Id),
     MasterAudio,
     MasterVideo,
+    /// *Media FX*: efeitos de um item da Mídia do Projeto, valem em todo
+    /// evento que usa a mídia (manual do VEGAS Pro 21).
+    Media(Id),
 }
 
 #[derive(Clone, Copy)]
@@ -154,6 +157,8 @@ pub(crate) const NORMALIZE_TARGET_DBFS: f32 = -0.1;
 
 pub enum LoadMsg {
     Imported(media::Imported, Option<PlaceTarget>),
+    /// Áudio decodificado para a prévia do Explorer (fora do projeto).
+    ExplorerPreview(PathBuf, Result<Option<Arc<media::AudioData>>, String>),
     Reloaded(Id, Result<media::Imported, String>),
     /// Projeto aninhado editado em aba, remontado para o projeto principal.
     NestedRebuilt(Box<crate::doc_tabs::NestedRebuilt>),
@@ -1700,7 +1705,13 @@ impl App {
         self.session.project.sort_events();
         self.session.refresh_snapshot();
         self.sync_nested_recovery_snapshots();
-        let audio_map = self.media.audio_map();
+        let mut audio_map = self.media.audio_map();
+        if let (Some(pid), Some(pa)) = (
+            self.explorer_ui.preview_id,
+            self.explorer_ui.preview_audio.as_ref(),
+        ) {
+            audio_map.insert(pid, pa.clone());
+        }
         let mut s = util::lock(&self.audio.shared);
         s.project = self.session.snapshot.clone();
         s.audio = audio_map;
@@ -2915,6 +2926,97 @@ impl App {
         self.norm_gen = self.session.generation;
     }
 
+    /// Prévia do Explorer: decodifica o áudio do arquivo em segundo plano,
+    /// sem pô-lo no projeto, e toca pelo canal de prévia (o do Trimmer).
+    /// shortcut: só o áudio; o vídeo na Prévia de Vídeo fica para quando pedirem.
+    fn spawn_explorer_preview(&mut self, path: PathBuf) {
+        self.explorer_ui.preview_decoding = true;
+        let tx = self.loader_tx.clone();
+        let spawned = crate::util::spawn("prévia do explorer", move || {
+            let r = media::import_file(&path)
+                .map(|i| i.entry.audio)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(LoadMsg::ExplorerPreview(path, r));
+        });
+        if let Err(e) = spawned {
+            self.explorer_ui.preview_decoding = false;
+            self.explorer_ui.previewing = None;
+            self.set_status(e);
+        }
+    }
+
+    pub(crate) fn explorer_preview_start(&mut self, path: PathBuf) {
+        self.explorer_preview_stop();
+        self.explorer_ui.previewing = Some(path.clone());
+        if self.explorer_ui.preview_decoding {
+            self.explorer_ui.preview_pending = Some(path);
+            return;
+        }
+        self.spawn_explorer_preview(path);
+    }
+
+    pub(crate) fn explorer_preview_stop(&mut self) {
+        self.explorer_ui.previewing = None;
+        self.explorer_ui.preview_pending = None;
+        self.explorer_ui.preview_audio = None;
+        let Some(id) = self.explorer_ui.preview_id.take() else {
+            return;
+        };
+        let mut s = util::lock(&self.audio.shared);
+        if s.trimmer_audio.as_ref().is_some_and(|t| t.media_id == id) {
+            s.trimmer_audio = None;
+        }
+        s.audio.remove(&id);
+    }
+
+    pub(crate) fn explorer_preview_ready(
+        &mut self,
+        path: PathBuf,
+        r: Result<Option<Arc<media::AudioData>>, String>,
+    ) {
+        self.explorer_ui.preview_decoding = false;
+        if let Some(next) = self.explorer_ui.preview_pending.take() {
+            if self.explorer_ui.previewing.as_ref() == Some(&next) {
+                self.spawn_explorer_preview(next);
+            }
+            return;
+        }
+        // outra seleção ou Parar chegaram antes: descarta
+        if self.explorer_ui.previewing.as_ref() != Some(&path) {
+            return;
+        }
+        let lang = self.lang();
+        let audio = match r {
+            Ok(Some(a)) => a,
+            Ok(None) => {
+                self.explorer_ui.previewing = None;
+                self.set_status(tr(lang, "Este arquivo não tem áudio para a prévia."));
+                return;
+            }
+            Err(e) => {
+                self.explorer_ui.previewing = None;
+                self.set_status(tr_args(lang, "Prévia falhou: {err}", &[("err", &e)]));
+                return;
+            }
+        };
+        if self.is_playing() {
+            self.stop(true);
+        }
+        self.trimmer.playing = false;
+        let id = new_id();
+        self.explorer_ui.preview_id = Some(id);
+        self.explorer_ui.preview_audio = Some(audio.clone());
+        let mut s = util::lock(&self.audio.shared);
+        s.audio.insert(id, audio);
+        s.trimmer_audio = Some(neoveg_engine::playback::TrimmerAudioPlayback {
+            media_id: id,
+            pos: 0,
+            loop_range: None,
+            playing: true,
+            speed: 1.0,
+        });
+    }
+
     pub(crate) fn open_paths_in_trimmer(&mut self, paths: Vec<PathBuf>) {
         for p in paths {
             if media::is_supported(&p) {
@@ -3011,6 +3113,7 @@ impl App {
                     self.maybe_offer_large_import(id);
                 }
                 LoadMsg::NestedRebuilt(r) => self.apply_nested_rebuilt(*r),
+                LoadMsg::ExplorerPreview(path, r) => self.explorer_preview_ready(path, r),
                 LoadMsg::Reloaded(id, r) => match r {
                     Ok(imp) => self.apply_reloaded(id, imp),
                     Err(e) => {
@@ -3911,6 +4014,29 @@ impl App {
                         "Selecione um ou mais eventos de áudio carregados para normalizar.",
                     ));
                 }
+            }
+            UiAction::SyncSelectedByAudio => {
+                let lang = self.lang();
+                let audio_map = self.media.audio_map();
+                let r = neoveg_engine::engine::audio_tools::sync_selected_by_audio(
+                    &mut self.session,
+                    &audio_map,
+                );
+                self.sync_after_session();
+                let (m, k) = (r.moved.to_string(), r.skipped.to_string());
+                self.set_status(if r.moved + r.skipped == 0 {
+                    tr(
+                        lang,
+                        "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).",
+                    )
+                    .to_string()
+                } else {
+                    tr_args(
+                        lang,
+                        "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.",
+                        &[("m", &m), ("k", &k)],
+                    )
+                });
             }
             UiAction::OpenAutoDuckingDialog => {
                 self.dlg.audio_tools.ducking_open = true;
@@ -5021,6 +5147,7 @@ impl App {
                 self.cmd_menu_btn(ui, "tools.apply_audio_fx");
                 self.cmd_menu_btn(ui, "tools.rebuild_peaks");
                 self.cmd_menu_btn(ui, "tools.auto_normalize");
+                self.cmd_menu_btn(ui, "tools.sync_by_audio");
                 self.cmd_menu_btn(ui, "tools.auto_ducking");
                 self.cmd_menu_btn(ui, "tools.beat_detection");
                 self.cmd_menu_btn(ui, "speech.split_by_speaker");
@@ -6654,16 +6781,49 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
-            self.menu_bar(ui);
-            self.toolbar(ui);
-        });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| self.status_bar(ui));
+        let th_menu = self.theme.menu_bg;
+        let th_toolbar = self.theme.toolbar_bg;
+        let th_div = self.theme.border_subtle;
+        let th_border = self.theme.border;
+        egui::TopBottomPanel::top("menu")
+            .frame(
+                egui::Frame::NONE
+                    .fill(th_menu)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .stroke(egui::Stroke::new(1.0_f32, th_div)),
+            )
+            .show(ctx, |ui| {
+                self.menu_bar(ui);
+            });
+        egui::TopBottomPanel::top("main_toolbar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(th_toolbar)
+                    .inner_margin(egui::Margin::symmetric(6, 3))
+                    .stroke(egui::Stroke::new(1.0_f32, th_border)),
+            )
+            .show(ctx, |ui| {
+                self.toolbar(ui);
+            });
+        egui::TopBottomPanel::bottom("status")
+            .frame(
+                egui::Frame::NONE
+                    .fill(th_menu)
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .stroke(egui::Stroke::new(1.0_f32, th_div)),
+            )
+            .show(ctx, |ui| self.status_bar(ui));
 
         let tl_bottom = self.prefs.edit_layout.timeline_at_bottom;
         let tr_bottom = self.prefs.edit_layout.transport_at_bottom;
+        let tr_frame = egui::Frame::NONE
+            .fill(th_toolbar)
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .stroke(egui::Stroke::new(1.0_f32, th_border));
         if tr_bottom {
-            egui::TopBottomPanel::bottom("transport_bot").show(ctx, |ui| self.transport_bar(ui));
+            egui::TopBottomPanel::bottom("transport_bot")
+                .frame(tr_frame)
+                .show(ctx, |ui| self.transport_bar(ui));
         }
         self.show_dock_panel(ctx, tl_bottom);
         if !tr_bottom {
@@ -6672,7 +6832,9 @@ impl App {
             } else {
                 egui::TopBottomPanel::bottom("transport_mid_bot")
             };
-            tr_panel.show(ctx, |ui| self.transport_bar(ui));
+            tr_panel
+                .frame(tr_frame)
+                .show(ctx, |ui| self.transport_bar(ui));
         }
         egui::CentralPanel::default().show(ctx, |ui| self.timeline_ui(ui));
 

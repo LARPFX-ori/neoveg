@@ -2829,3 +2829,121 @@ fn titulo_da_janela_so_quando_muda() {
     }
     assert_eq!(titles, 1, "título enviado só no primeiro quadro");
 }
+
+/// Prévia do Explorer: o áudio toca pelo canal de prévia sem entrar no
+/// projeto; resultado atrasado de outro arquivo é descartado; Parar limpa.
+#[test]
+fn previa_do_explorer_toca_sem_importar_e_para() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_context(&ctx, None);
+    let media_antes = app.project.media.len();
+    let audio = std::sync::Arc::new(crate::media::AudioData::from_interleaved(
+        48_000,
+        2,
+        vec![0.1; 9600],
+    ));
+    let a = std::path::PathBuf::from("a.wav");
+    let b = std::path::PathBuf::from("b.wav");
+    // pediu "a" e depois "b": o resultado de "a" chega atrasado e é ignorado
+    app.explorer_ui.previewing = Some(b.clone());
+    app.explorer_preview_ready(a, Ok(Some(audio.clone())));
+    assert!(app.explorer_ui.preview_id.is_none());
+    app.explorer_preview_ready(b, Ok(Some(audio)));
+    let id = app.explorer_ui.preview_id.expect("prévia tocando");
+    {
+        let s = crate::util::lock(&app.audio.shared);
+        let t = s.trimmer_audio.as_ref().expect("canal de prévia");
+        assert!(t.playing && t.media_id == id && s.audio.contains_key(&id));
+    }
+    assert_eq!(app.project.media.len(), media_antes, "não importa");
+    app.explorer_preview_stop();
+    let s = crate::util::lock(&app.audio.shared);
+    assert!(s.trimmer_audio.is_none() && !s.audio.contains_key(&id));
+    drop(s);
+    assert!(app.explorer_ui.previewing.is_none());
+    // arquivo sem áudio só avisa
+    app.explorer_ui.previewing = Some(std::path::PathBuf::from("c.png"));
+    app.explorer_preview_ready(std::path::PathBuf::from("c.png"), Ok(None));
+    assert!(app.explorer_ui.previewing.is_none() && app.explorer_ui.preview_id.is_none());
+}
+
+#[test]
+fn previa_do_explorer_mantem_audio_apos_edicao_e_serializa_decodificacao() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_context(&ctx, None);
+    let audio = std::sync::Arc::new(crate::media::AudioData::from_interleaved(
+        48_000,
+        2,
+        vec![0.1; 9600],
+    ));
+    let a = std::path::PathBuf::from("a.wav");
+    app.explorer_ui.previewing = Some(a.clone());
+    app.explorer_preview_ready(a.clone(), Ok(Some(audio.clone())));
+    let id = app.explorer_ui.preview_id.expect("prévia tocando");
+
+    // Editar o projeto e sincronizar o snapshot não pode remover o áudio da prévia
+    app.session.changed();
+    app.sync_snapshot();
+    {
+        let s = crate::util::lock(&app.audio.shared);
+        assert!(
+            s.audio.contains_key(&id),
+            "áudio da prévia deve permanecer no mixer após sync_snapshot"
+        );
+    }
+
+    // Enquanto uma decodificação está em andamento, novos cliques guardam apenas o último pedido
+    let b = std::path::PathBuf::from("b.wav");
+    let c = std::path::PathBuf::from("c.wav");
+    app.explorer_ui.preview_decoding = true;
+    app.explorer_preview_start(b);
+    app.explorer_preview_start(c.clone());
+    assert_eq!(app.explorer_ui.preview_pending.as_ref(), Some(&c));
+    assert_eq!(app.explorer_ui.previewing.as_ref(), Some(&c));
+    assert!(app.explorer_ui.preview_decoding);
+
+    // Quando a decodificação anterior termina, o resultado antigo é descartado e o pendente é despachado
+    app.explorer_preview_ready(a, Ok(Some(audio)));
+    assert!(app.explorer_ui.preview_pending.is_none());
+    assert!(app.explorer_ui.preview_id.is_none());
+}
+
+/// Media FX: a cadeia da mídia abre pela Mídia do Projeto, vale para a
+/// mídia e não deixa cadeia vazia no projeto; mídia inexistente é recusada.
+#[test]
+fn efeitos_de_midia_abrem_e_nao_guardam_cadeia_vazia() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_context(&ctx, None);
+    let mid = new_id();
+    app.project.media.push(crate::model::MediaItem {
+        id: mid,
+        name: "clipe.mp4".into(),
+        source: crate::model::MediaSource::File {
+            path: "clipe.mp4".into(),
+        },
+        duration: None,
+        has_video: true,
+        has_audio: false,
+        width: 64,
+        height: 36,
+        fps: None,
+        info: String::new(),
+        proxy_path: None,
+    });
+    assert!(app.fx_chain_mut(FxTarget::Media(new_id())).is_none());
+    app.open_fx_target(FxTarget::Media(mid));
+    assert_eq!(app.dlg.fx_target, Some(FxTarget::Media(mid)));
+    assert!(app.dlg.fx_chooser_open, "cadeia vazia abre o seletor");
+    if let Some(c) = app.fx_chain_mut(FxTarget::Media(mid)) {
+        c.push(FxInstance::new(FxKind::Sepia));
+    }
+    assert_eq!(app.project.media_fx(mid).len(), 1);
+    if let Some(c) = app.fx_chain_mut(FxTarget::Media(mid)) {
+        c.clear();
+    }
+    let _ = ctx.run(egui::RawInput::default(), |c| app.frame_ui(c));
+    assert!(
+        app.project.media_fx.is_empty(),
+        "cadeia vazia sai do projeto"
+    );
+}
