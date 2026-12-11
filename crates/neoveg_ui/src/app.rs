@@ -7129,7 +7129,9 @@ impl App {
             .max_height(max_h)
             .show(ctx, |ui| self.dock_area(ui));
         let h = resp.response.rect.height();
-        if resp.response.dragged() && h.is_finite() && h >= 150.0 {
+        // A alça de redimensionar é um widget próprio do egui (`id.with("__resize")`);
+        // a resposta do painel nunca fica arrastada, e a altura voltava ao soltar.
+        if ctx.is_being_dragged(panel_id.with("__resize")) && h.is_finite() && h >= 150.0 {
             self.dock_height = h.clamp(160.0, 720.0);
         }
         if self.prefs.display.auto_hide_dock {
