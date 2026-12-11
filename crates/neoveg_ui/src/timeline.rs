@@ -4725,17 +4725,20 @@ impl App {
                 };
                 let lv = rec_lv
                     .unwrap_or_else(|| self.meters_hold.get(&tid).cloned().unwrap_or([0.0; 2]));
+                let with_scale = header_meter_reserve(true, h) > 14.0;
+                let meter_w = if with_scale { 12.0 } else { 10.0 };
+                let right_pad = if with_scale { 3.0 } else { 2.0 };
                 let mr = Rect::from_min_max(
-                    pos2(r.right() - 11.0, r.top() + 4.0),
-                    pos2(r.right() - 3.0, r.bottom() - 4.0),
+                    pos2(r.right() - right_pad - meter_w, r.top() + 4.0),
+                    pos2(r.right() - right_pad, r.bottom() - 4.0),
                 );
                 draw_meter_themed(&painter, mr, lv, &self.theme);
-                if header_meter_reserve(true, h) > 14.0 {
+                if with_scale {
                     // escala em dB ao lado do medidor, como no VEGAS Pro
-                    let font = FontId::monospace(7.5);
+                    let font = FontId::proportional(7.5);
                     for db in [-12.0_f32, -24.0, -36.0, -48.0] {
                         let n = ((db + 60.0) / 66.0).clamp(0.0, 1.0);
-                        let y = mr.bottom() - n * mr.height();
+                        let y = (mr.bottom() - n * mr.height()).round();
                         painter.text(
                             pos2(mr.left() - 2.0, y),
                             Align2::RIGHT_CENTER,
@@ -9738,6 +9741,155 @@ fn studio_toggle_badge(
     resp
 }
 
+/// Calcula os intervalos verticais `(y0, y1)` em pixels inteiros de cada
+/// segmento LED de baixo para cima, garantindo altura uniforme e separador
+/// escuro exato de 1 px (sem blocos fundidos ou desiguais por subpixel).
+pub(crate) fn meter_segment_geometry(top: f32, bottom: f32) -> Vec<(f32, f32)> {
+    if !top.is_finite() || !bottom.is_finite() || bottom <= top {
+        return Vec::new();
+    }
+    let inner_top = top.round() + 1.0;
+    let inner_bot = bottom.round() - 1.0;
+    let h = inner_bot - inner_top;
+    if h < 18.0 {
+        return Vec::new();
+    }
+    let (pitch, gap) = if h >= 120.0 {
+        (5.0_f32, 1.0_f32)
+    } else if h >= 48.0 {
+        (4.0_f32, 1.0_f32)
+    } else {
+        (3.0_f32, 1.0_f32)
+    };
+    let slat_h = pitch - gap;
+    let count = (((h + gap) / pitch).floor() as usize).clamp(1, 160);
+    let mut segs = Vec::with_capacity(count);
+    for i in 0..count {
+        let y1 = inner_bot - i as f32 * pitch;
+        let y0 = y1 - slat_h;
+        if y0 < inner_top - 0.5 {
+            break;
+        }
+        segs.push((y0.max(inner_top), y1));
+    }
+    segs
+}
+
+fn meter_segment_color(idx: usize, total: usize, theme: &crate::theme::ThemeColors) -> Color32 {
+    let frac = (idx as f32 + 0.5) / total.max(1) as f32;
+    let seg_db = -60.0 + frac * 66.0;
+    if seg_db >= -2.0 {
+        theme.meter_red
+    } else if seg_db >= -7.0 {
+        theme.meter_orange
+    } else if seg_db >= -14.0 {
+        theme.meter_yellow
+    } else {
+        theme.meter_green
+    }
+}
+
+/// Medidor vertical de pico em segmentos LED discretos (estilo estúdio VEGAS Pro),
+/// usando a paleta semântica do tema ativo, com suporte opcional a marcador de
+/// pico retido (`peak_hold`).
+pub fn draw_meter_channel_with_peak(
+    painter: &egui::Painter,
+    r: Rect,
+    live: f32,
+    peak_hold: f32,
+    theme: &crate::theme::ThemeColors,
+) {
+    if !r.is_finite() || r.height() < 2.0 || r.width() < 1.0 {
+        return;
+    }
+    let snapped = Rect::from_min_max(
+        pos2(r.left().round(), r.top().round()),
+        pos2(
+            r.right().round().max(r.left().round() + 1.0),
+            r.bottom().round().max(r.top().round() + 2.0),
+        ),
+    );
+    painter.rect_filled(snapped, 0.0, theme.meter_well);
+    let well_border = if theme.high_contrast {
+        theme.border
+    } else {
+        theme.border_subtle
+    };
+    if snapped.width() >= 4.0 && snapped.height() >= 6.0 {
+        painter.rect_stroke(
+            snapped,
+            0.0,
+            Stroke::new(1.0_f32, well_border),
+            StrokeKind::Inside,
+        );
+    }
+
+    let db_live = lin_to_db(live).clamp(-60.0, 6.0);
+    let n_live = if live.is_finite() && live > 1e-6 {
+        ((db_live + 60.0) / 66.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let db_peak = lin_to_db(peak_hold).clamp(-60.0, 6.0);
+    let n_peak = if peak_hold.is_finite() && peak_hold > 1e-6 {
+        ((db_peak + 60.0) / 66.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if n_live <= 0.001 && n_peak <= 0.001 {
+        return;
+    }
+
+    let inset_x = if snapped.width() >= 5.0 { 1.0 } else { 0.0 };
+    let x0 = snapped.left() + inset_x;
+    let x1 = (snapped.right() - inset_x).max(x0 + 1.0);
+    let segs = meter_segment_geometry(snapped.top(), snapped.bottom());
+    // Em medidores muito baixos (ex.: trilhas minimizadas), usa barra contínua limpa.
+    if segs.is_empty() {
+        let h = snapped.height();
+        let y_top = snapped.bottom() - n_live * h;
+        let y_yellow = snapped.bottom() - ((-14.0 + 60.0) / 66.0) * h;
+        let y_orange = snapped.bottom() - ((-7.0 + 60.0) / 66.0) * h;
+        let y_red = snapped.bottom() - ((-2.0 + 60.0) / 66.0) * h;
+        let bands = [
+            (y_top.max(y_yellow), snapped.bottom(), theme.meter_green),
+            (y_top.max(y_orange), y_yellow, theme.meter_yellow),
+            (y_top.max(y_red), y_orange, theme.meter_orange),
+            (y_top, y_red, theme.meter_red),
+        ];
+        for (b_top, b_bot, col) in bands {
+            if b_bot > b_top + 0.25 {
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(x0, b_top), pos2(x1, b_bot)),
+                    0.0,
+                    col,
+                );
+            }
+        }
+        return;
+    }
+
+    let total = segs.len();
+    let active_segs = (n_live * total as f32).round() as usize;
+    for (i, &(y0, y1)) in segs.iter().enumerate().take(active_segs.min(total)) {
+        let col = meter_segment_color(i, total, theme);
+        painter.rect_filled(Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), 0.0, col);
+    }
+
+    // Marcador de pico retido (um segmento LED iluminado acima do nível atual).
+    if n_peak > n_live + 0.005 {
+        let pk_idx = ((n_peak * total as f32).ceil() as usize)
+            .saturating_sub(1)
+            .min(total.saturating_sub(1));
+        if pk_idx >= active_segs {
+            if let Some(&(y0, y1)) = segs.get(pk_idx) {
+                let col = meter_segment_color(pk_idx, total, theme);
+                painter.rect_filled(Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), 0.0, col);
+            }
+        }
+    }
+}
+
 /// Medidor vertical de pico em segmentos LED discretos (estilo estúdio VEGAS Pro),
 /// usando a paleta semântica do tema ativo.
 pub fn draw_meter_channel_themed(
@@ -9746,62 +9898,7 @@ pub fn draw_meter_channel_themed(
     v: f32,
     theme: &crate::theme::ThemeColors,
 ) {
-    painter.rect_filled(r, 1.0, theme.meter_well);
-    let db = lin_to_db(v).clamp(-60.0, 6.0);
-    let n = ((db + 60.0) / 66.0).clamp(0.0, 1.0);
-    if n <= 0.001 || r.height() < 2.0 || r.width() < 1.0 {
-        return;
-    }
-    let h = r.height();
-    // Em medidores muito baixos (ex.: trilhas minimizadas), usa barra contínua limpa.
-    if h < 18.0 {
-        let y_top = r.bottom() - n * h;
-        let y_yellow = r.bottom() - ((-12.0 + 60.0) / 66.0) * h;
-        let y_red = r.bottom() - ((-2.0 + 60.0) / 66.0) * h;
-        let bands = [
-            (y_top.max(y_yellow), r.bottom(), theme.meter_green),
-            (y_top.max(y_red), y_yellow, theme.meter_yellow),
-            (y_top, y_red, theme.meter_red),
-        ];
-        for (b_top, b_bot, col) in bands {
-            if b_bot > b_top + 0.25 {
-                painter.rect_filled(
-                    Rect::from_min_max(pos2(r.left(), b_top), pos2(r.right(), b_bot)),
-                    0.0,
-                    col,
-                );
-            }
-        }
-        return;
-    }
-    let segments = ((h / 4.2).round() as usize).clamp(8, 34);
-    let active_segs = (n * segments as f32).round() as usize;
-    let seg_h = h / segments as f32;
-    let gap = if seg_h >= 3.5 { 1.0 } else { 0.6 };
-    let inset_x = if r.width() >= 5.0 { 0.5 } else { 0.0 };
-    for i in 0..active_segs.min(segments) {
-        let frac = (i as f32 + 0.5) / segments as f32;
-        let seg_db = -60.0 + frac * 66.0;
-        let col = if seg_db >= -2.0 {
-            theme.meter_red
-        } else if seg_db >= -7.0 {
-            theme.meter_orange
-        } else if seg_db >= -14.0 {
-            theme.meter_yellow
-        } else {
-            theme.meter_green
-        };
-        let y1 = r.bottom() - i as f32 * seg_h;
-        let y0 = (y1 - (seg_h - gap).max(1.0)).max(r.top());
-        painter.rect_filled(
-            Rect::from_min_max(
-                pos2(r.left() + inset_x, y0),
-                pos2((r.right() - inset_x).max(r.left() + inset_x + 0.5), y1),
-            ),
-            0.0,
-            col,
-        );
-    }
+    draw_meter_channel_with_peak(painter, r, v, v, theme);
 }
 
 pub fn draw_meter_themed(
@@ -9810,13 +9907,20 @@ pub fn draw_meter_themed(
     lv: [f32; 2],
     theme: &crate::theme::ThemeColors,
 ) {
-    painter.rect_filled(r, 1.0, theme.meter_well);
-    let w = ((r.width() - 1.0) * 0.5).max(1.0);
-    for (i, v) in lv.iter().enumerate() {
-        let x0 = r.left() + i as f32 * (w + 1.0);
-        let ch_r = Rect::from_min_max(pos2(x0, r.top()), pos2((x0 + w).min(r.right()), r.bottom()));
-        draw_meter_channel_themed(painter, ch_r, *v, theme);
+    if !r.is_finite() || r.width() < 2.0 || r.height() < 2.0 {
+        return;
     }
+    let gap = if r.width() >= 14.0 { 2.0 } else { 1.0 };
+    let w = ((r.width() - gap) * 0.5).floor().max(1.0);
+    let left_x = r.left().round();
+    let right_x = left_x + w + gap;
+    let ch_l = Rect::from_min_max(pos2(left_x, r.top()), pos2(left_x + w, r.bottom()));
+    let ch_r = Rect::from_min_max(
+        pos2(right_x, r.top()),
+        pos2((right_x + w).min(r.right().round()), r.bottom()),
+    );
+    draw_meter_channel_themed(painter, ch_l, lv[0], theme);
+    draw_meter_channel_themed(painter, ch_r, lv[1], theme);
 }
 
 /// Faixa de renderização guardada para não recalcular a cada quadro.
@@ -10770,7 +10874,7 @@ fn header_meter_reserve(audio: bool, h: f32) -> f32 {
 
 #[cfg(test)]
 mod header_meter_tests {
-    use super::header_meter_reserve;
+    use super::{header_meter_reserve, meter_segment_geometry};
 
     #[test]
     fn escala_do_medidor_so_no_audio_alto() {
@@ -10778,6 +10882,37 @@ mod header_meter_tests {
         assert_eq!(header_meter_reserve(true, 40.0), 14.0);
         assert_eq!(header_meter_reserve(false, 120.0), 14.0);
         assert_eq!(header_meter_reserve(true, f32::NAN), 14.0);
+    }
+
+    #[test]
+    fn segmentos_led_tem_altura_uniforme_e_espacamento_inteiro() {
+        for (top, bottom) in [(10.3_f32, 230.7), (0.0, 90.0), (5.0, 42.0), (0.0, 420.0)] {
+            let segs = meter_segment_geometry(top, bottom);
+            assert!(
+                segs.len() >= 8,
+                "altura {} deve gerar segmentos LED",
+                bottom - top
+            );
+            let first_h = segs[0].1 - segs[0].0;
+            for w in segs.windows(2) {
+                let h0 = w[0].1 - w[0].0;
+                let h1 = w[1].1 - w[1].0;
+                assert!(
+                    (h0 - first_h).abs() < 1e-4,
+                    "altura desigual: {h0} vs {first_h}"
+                );
+                assert!(
+                    (h1 - first_h).abs() < 1e-4,
+                    "altura desigual: {h1} vs {first_h}"
+                );
+                // Separador escuro exato de 1 px entre segmentos adjacentes.
+                let gap = w[0].0 - w[1].1;
+                assert!((gap - 1.0).abs() < 1e-4, "gap inesperado: {gap}");
+            }
+        }
+        assert!(meter_segment_geometry(f32::NAN, 100.0).is_empty());
+        assert!(meter_segment_geometry(100.0, 100.0).is_empty());
+        assert!(meter_segment_geometry(10.0, 22.0).is_empty());
     }
 }
 
