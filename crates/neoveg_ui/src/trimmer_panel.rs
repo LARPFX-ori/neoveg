@@ -1717,7 +1717,16 @@ impl App {
     }
 
     fn trimmer_body_ui(&mut self, ui: &mut egui::Ui, lang: Language, hover_media_drag: bool) {
-        self.trimmer_history_row(ui, lang);
+        let tb_bg = self.theme.toolbar_bg;
+        let tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(tb_bg)
+            .inner_margin(egui::Margin::symmetric(4, 2))
+            .stroke(Stroke::new(1.0_f32, tb_border))
+            .show(ui, |ui| {
+                self.trimmer_history_row(ui, lang);
+            });
+        ui.add_space(2.0);
 
         let Some(media_id) = self.trimmer.media_id else {
             ui.separator();

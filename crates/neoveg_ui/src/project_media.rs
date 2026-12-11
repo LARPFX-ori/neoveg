@@ -378,8 +378,16 @@ impl App {
 
     pub(crate) fn project_media_ui(&mut self, ui: &mut egui::Ui) {
         self.sanitize_media_panel_selection();
-        self.draw_media_toolbar(ui);
-        ui.separator();
+        let tb_bg = self.theme.toolbar_bg;
+        let tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(tb_bg)
+            .inner_margin(egui::Margin::symmetric(4, 3))
+            .stroke(egui::Stroke::new(1.0_f32, tb_border))
+            .show(ui, |ui| {
+                self.draw_media_toolbar(ui);
+            });
+        ui.add_space(2.0);
         self.draw_smart_bin_editor(ui);
 
         let visible_w = (ui.clip_rect().right() - ui.cursor().left())

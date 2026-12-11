@@ -1401,10 +1401,21 @@ impl App {
         let (info_rect, info_resp) =
             ui.allocate_exact_size(vec2(avail.width().max(80.0), info_h), Sense::hover());
         let ip = ui.painter_at(info_rect);
+        ip.rect_filled(info_rect, 0.0, self.theme.menu_bg);
+        ip.hline(
+            info_rect.left()..=info_rect.right(),
+            info_rect.top() + 0.5,
+            Stroke::new(1.0_f32, self.theme.border_subtle),
+        );
         let fg = self.theme.text_muted;
         // Aviso visual do VEGAS Pro (v9–v23, manual p. 51 / p. 197):
-        // destaca a linha de Exibição em vermelho quando há redimensionamento
-        // em relação à resolução do projeto ou da prévia.
+        // destaca a linha de Prévia/Exibição em tom de alerta quando há
+        // redimensionamento em relação à resolução do projeto.
+        let prev_fg = if prev_scaled {
+            self.theme.offline_fg
+        } else {
+            fg
+        };
         let disp_fg = if disp_scaled || prev_scaled {
             self.theme.offline_fg
         } else {
@@ -1456,7 +1467,7 @@ impl App {
                     egui::Align2::LEFT_TOP,
                     format!("{pw_s}×{ph_s}; {fps_s}"),
                     font.clone(),
-                    fg,
+                    prev_fg,
                 );
 
                 let right_disp = match shown_fps {
@@ -1520,7 +1531,7 @@ impl App {
                         &[("w", &pw_s), ("h", &ph_s), ("fps", &fps_s)],
                     ),
                     font.clone(),
-                    fg,
+                    prev_fg,
                 );
                 ip.text(
                     pos2(info_rect.right() - 2.0, y1),
@@ -2623,103 +2634,114 @@ impl App {
         let mut pending_open_proj: Option<PathBuf> = None;
 
         // Barra superior: Voltar, Avançar, Acima, Favorito ★, Árvore, Lista/Detalhes e Filtro (p. 45)
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if ui
-                .add_enabled(
-                    !self.explorer_ui.back_stack.is_empty(),
-                    egui::Button::new("◀").small(),
-                )
-                .on_hover_text(tr(lang, "Voltar pasta anterior"))
-                .clicked()
-            {
-                let mut cur = self.explorer_dir.clone();
-                if self.explorer_ui.go_back(&mut cur) {
-                    self.explorer_dir = cur;
-                }
-            }
-            if ui
-                .add_enabled(
-                    !self.explorer_ui.forward_stack.is_empty(),
-                    egui::Button::new("▶").small(),
-                )
-                .on_hover_text(tr(lang, "Avançar pasta"))
-                .clicked()
-            {
-                let mut cur = self.explorer_dir.clone();
-                if self.explorer_ui.go_forward(&mut cur) {
-                    self.explorer_dir = cur;
-                }
-            }
-            if icons::small_icon_button(ui, Icon::FolderUp, None, false, &self.theme)
-                .on_hover_text(tr(lang, "Pasta acima"))
-                .clicked()
-            {
-                if let Some(p) = self.explorer_dir.parent() {
-                    pending_nav = Some(p.to_path_buf());
-                }
-            }
-            if ui
-                .small_button("↻")
-                .on_hover_text(tr(lang, "Atualizar lista de arquivos"))
-                .clicked()
-            {
-                ui.ctx().request_repaint();
-            }
-            let is_fav = self
-                .explorer_ui
-                .favorites
-                .iter()
-                .any(|p| p == &self.explorer_dir);
-            if ui
-                .selectable_label(is_fav, if is_fav { "★" } else { "☆" })
-                .on_hover_text(tr(lang, "Adicionar ou remover pasta atual dos favoritos"))
-                .clicked()
-            {
-                let cur = self.explorer_dir.clone();
-                self.explorer_ui.toggle_favorite(&cur);
-            }
-            if ui
-                .selectable_label(self.explorer_ui.show_tree, tr(lang, "Árvore"))
-                .on_hover_text(tr(lang, "Mostrar/ocultar árvore de pastas e favoritos"))
-                .clicked()
-            {
-                self.explorer_ui.show_tree = !self.explorer_ui.show_tree;
-            }
-            for (mode, icon, lbl) in [
-                (ExplorerViewMode::List, Icon::ViewList, tr(lang, "Lista")),
-                (
-                    ExplorerViewMode::Details,
-                    Icon::ViewDetails,
-                    tr(lang, "Detalhes"),
-                ),
-                (
-                    ExplorerViewMode::Thumbnails,
-                    Icon::ViewThumbnails,
-                    tr(lang, "Miniaturas"),
-                ),
-            ] {
-                if icons::small_icon_button(
-                    ui,
-                    icon,
-                    Some(lbl),
-                    self.explorer_ui.view_mode == mode,
-                    &self.theme,
-                )
-                .on_hover_text(lbl)
-                .clicked()
-                {
-                    self.explorer_ui.view_mode = mode;
-                    self.explorer_ui.details_view = mode == ExplorerViewMode::Details;
-                }
-            }
-            ui.separator();
-            ui.label(tr(lang, "Filtro:"));
-            ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).desired_width(96.0));
-            if !self.explorer_filter.is_empty() && ui.small_button("×").clicked() {
-                self.explorer_filter.clear();
-            }
-        });
+        let exp_tb_bg = self.theme.toolbar_bg;
+        let exp_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(exp_tb_bg)
+            .inner_margin(egui::Margin::symmetric(4, 3))
+            .stroke(Stroke::new(1.0_f32, exp_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if ui
+                        .add_enabled(
+                            !self.explorer_ui.back_stack.is_empty(),
+                            egui::Button::new("◀").small(),
+                        )
+                        .on_hover_text(tr(lang, "Voltar pasta anterior"))
+                        .clicked()
+                    {
+                        let mut cur = self.explorer_dir.clone();
+                        if self.explorer_ui.go_back(&mut cur) {
+                            self.explorer_dir = cur;
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.explorer_ui.forward_stack.is_empty(),
+                            egui::Button::new("▶").small(),
+                        )
+                        .on_hover_text(tr(lang, "Avançar pasta"))
+                        .clicked()
+                    {
+                        let mut cur = self.explorer_dir.clone();
+                        if self.explorer_ui.go_forward(&mut cur) {
+                            self.explorer_dir = cur;
+                        }
+                    }
+                    if icons::small_icon_button(ui, Icon::FolderUp, None, false, &self.theme)
+                        .on_hover_text(tr(lang, "Pasta acima"))
+                        .clicked()
+                    {
+                        if let Some(p) = self.explorer_dir.parent() {
+                            pending_nav = Some(p.to_path_buf());
+                        }
+                    }
+                    if ui
+                        .small_button("↻")
+                        .on_hover_text(tr(lang, "Atualizar lista de arquivos"))
+                        .clicked()
+                    {
+                        ui.ctx().request_repaint();
+                    }
+                    let is_fav = self
+                        .explorer_ui
+                        .favorites
+                        .iter()
+                        .any(|p| p == &self.explorer_dir);
+                    if ui
+                        .selectable_label(is_fav, if is_fav { "★" } else { "☆" })
+                        .on_hover_text(tr(lang, "Adicionar ou remover pasta atual dos favoritos"))
+                        .clicked()
+                    {
+                        let cur = self.explorer_dir.clone();
+                        self.explorer_ui.toggle_favorite(&cur);
+                    }
+                    if ui
+                        .selectable_label(self.explorer_ui.show_tree, tr(lang, "Árvore"))
+                        .on_hover_text(tr(lang, "Mostrar/ocultar árvore de pastas e favoritos"))
+                        .clicked()
+                    {
+                        self.explorer_ui.show_tree = !self.explorer_ui.show_tree;
+                    }
+                    for (mode, icon, lbl) in [
+                        (ExplorerViewMode::List, Icon::ViewList, tr(lang, "Lista")),
+                        (
+                            ExplorerViewMode::Details,
+                            Icon::ViewDetails,
+                            tr(lang, "Detalhes"),
+                        ),
+                        (
+                            ExplorerViewMode::Thumbnails,
+                            Icon::ViewThumbnails,
+                            tr(lang, "Miniaturas"),
+                        ),
+                    ] {
+                        if icons::small_icon_button(
+                            ui,
+                            icon,
+                            Some(lbl),
+                            self.explorer_ui.view_mode == mode,
+                            &self.theme,
+                        )
+                        .on_hover_text(lbl)
+                        .clicked()
+                        {
+                            self.explorer_ui.view_mode = mode;
+                            self.explorer_ui.details_view = mode == ExplorerViewMode::Details;
+                        }
+                    }
+                    ui.separator();
+                    ui.label(tr(lang, "Filtro:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.explorer_filter).desired_width(96.0),
+                    );
+                    if !self.explorer_filter.is_empty() && ui.small_button("×").clicked() {
+                        self.explorer_filter.clear();
+                    }
+                });
+            });
+        ui.add_space(2.0);
 
         // Barra de endereço clicável em migalhas (breadcrumbs) em moldura escura (VEGAS Pro)
         egui::Frame::NONE
@@ -3421,39 +3443,50 @@ impl App {
     /// evento aplica; clique duplo aplica aos eventos selecionados.
     fn transitions_tab(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang();
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.transitions_ui.search)
-                    .hint_text(tr(lang, "Buscar plug-ins"))
-                    .desired_width(200.0),
-            );
-            ui.separator();
-            let st = &mut self.transitions_ui;
-            if ui
-                .selectable_label(st.cat.is_none() && !st.favorites_only, tr(lang, "Todos"))
-                .clicked()
-            {
-                st.cat = None;
-                st.favorites_only = false;
-            }
-            for c in TransitionCategory::ALL {
-                if ui
-                    .selectable_label(st.cat == Some(c) && !st.favorites_only, c.name_in(lang))
-                    .clicked()
-                {
-                    st.cat = Some(c);
-                    st.favorites_only = false;
-                }
-            }
-            if ui
-                .selectable_label(st.favorites_only, format!("★ {}", tr(lang, "Favoritos")))
-                .clicked()
-            {
-                st.cat = None;
-                st.favorites_only = true;
-            }
-        });
-        ui.separator();
+        let tb_bg = self.theme.toolbar_bg;
+        let tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.transitions_ui.search)
+                            .hint_text(tr(lang, "Buscar plug-ins"))
+                            .desired_width(200.0),
+                    );
+                    ui.separator();
+                    let st = &mut self.transitions_ui;
+                    if ui
+                        .selectable_label(st.cat.is_none() && !st.favorites_only, tr(lang, "Todos"))
+                        .clicked()
+                    {
+                        st.cat = None;
+                        st.favorites_only = false;
+                    }
+                    for c in TransitionCategory::ALL {
+                        if ui
+                            .selectable_label(
+                                st.cat == Some(c) && !st.favorites_only,
+                                c.name_in(lang),
+                            )
+                            .clicked()
+                        {
+                            st.cat = Some(c);
+                            st.favorites_only = false;
+                        }
+                    }
+                    if ui
+                        .selectable_label(st.favorites_only, format!("★ {}", tr(lang, "Favoritos")))
+                        .clicked()
+                    {
+                        st.cat = None;
+                        st.favorites_only = true;
+                    }
+                });
+            });
+        ui.add_space(2.0);
 
         let q = self.transitions_ui.search.trim().to_lowercase();
         let favs = self.prefs.fx_favorites.clone();
