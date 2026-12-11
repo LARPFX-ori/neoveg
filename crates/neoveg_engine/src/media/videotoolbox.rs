@@ -955,6 +955,7 @@ mod macos_impl {
             video,
             audio,
             audio_truncated,
+            warning: None,
         })
     }
 }

@@ -701,16 +701,22 @@ mod linux_impl {
             fps: tr.fps.unwrap_or(FrameRate::FPS_30),
             samples,
         };
+        // Valida a decodificação real do primeiro quadro antes de aceitar VA-API;
+        // se o driver rejeitar o bitstream, recua imediatamente para o fallback Rust.
+        reader
+            .decode_at(Ticks::ZERO)
+            .context("quadro inicial rejeitado pelo driver VA-API")?;
         // Áudio é aproveitado do decodificador fallback em Rust puro quando presente.
-        let (audio, audio_truncated) = crate::media::fallback::open_media(path)
-            .map(|fb| (fb.audio, fb.audio_truncated))
-            .unwrap_or((None, false));
+        let (audio, audio_truncated, audio_warn) = crate::media::fallback::open_media(path)
+            .map(|fb| (fb.audio, fb.audio_truncated, fb.warning))
+            .unwrap_or((None, false, None));
         Ok(SystemLoaded {
             backend: "Linux VA-API",
             duration: idx.duration,
             video: Some(Arc::new(reader)),
             audio,
             audio_truncated,
+            warning: audio_warn,
         })
     }
 }
