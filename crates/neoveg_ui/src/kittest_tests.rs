@@ -3825,6 +3825,67 @@ fn kittest_altura_do_dock_segue_o_layout() {
     );
 }
 
+/// Arrastar o divisor entre o dock e a timeline muda `dock_height` e o novo
+/// tamanho fica depois de soltar (antes o painel voltava ao tamanho antigo).
+#[test]
+fn kittest_arrastar_divisor_do_dock_mantem_a_altura() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1366.0, 768.0))
+        .build_eframe(build_ready_app);
+    harness.run_steps(3);
+    let id = ["dock_top", "dock_bot"]
+        .map(egui::Id::new)
+        .into_iter()
+        .find(|id| egui::containers::panel::PanelState::load(&harness.ctx, *id).is_some())
+        .expect("painel do dock");
+    let rect = |h: &Harness<'_, App>| {
+        egui::containers::panel::PanelState::load(&h.ctx, id)
+            .map(|s| s.rect)
+            .expect("estado do painel do dock")
+    };
+    let before = harness.state().dock_height;
+    let r0 = rect(&harness);
+    let top = id == egui::Id::new("dock_top");
+    let edge = if top { r0.bottom() } else { r0.top() };
+    let p0 = egui::pos2(r0.center().x, edge);
+    // Diminui o dock em 150 px, dando a área à timeline.
+    let p1 = egui::pos2(p0.x, if top { edge - 150.0 } else { edge + 150.0 });
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(p0));
+    harness.run_steps(1);
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: p0,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(1);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(p1));
+    harness.run_steps(2);
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: p1,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(3);
+    let after = harness.state().dock_height;
+    let h = rect(&harness).height();
+    assert!(
+        after < before - 100.0,
+        "dock_height não mudou: {before} -> {after}"
+    );
+    assert!(
+        (h - after).abs() < 2.0,
+        "o painel voltou ao tamanho antigo: {h} vs {after}"
+    );
+}
+
 #[test]
 fn escopos_cabem_inteiros_na_altura_do_dock() {
     use crate::panels::fit_scope_image;
