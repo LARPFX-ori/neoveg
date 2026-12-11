@@ -3570,5 +3570,8 @@
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 qps)",
   "SMPTE 30 (30 qps)": "SMPTE 30 (30 qps)",
   "Efeitos de mídia...": "Efeitos de mídia...",
-  "Efeitos de mídia — {name}": "Efeitos de mídia — {name}"
+  "Efeitos de mídia — {name}": "Efeitos de mídia — {name}",
+  "Sincronizar eventos pelo áudio": "Sincronizar eventos pelo áudio",
+  "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).",
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência."
 }

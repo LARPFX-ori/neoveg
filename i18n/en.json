@@ -3570,5 +3570,8 @@
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
   "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
   "Efeitos de mídia...": "Media FX...",
-  "Efeitos de mídia — {name}": "Media FX — {name}"
+  "Efeitos de mídia — {name}": "Media FX — {name}",
+  "Sincronizar eventos pelo áudio": "Synchronize Events by Audio",
+  "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Select two or more audio events (the one on the topmost track is the reference).",
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} event(s) synchronized by audio; {k} without a match."
 }

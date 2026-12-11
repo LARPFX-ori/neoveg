@@ -3570,5 +3570,8 @@
   "SMPTE EBU (25 qps)": "SMPTE EBU (25 fps)",
   "SMPTE 30 (30 qps)": "SMPTE 30 (30 fps)",
   "Efeitos de mídia...": "メディア FX...",
-  "Efeitos de mídia — {name}": "メディア FX — {name}"
+  "Efeitos de mídia — {name}": "メディア FX — {name}",
+  "Sincronizar eventos pelo áudio": "オーディオでイベントを同期",
+  "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "2 つ以上のオーディオ イベントを選択してください (最上位トラックのものが基準)。",
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} 件のイベントをオーディオで同期しました。一致なし: {k} 件。"
 }

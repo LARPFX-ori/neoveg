@@ -3570,5 +3570,8 @@
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
   "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
   "Efeitos de mídia...": "媒体效果...",
-  "Efeitos de mídia — {name}": "媒体效果 — {name}"
+  "Efeitos de mídia — {name}": "媒体效果 — {name}",
+  "Sincronizar eventos pelo áudio": "按音频同步事件",
+  "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "请选择两个或更多音频事件（最上方轨道的事件为参考）。",
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "已按音频同步 {m} 个事件；{k} 个未找到匹配。"
 }
