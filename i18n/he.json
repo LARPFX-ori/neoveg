@@ -3591,5 +3591,19 @@
   "★ Favoritos": "★ Favorites",
   "＋ Barramento": "+ Bus",
   "＋ Marcador no Cursor": "+ Marker at Cursor",
-  "＋ Áudio": "+ Audio"
+  "＋ Áudio": "+ Audio",
+  "Ativa": "פעיל",
+  "Atualizar tudo": "עדכן הכל",
+  "Catálogo (Loja)": "קטלוג (חנות)",
+  "Desativada": "מושבת",
+  "Extensão instalada: {name}": "התוסף הותקן: {name}",
+  "Extensões Neoveg": "תוספי Neoveg",
+  "Gerenciador de Extensões e Scripts...": "מנהל תוספים וסקריפטים...",
+  "Gerenciar": "ניהול",
+  "Instalar arquivo (.cs / .dll)...": "התקן קובץ (.cs / .dll)...",
+  "Local / Fábrica": "מקומי / מובנה",
+  "Loja": "חנות",
+  "Script instalado: {name}": "הסקריפט הותקן: {name}",
+  "Scripts Neoveg": "סקריפטים של Neoveg",
+  "Todos os tipos": "כל הסוגים"
 }

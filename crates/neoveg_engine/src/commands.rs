@@ -531,6 +531,8 @@ pub enum UiAction {
     BuildProxySelected,
     PrerenderRegion,
     RunScriptDialog,
+    /// Abre o Gerenciador de Extensões e Scripts (Loja + Extensões + Scripts).
+    OpenExtensionManager,
     OpenIntegrationsDialog,
     SendToExternalApp(crate::integrations::ExternalApp),
     BlenderRenderSceneDialog,
@@ -3710,6 +3712,15 @@ pub static COMMANDS: &[CommandDef] = &[
         needs_ui: true,
         enabled: ui_enabled,
         run: |_s, h| ui_action(UiAction::RunScriptDialog, h),
+    },
+    CommandDef {
+        id: "tools.extension_manager",
+        label: "Gerenciador de Extensões e Scripts...",
+        menu_path: "Ferramentas/Gerenciador de Extensões e Scripts...",
+        default_shortcut: None,
+        needs_ui: true,
+        enabled: ui_enabled,
+        run: |_s, h| ui_action(UiAction::OpenExtensionManager, h),
     },
     CommandDef {
         id: "tools.integrations",

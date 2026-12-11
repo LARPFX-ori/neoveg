@@ -608,6 +608,13 @@ impl App {
             }
         }
         ui.separator();
+        if ui
+            .button(tr(lang, "Gerenciador de Extensões e Scripts..."))
+            .clicked()
+        {
+            self.open_extension_manager(crate::store_panel::ManagerTab::Scripts);
+            ui.close_menu();
+        }
         if ui.button(tr(lang, "Abrir pasta de scripts")).clicked() {
             let _ = std::fs::create_dir_all(&dir);
             if let Err(e) = crate::crash_report::open_folder(&dir) {
@@ -636,20 +643,41 @@ impl App {
         let session = self.session.clone();
         let ctx = ctx.clone();
         let worker_state = state.clone();
+        let disabled: HashSet<String> = self
+            .prefs
+            .disabled_extensions
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
         let spawned = crate::util::spawn("extensions-load", move || {
             let state = worker_state;
-            let mut files = neoveg_scripting::find_extension_files(&[Self::extensions_dir()]);
+            let is_disabled = |id: &str| disabled.contains(&id.to_ascii_lowercase());
+            let mut files: Vec<PathBuf> =
+                neoveg_scripting::find_extension_files(&[Self::extensions_dir()])
+                    .into_iter()
+                    .filter(|p| {
+                        let stem = p
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        !is_disabled(&stem)
+                    })
+                    .collect();
             // extensões em código-fonte: as que vêm com o Neoveg (subpastas com
             // extensao.json) e as instaladas pela loja; compiladas com cache
             let mut sources: Vec<(String, String, PathBuf)> =
                 neoveg_scripting::find_source_extensions(&Self::extensions_dir())
                     .into_iter()
+                    .filter(|(id, _)| !is_disabled(id))
                     .map(|(id, m)| (id.clone(), id, m))
                     .collect();
             sources.extend(
                 neoveg_engine::store::list_installed()
                     .into_iter()
-                    .filter(|p| p.package.tipo == neoveg_engine::store::PackageKind::Extension)
+                    .filter(|p| {
+                        p.package.tipo == neoveg_engine::store::PackageKind::Extension
+                            && !is_disabled(&p.package.id)
+                    })
                     .map(|p| (p.package.id.clone(), p.package.nome.clone(), p.entry_path())),
             );
             let mut build_errors = Vec::new();
@@ -752,6 +780,13 @@ impl App {
                 .on_hover_text(errors.join("\n"));
         }
         ui.separator();
+        if ui
+            .button(tr(lang, "Gerenciador de Extensões e Scripts..."))
+            .clicked()
+        {
+            self.open_extension_manager(crate::store_panel::ManagerTab::Extensions);
+            ui.close_menu();
+        }
         if ui.button(tr(lang, "Recarregar extensões")).clicked() {
             self.start_extensions_load(ui.ctx());
             ui.close_menu();
@@ -4166,6 +4201,9 @@ impl App {
             UiAction::BuildProxySelected => self.build_proxy_selected(),
             UiAction::PrerenderRegion => self.prerender_region(),
             UiAction::RunScriptDialog => self.run_script_dialog(),
+            UiAction::OpenExtensionManager => {
+                self.open_extension_manager(crate::store_panel::ManagerTab::Extensions);
+            }
             UiAction::OpenIntegrationsDialog => self.open_integrations_dialog(),
             UiAction::SendToExternalApp(ext_app) => self.send_to_external_app(ext_app, None, None),
             UiAction::BlenderRenderSceneDialog => self.blender_render_scene_dialog(),
@@ -5206,6 +5244,7 @@ impl App {
                 });
                 ui.separator();
                 self.cmd_menu_btn(ui, "tools.run_script");
+                self.cmd_menu_btn(ui, "tools.extension_manager");
                 ui.menu_button(tr(lang, "Scripts"), |ui| self.scripts_menu(ui));
                 ui.menu_button(tr(lang, "Extensões"), |ui| self.extensions_menu(ui));
                 ui.separator();

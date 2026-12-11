@@ -3591,5 +3591,19 @@
   "★ Favoritos": "★ Favorites",
   "＋ Barramento": "+ Bus",
   "＋ Marcador no Cursor": "+ Marker at Cursor",
-  "＋ Áudio": "+ Audio"
+  "＋ Áudio": "+ Audio",
+  "Ativa": "مفعلة",
+  "Atualizar tudo": "تحديث الكل",
+  "Catálogo (Loja)": "الكتالوج (المتجر)",
+  "Desativada": "معطلة",
+  "Extensão instalada: {name}": "تم تثبيت الإضافة: {name}",
+  "Extensões Neoveg": "إضافات Neoveg",
+  "Gerenciador de Extensões e Scripts...": "مدير الإضافات والسكربتات...",
+  "Gerenciar": "إدارة",
+  "Instalar arquivo (.cs / .dll)...": "تثبيت ملف (.cs / .dll)...",
+  "Local / Fábrica": "محلي / مدمج",
+  "Loja": "المتجر",
+  "Script instalado: {name}": "تم تثبيت السكربت: {name}",
+  "Scripts Neoveg": "سكربتات Neoveg",
+  "Todos os tipos": "جميع الأنواع"
 }

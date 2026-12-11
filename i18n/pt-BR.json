@@ -3591,5 +3591,19 @@
   "★ Favoritos": "★ Favoritos",
   "＋ Barramento": "＋ Barramento",
   "＋ Marcador no Cursor": "＋ Marcador no Cursor",
-  "＋ Áudio": "＋ Áudio"
+  "＋ Áudio": "＋ Áudio",
+  "Ativa": "Ativa",
+  "Atualizar tudo": "Atualizar tudo",
+  "Catálogo (Loja)": "Catálogo (Loja)",
+  "Desativada": "Desativada",
+  "Extensão instalada: {name}": "Extensão instalada: {name}",
+  "Extensões Neoveg": "Extensões Neoveg",
+  "Gerenciador de Extensões e Scripts...": "Gerenciador de Extensões e Scripts...",
+  "Gerenciar": "Gerenciar",
+  "Instalar arquivo (.cs / .dll)...": "Instalar arquivo (.cs / .dll)...",
+  "Local / Fábrica": "Local / Fábrica",
+  "Loja": "Loja",
+  "Script instalado: {name}": "Script instalado: {name}",
+  "Scripts Neoveg": "Scripts Neoveg",
+  "Todos os tipos": "Todos os tipos"
 }
