@@ -765,7 +765,7 @@ impl NeovegTileBehavior<'_> {
         self.render_pane_body(&mut content_ui, pane);
 
         ui.painter()
-            .rect_filled(strip_rect, 0.0, self.app.theme.extreme_bg);
+            .rect_filled(strip_rect, 0.0, self.app.theme.tab_bar_bg);
         ui.painter().hline(
             (outer_rect.left() + 1.0)..=(outer_rect.right() - 1.0),
             strip_rect.top(),
@@ -860,11 +860,7 @@ impl NeovegTileBehavior<'_> {
                             let bg = if trimmer_drop_hover {
                                 th.accent.gamma_multiply(0.32)
                             } else if active {
-                                if th.high_contrast {
-                                    th.selection_bg
-                                } else {
-                                    th.panel_fill
-                                }
+                                th.tab_active_bg
                             } else if resp.hovered() {
                                 th.widget_hover_bg
                             } else if !th.high_contrast
@@ -963,22 +959,22 @@ impl NeovegTileBehavior<'_> {
                                         }
                                     }
                                     neoveg_common::LayoutType::Magix => {
-                                        // VEGAS Pro 14–22: aba ativa plana com linha clara no topo
+                                        // VEGAS Pro 14–22: aba ativa plana com sublinhado nítido na base
                                         if active {
                                             ui.painter().hline(
-                                                r.left()..=r.right(),
-                                                r.top() + 1.0,
+                                                (r.left() + 3.0)..=(r.right() - 3.0),
+                                                r.bottom() - 1.0,
                                                 Stroke::new(2.0_f32, th.text_primary),
                                             );
                                             ui.painter().vline(
                                                 r.left() + 0.5,
                                                 r.top()..=r.bottom(),
-                                                Stroke::new(1.0_f32, th.border.gamma_multiply(0.7)),
+                                                Stroke::new(1.0_f32, th.border_subtle),
                                             );
                                             ui.painter().vline(
                                                 r.right() - 0.5,
                                                 r.top()..=r.bottom(),
-                                                Stroke::new(1.0_f32, th.border.gamma_multiply(0.7)),
+                                                Stroke::new(1.0_f32, th.border_subtle),
                                             );
                                         }
                                     }
@@ -1253,7 +1249,7 @@ impl Behavior<DockPane> for NeovegTileBehavior<'_> {
     }
 
     fn tab_bar_color(&self, _visuals: &egui::Visuals) -> Color32 {
-        self.app.theme.panel_fill
+        self.app.theme.tab_bar_bg
     }
 
     fn tab_bg_color(
@@ -1264,9 +1260,9 @@ impl Behavior<DockPane> for NeovegTileBehavior<'_> {
         state: &TabState,
     ) -> Color32 {
         if state.active {
-            self.app.theme.selection_bg
+            self.app.theme.tab_active_bg
         } else {
-            self.app.theme.widget_bg
+            Color32::TRANSPARENT
         }
     }
 
@@ -1277,14 +1273,20 @@ impl Behavior<DockPane> for NeovegTileBehavior<'_> {
         _tile_id: TileId,
         state: &TabState,
     ) -> Stroke {
-        Stroke::new(
-            1.0_f32,
-            if state.active {
-                self.app.theme.accent
-            } else {
-                self.app.theme.border
-            },
-        )
+        if self.app.theme.high_contrast {
+            Stroke::new(
+                1.5_f32,
+                if state.active {
+                    self.app.theme.accent
+                } else {
+                    self.app.theme.border
+                },
+            )
+        } else if state.active {
+            Stroke::new(1.0_f32, self.app.theme.border_subtle)
+        } else {
+            Stroke::NONE
+        }
     }
 
     fn tab_text_color(
@@ -1295,9 +1297,13 @@ impl Behavior<DockPane> for NeovegTileBehavior<'_> {
         state: &TabState,
     ) -> Color32 {
         if state.active {
-            crate::theme::contrast_on(self.app.theme.selection_bg)
+            if self.app.theme.high_contrast {
+                crate::theme::contrast_on(self.app.theme.tab_active_bg)
+            } else {
+                self.app.theme.text_primary
+            }
         } else {
-            self.app.theme.text_primary
+            self.app.theme.text_muted
         }
     }
 
@@ -1396,19 +1402,35 @@ impl Behavior<DockPane> for NeovegTileBehavior<'_> {
             let bg = if trimmer_drop_hover {
                 self.app.theme.accent.gamma_multiply(0.32)
             } else if state.active {
-                self.app.theme.selection_bg
+                self.app.theme.tab_active_bg
             } else if resp.hovered() {
                 self.app.theme.widget_hover_bg
             } else {
-                self.app.theme.widget_bg
+                Color32::TRANSPARENT
             };
             let stroke = if trimmer_drop_hover {
                 Stroke::new(2.0_f32, self.app.theme.accent)
             } else {
                 self.tab_outline_stroke(ui.visuals(), tiles, tile_id, state)
             };
-            ui.painter()
-                .rect(tab_rect.shrink(0.5), 2.0, bg, stroke, StrokeKind::Inside);
+            if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+                ui.painter()
+                    .rect(tab_rect.shrink(0.5), 1.0, bg, stroke, StrokeKind::Inside);
+            }
+            if state.active && !trimmer_drop_hover {
+                let underline_col = if self.app.theme.high_contrast
+                    || self.app.prefs.edit_layout.layout_type == neoveg_common::LayoutType::Moderno
+                {
+                    self.app.theme.accent
+                } else {
+                    self.app.theme.text_primary
+                };
+                ui.painter().hline(
+                    (tab_rect.left() + 3.0)..=(tab_rect.right() - 3.0),
+                    tab_rect.bottom() - 1.5,
+                    Stroke::new(2.0_f32, underline_col),
+                );
+            }
 
             let iy = tab_rect.center().y - icon_sz * 0.5;
             let icon_rect =

@@ -1490,7 +1490,7 @@ impl Mixer {
                 };
                 let dur = m.duration.or_else(|| Some(a.duration()));
                 let (fi, fo) = effective_fades(track, ei);
-                let g = db_to_lin(e.gain_db);
+                let g = db_to_lin(e.gain_db) * e.normalize_factor();
                 let ev_has_instrument = !self.bypass_fx
                     && e.fx.iter().any(|fx| {
                         fx.enabled
