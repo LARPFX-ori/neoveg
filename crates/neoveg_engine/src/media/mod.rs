@@ -1700,12 +1700,19 @@ fn load_system_container(
     warning: &mut Option<String>,
 ) -> Result<MediaEntry> {
     let loaded = system::open_media(p)?;
+    if let Some(w) = loaded.warning {
+        *warning = Some(format!("{}: {w}", item.name));
+    }
     if loaded.audio_truncated {
         // sem espaço em disco, sem memória ou no limite de 2 h: o usuário precisa saber
-        *warning = Some(format!(
+        let trunc_msg = format!(
             "{}: o áudio foi cortado (pouco espaço em disco ou memória, ou passa de 2 h); veja logs/neoveg.log",
             item.name
-        ));
+        );
+        *warning = Some(match warning.take() {
+            Some(prev) => format!("{prev}; {trunc_msg}"),
+            None => trunc_msg,
+        });
     }
     let backend = loaded.backend;
     let audio = loaded.audio.map(Arc::new);

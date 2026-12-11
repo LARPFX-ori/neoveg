@@ -112,8 +112,11 @@ fn render_in_reduced_list(fmt: RenderFormat) -> bool {
             | F::Mp4Hevc
             | F::MovH264
             | F::MkvH264
+            | F::AviMjpeg
             | F::AviUncompressed
+            | F::MovMjpeg
             | F::MovPng
+            | F::MkvFfv1
             | F::PngSequence
             | F::AnimatedGif
             | F::Wav
@@ -5890,6 +5893,7 @@ impl App {
                                 .map(|c| {
                                     let fmts = RenderFormat::ALL
                                         .into_iter()
+                                        .filter(|f| f.available_on_current_os() || *f == cur)
                                         .filter(|f| render_use_case(*f) == c)
                                         .filter(|f| full || render_in_reduced_list(*f) || *f == cur)
                                         .filter(|f| views.iter().any(|t| t.format == *f && passes(t)))

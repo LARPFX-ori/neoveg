@@ -34,6 +34,8 @@ pub struct SystemLoaded {
     pub audio: Option<AudioData>,
     /// O áudio foi cortado pelo limite de memória (`MAX_SAMPLES`).
     pub audio_truncated: bool,
+    /// Aviso não fatal (ex.: faixa de vídeo ou áudio ignorada por codec não suportado).
+    pub warning: Option<String>,
 }
 
 /// Abre um arquivo de mídia usando o backend nativo da plataforma atual,
@@ -49,6 +51,7 @@ pub fn open_media(path: &Path) -> Result<SystemLoaded> {
                 .map(|vr| Arc::new(vr) as Arc<dyn SystemVideoReader>),
             audio: loaded.audio,
             audio_truncated: loaded.audio_truncated,
+            warning: None,
         }),
         Err(mf_err) => super::fallback::open_media(path).map_err(|fb_err| {
             anyhow::anyhow!("{mf_err}; fallback Rust puro também não abriu o contêiner: {fb_err}")

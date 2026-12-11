@@ -375,6 +375,11 @@ impl RenderFormat {
             || matches!(self, Self::AacM4a | Self::AacAdts | Self::Wma | Self::Mp3)
     }
 
+    /// Indica se este formato de exportação está disponível no sistema operacional atual.
+    pub fn available_on_current_os(self) -> bool {
+        cfg!(windows) || !self.uses_windows_mf()
+    }
+
     pub fn from_path(path: &Path) -> Self {
         let ext = path
             .extension()
@@ -383,7 +388,13 @@ impl RenderFormat {
             .to_ascii_lowercase();
         match ext.as_str() {
             "mp4" | "m4v" => Self::Mp4H264,
-            "mov" => Self::MovH264,
+            "mov" => {
+                if cfg!(windows) {
+                    Self::MovH264
+                } else {
+                    Self::MovMjpeg
+                }
+            }
             "mkv" => Self::MkvFfv1,
             "3gp" => Self::ThreeGp,
             "wmv" => Self::Wmv,
@@ -2464,5 +2475,34 @@ mod wav_tests {
         );
         assert!(!partial.exists(), "sem arquivo parcial após sucesso");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_format_disponibilidade_e_from_path_mov_por_so() {
+        let mov_fmt = RenderFormat::from_path(Path::new("saida.mov"));
+        assert!(
+            mov_fmt.available_on_current_os(),
+            "from_path(.mov) deve escolher um formato funcional no SO atual ({mov_fmt:?})"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(mov_fmt, RenderFormat::MovMjpeg);
+        #[cfg(windows)]
+        assert_eq!(mov_fmt, RenderFormat::MovH264);
+
+        for fmt in [
+            RenderFormat::AviMjpeg,
+            RenderFormat::MovMjpeg,
+            RenderFormat::MkvFfv1,
+            RenderFormat::MkvPng,
+            RenderFormat::Wav,
+            RenderFormat::Flac,
+        ] {
+            assert!(
+                fmt.available_on_current_os(),
+                "{fmt:?} deve estar disponível"
+            );
+        }
+        #[cfg(not(windows))]
+        assert!(!RenderFormat::Mp4H264.available_on_current_os());
     }
 }
