@@ -1121,6 +1121,9 @@ pub struct Preferences {
     /// retornando ao ponto inicial (*Spacebar button* da Prévia de Vídeo).
     #[serde(default = "default_true")]
     pub spacebar_play_pause: bool,
+    /// IDs das extensões desativadas pelo usuário no Gerenciador de Extensões e Scripts.
+    #[serde(default)]
+    pub disabled_extensions: Vec<String>,
 }
 
 /// Guias extras das áreas seguras da Prévia de Vídeo: cruz central, grade dos
@@ -1802,6 +1805,7 @@ impl Default for Preferences {
             plugin_folders: Vec::new(),
             advanced_save: AdvancedSavePrefs::default(),
             spacebar_play_pause: true,
+            disabled_extensions: Vec::new(),
         }
     }
 }
@@ -1951,6 +1955,30 @@ impl Preferences {
             MAX_PLUGIN_FOLDER_LEN,
             cfg!(windows),
         );
+        sanitize_string_list(&mut self.disabled_extensions, 512, 128, true);
+    }
+
+    /// Retorna `true` se a extensão `id` foi desativada no Gerenciador de Extensões.
+    pub fn is_extension_disabled(&self, id: &str) -> bool {
+        let needle = id.trim();
+        !needle.is_empty()
+            && self
+                .disabled_extensions
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(needle))
+    }
+
+    /// Ativa ou desativa uma extensão por `id` (deduplicado, sem distinção de caixa).
+    pub fn set_extension_enabled(&mut self, id: &str, enabled: bool) {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || trimmed.len() > 128 || trimmed.contains('\0') {
+            return;
+        }
+        self.disabled_extensions
+            .retain(|d| !d.eq_ignore_ascii_case(trimmed));
+        if !enabled && self.disabled_extensions.len() < 512 {
+            self.disabled_extensions.push(trimmed.to_string());
+        }
     }
 
     /// Mapeia uma pasta de plug-ins. Devolve `false` se o caminho é inválido,
@@ -2450,5 +2478,25 @@ mod tests {
             assert!(!m.label_in(Language::PtBr).is_empty());
             assert!(!m.description_in(Language::PtBr).is_empty());
         }
+    }
+
+    #[test]
+    fn disabled_extensions_saneamento_e_alternancia() {
+        let mut p = Preferences::default();
+        assert!(!p.is_extension_disabled("gap-closer"));
+        p.set_extension_enabled("gap-closer", false);
+        assert!(p.is_extension_disabled("gap-closer"));
+        assert!(p.is_extension_disabled("GAP-CLOSER"));
+        // Deduplica sem crescer
+        p.set_extension_enabled("GAP-CLOSER", false);
+        assert_eq!(p.disabled_extensions.len(), 1);
+        // Entradas hostis ignoradas
+        p.set_extension_enabled("   ", false);
+        p.set_extension_enabled("a\0b", false);
+        assert_eq!(p.disabled_extensions.len(), 1);
+        // Reativar remove da lista
+        p.set_extension_enabled("gap-closer", true);
+        assert!(!p.is_extension_disabled("gap-closer"));
+        assert!(p.disabled_extensions.is_empty());
     }
 }

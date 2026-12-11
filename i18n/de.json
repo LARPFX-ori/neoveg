@@ -3589,5 +3589,19 @@
   "Mostra todos os formatos; desligada, só os mais usados.": "Zeigt alle Formate; aus, nur die meistgenutzten.",
   "Fixar curvas": "Kurven anheften",
   "Mantém as curvas RGB e HSL à vista em todas as seções.": "Hält die RGB- und HSL-Kurven in allen Bereichen sichtbar.",
-  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "Punkte ziehen zum Anpassen (Klick auf leere Fläche fügt hinzu; Rechtsklick entfernt). Strg+Rad: Zoom; mittlere Taste: verschieben; Doppelklick: Normalgröße."
+  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "Punkte ziehen zum Anpassen (Klick auf leere Fläche fügt hinzu; Rechtsklick entfernt). Strg+Rad: Zoom; mittlere Taste: verschieben; Doppelklick: Normalgröße.",
+  "Ativa": "Aktiv",
+  "Atualizar tudo": "Alle aktualisieren",
+  "Catálogo (Loja)": "Katalog (Store)",
+  "Desativada": "Deaktiviert",
+  "Extensão instalada: {name}": "Erweiterung installiert: {name}",
+  "Extensões Neoveg": "Neoveg-Erweiterungen",
+  "Gerenciador de Extensões e Scripts...": "Erweiterungs- und Skript-Manager...",
+  "Gerenciar": "Verwalten",
+  "Instalar arquivo (.cs / .dll)...": "Datei installieren (.cs / .dll)...",
+  "Local / Fábrica": "Lokal / Integriert",
+  "Loja": "Store",
+  "Script instalado: {name}": "Skript installiert: {name}",
+  "Scripts Neoveg": "Neoveg-Skripte",
+  "Todos os tipos": "Alle Typen"
 }

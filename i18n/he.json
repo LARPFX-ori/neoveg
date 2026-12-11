@@ -3589,5 +3589,19 @@
   "Mostra todos os formatos; desligada, só os mais usados.": "Shows every format; when off, only the most used ones.",
   "Fixar curvas": "Pin curves",
   "Mantém as curvas RGB e HSL à vista em todas as seções.": "Keeps the RGB and HSL curves visible in every section.",
-  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "Drag points to adjust (click an empty area to add; right-click removes). Ctrl+wheel: zoom; middle button: pan; double-click: normal size."
+  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "Drag points to adjust (click an empty area to add; right-click removes). Ctrl+wheel: zoom; middle button: pan; double-click: normal size.",
+  "Ativa": "פעיל",
+  "Atualizar tudo": "עדכן הכל",
+  "Catálogo (Loja)": "קטלוג (חנות)",
+  "Desativada": "מושבת",
+  "Extensão instalada: {name}": "התוסף הותקן: {name}",
+  "Extensões Neoveg": "תוספי Neoveg",
+  "Gerenciador de Extensões e Scripts...": "מנהל תוספים וסקריפטים...",
+  "Gerenciar": "ניהול",
+  "Instalar arquivo (.cs / .dll)...": "התקן קובץ (.cs / .dll)...",
+  "Local / Fábrica": "מקומי / מובנה",
+  "Loja": "חנות",
+  "Script instalado: {name}": "הסקריפט הותקן: {name}",
+  "Scripts Neoveg": "סקריפטים של Neoveg",
+  "Todos os tipos": "כל הסוגים"
 }

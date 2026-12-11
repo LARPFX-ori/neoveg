@@ -3589,5 +3589,19 @@
   "Mostra todos os formatos; desligada, só os mais usados.": "すべての形式を表示します。オフのときはよく使う形式のみ。",
   "Fixar curvas": "カーブを固定",
   "Mantém as curvas RGB e HSL à vista em todas as seções.": "すべてのセクションで RGB と HSL のカーブを表示したままにします。",
-  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "点をドラッグして調整 (空き領域をクリックで追加、右クリックで削除)。Ctrl+ホイール: ズーム、中ボタン: 移動、ダブルクリック: 標準サイズ。"
+  "Arraste pontos para ajustar (clique em área vazia para adicionar; botão direito remove). Ctrl+roda: zoom; botão do meio: mover; duplo clique: tamanho normal.": "点をドラッグして調整 (空き領域をクリックで追加、右クリックで削除)。Ctrl+ホイール: ズーム、中ボタン: 移動、ダブルクリック: 標準サイズ。",
+  "Ativa": "有効",
+  "Atualizar tudo": "すべて更新",
+  "Catálogo (Loja)": "カタログ (ストア)",
+  "Desativada": "無効",
+  "Extensão instalada: {name}": "拡張機能をインストールしました: {name}",
+  "Extensões Neoveg": "Neoveg 拡張機能",
+  "Gerenciador de Extensões e Scripts...": "拡張機能とスクリプトの管理...",
+  "Gerenciar": "管理",
+  "Instalar arquivo (.cs / .dll)...": "ファイルをインストール (.cs / .dll)...",
+  "Local / Fábrica": "ローカル / 標準",
+  "Loja": "ストア",
+  "Script instalado: {name}": "スクリプトをインストールしました: {name}",
+  "Scripts Neoveg": "Neoveg スクリプト",
+  "Todos os tipos": "すべての種類"
 }
