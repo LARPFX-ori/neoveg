@@ -782,6 +782,7 @@ pub fn sync_selected_by_audio(
     audio_map: &HashMap<Id, Arc<AudioData>>,
 ) -> AudioSyncResult {
     let mut cands: Vec<(usize, Ticks, Id)> = Vec::new();
+    let mut reversed_skipped: usize = 0;
     for (ti, track) in session.project.tracks.iter().enumerate() {
         if track.kind != TrackKind::Audio || track.locked {
             continue;
@@ -792,12 +793,20 @@ pub fn sync_selected_by_audio(
                 && ev.rate.num == ev.rate.den
                 && audio_map.contains_key(&ev.media_id)
             {
+                if ev.reverse {
+                    reversed_skipped += 1;
+                    continue;
+                }
                 cands.push((ti, ev.start, ev.id));
             }
         }
     }
     cands.sort();
     let mut res = AudioSyncResult::default();
+    if cands.len() + reversed_skipped < 2 {
+        return res;
+    }
+    res.skipped = reversed_skipped;
     let Some(&(_, ref_start, ref_id)) = cands.first() else {
         return res;
     };
@@ -806,7 +815,7 @@ pub fn sync_selected_by_audio(
         onset_envelope(ev, audio_map.get(&ev.media_id)?)
     };
     let Some((ref_env, ref_win)) = env_of(ref_id) else {
-        res.skipped = cands.len().saturating_sub(1);
+        res.skipped += cands.len().saturating_sub(1);
         return res;
     };
     let ref_group = session.project.event(ref_id).and_then(|e| e.group);
@@ -842,8 +851,15 @@ pub fn sync_selected_by_audio(
         return res;
     }
     session.checkpoint();
+    let mut moved_ids: std::collections::HashSet<Id> = std::collections::HashSet::new();
     for (id, delta) in moves {
+        if moved_ids.contains(&id) {
+            continue;
+        }
         let ids = session.expand_groups(&std::iter::once(id).collect());
+        if ids.iter().any(|e| moved_ids.contains(e)) {
+            continue;
+        }
         let ok = ids.iter().all(|e| {
             session
                 .project
@@ -858,6 +874,7 @@ pub fn sync_selected_by_audio(
             if let Some(ev) = session.project.event_mut(e) {
                 ev.start += delta;
             }
+            moved_ids.insert(e);
         }
         res.moved += 1;
     }
@@ -963,6 +980,87 @@ mod tests {
         assert_eq!(
             sync_selected_by_audio(&mut sess, &map),
             AudioSyncResult::default()
+        );
+    }
+
+    #[test]
+    fn sincronizar_nao_move_duas_vezes_grupo_com_dois_audios_e_ignora_invertido() {
+        let sr = 48_000;
+        let hits = [1.0, 2.3, 2.9, 4.7, 6.1, 6.4, 8.8, 10.2, 11.0, 13.5];
+        let shifted: Vec<f32> = hits.iter().map(|t| t - 3.2).filter(|t| *t > 0.0).collect();
+        let (ma, mb) = (new_id(), new_id());
+        let mut map = HashMap::new();
+        map.insert(ma, clicks(sr, 15, &hits));
+        map.insert(mb, clicks(sr, 15, &shifted));
+
+        let mut p = Project::new_default();
+        p.tracks.clear();
+        let len = Ticks::from_secs_i64(12);
+        let m_ref = make_audio_media(ma, "cam_ref", 15);
+        let m_cam2 = make_audio_media(mb, "cam2", 15);
+
+        let mut t_ref = Track::new(TrackKind::Audio, "A1");
+        let ev_ref = Event::new(&m_ref, Ticks::from_secs_i64(20), len);
+        let id_ref = ev_ref.id;
+        t_ref.events.push(ev_ref);
+
+        // Câmera 2 com dois canais de áudio em trilhas separadas + vídeo no mesmo grupo
+        let g = new_id();
+        let mut t_a2_l = Track::new(TrackKind::Audio, "A2 L");
+        let mut ev_a2_l = Event::new(&m_cam2, Ticks::from_secs_i64(20), len);
+        ev_a2_l.group = Some(g);
+        let id_a2_l = ev_a2_l.id;
+        t_a2_l.events.push(ev_a2_l);
+
+        let mut t_a2_r = Track::new(TrackKind::Audio, "A2 R");
+        let mut ev_a2_r = Event::new(&m_cam2, Ticks::from_secs_i64(20), len);
+        ev_a2_r.group = Some(g);
+        let id_a2_r = ev_a2_r.id;
+        t_a2_r.events.push(ev_a2_r);
+
+        let mut t_v2 = Track::new(TrackKind::Video, "V2");
+        let mut ev_v2 = Event::new(&m_cam2, Ticks::from_secs_i64(20), len);
+        ev_v2.group = Some(g);
+        let id_v2 = ev_v2.id;
+        t_v2.events.push(ev_v2);
+
+        // Evento invertido (reverse) não deve ser movido e entra em skipped
+        let mut t_rev = Track::new(TrackKind::Audio, "A3 Rev");
+        let mut ev_rev = Event::new(&m_cam2, Ticks::from_secs_i64(20), len);
+        ev_rev.reverse = true;
+        let id_rev = ev_rev.id;
+        t_rev.events.push(ev_rev);
+
+        p.media.push(m_ref);
+        p.media.push(m_cam2);
+        p.tracks.extend([t_ref, t_a2_l, t_a2_r, t_v2, t_rev]);
+
+        let mut sess = EditorSession::new(p);
+        sess.sel_events
+            .extend([id_ref, id_a2_l, id_a2_r, id_v2, id_rev]);
+        let r = sync_selected_by_audio(&mut sess, &map);
+        assert_eq!(
+            r,
+            AudioSyncResult {
+                moved: 1,
+                skipped: 1
+            }
+        );
+
+        let start =
+            |s: &EditorSession, id| s.project.event(id).map(|e| e.start).unwrap_or_default();
+        let want = Ticks::from_millis_i64(23_200);
+        for id in [id_a2_l, id_a2_r, id_v2] {
+            assert!(
+                start(&sess, id).abs_diff(want) <= Ticks::from_millis_i64(10),
+                "grupo deve mover apenas uma vez (+3,2s), obtido {:?}",
+                start(&sess, id)
+            );
+        }
+        assert_eq!(
+            start(&sess, id_rev),
+            Ticks::from_secs_i64(20),
+            "evento invertido não deve ser movido"
         );
     }
 
