@@ -3568,5 +3568,7 @@
   "Pés e quadros 35 mm (16 quadros/pé)": "英尺和帧 35mm（16 帧/英尺）",
   "SMPTE Film Sync (24 qps)": "SMPTE Film Sync（24 fps）",
   "SMPTE EBU (25 qps)": "SMPTE EBU（25 fps）",
-  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）"
+  "SMPTE 30 (30 qps)": "SMPTE 30（30 fps）",
+  "Efeitos de mídia...": "媒体效果...",
+  "Efeitos de mídia — {name}": "媒体效果 — {name}"
 }

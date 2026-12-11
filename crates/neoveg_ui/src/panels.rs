@@ -1,6 +1,6 @@
 //! Área de janelas acopláveis (Window Docking Area) e janela de prévia de vídeo.
 
-use super::timeline::draw_meter;
+use super::timeline::draw_meter_themed;
 use super::{App, DndPayload, DockTab, FxTarget};
 use crate::app::{LoadMsg, LoudnessJob};
 use crate::icons::{self, Icon};
@@ -1419,10 +1419,21 @@ impl App {
         let (info_rect, info_resp) =
             ui.allocate_exact_size(vec2(avail.width().max(80.0), info_h), Sense::hover());
         let ip = ui.painter_at(info_rect);
+        ip.rect_filled(info_rect, 0.0, self.theme.menu_bg);
+        ip.hline(
+            info_rect.left()..=info_rect.right(),
+            info_rect.top() + 0.5,
+            Stroke::new(1.0_f32, self.theme.border_subtle),
+        );
         let fg = self.theme.text_muted;
         // Aviso visual do VEGAS Pro (v9–v23, manual p. 51 / p. 197):
-        // destaca a linha de Exibição em vermelho quando há redimensionamento
-        // em relação à resolução do projeto ou da prévia.
+        // destaca a linha de Prévia/Exibição em tom de alerta quando há
+        // redimensionamento em relação à resolução do projeto.
+        let prev_fg = if prev_scaled {
+            self.theme.offline_fg
+        } else {
+            fg
+        };
         let disp_fg = if disp_scaled || prev_scaled {
             self.theme.offline_fg
         } else {
@@ -1474,7 +1485,7 @@ impl App {
                     egui::Align2::LEFT_TOP,
                     format!("{pw_s}×{ph_s}; {fps_s}"),
                     font.clone(),
-                    fg,
+                    prev_fg,
                 );
 
                 let right_disp = match shown_fps {
@@ -1538,7 +1549,7 @@ impl App {
                         &[("w", &pw_s), ("h", &ph_s), ("fps", &fps_s)],
                     ),
                     font.clone(),
-                    fg,
+                    prev_fg,
                 );
                 ip.text(
                     pos2(info_rect.right() - 2.0, y1),
@@ -2262,58 +2273,64 @@ impl App {
 
         // Barra superior de ícones do Master Bus no formato VEGAS Pro:
         // Propriedades do projeto, Mono, Dim (-20 dB) e Barramento Preview.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if icons::small_icon_button(ui, Icon::GearProps, None, false, &theme)
-                .on_hover_text(tr(lang, "Propriedades do projeto..."))
-                .clicked()
-            {
-                self.exec_cmd(None, "file.project_props");
-            }
-            let mono_btn = ui
-                .selectable_label(self.master_mono, "Mono")
-                .on_hover_text(tr(lang, "Downmix Stereo -> Mono na monitoração"));
-            if mono_btn.clicked() {
-                self.master_mono = !self.master_mono;
-                monitor_changed = true;
-            }
-            let dim_btn = ui
-                .selectable_label(self.master_dim, "Dim")
-                .on_hover_text(tr(
-                    lang,
-                    "Atenuar saída de monitoração em -20 dB (Dim Output)",
-                ));
-            if dim_btn.clicked() {
-                self.master_dim = !self.master_dim;
-                monitor_changed = true;
-            }
-            if tall_dock {
-                let pv_btn = icons::small_icon_button(
-                    ui,
-                    Icon::BusTrack,
-                    None,
-                    self.master_show_preview_bus,
-                    &theme,
-                );
-                pv_btn.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        true,
-                        tr(lang, "Barramento Preview"),
-                    )
+        egui::Frame::NONE
+            .fill(theme.toolbar_bg)
+            .inner_margin(egui::Margin::symmetric(4, 3))
+            .stroke(Stroke::new(1.0_f32, theme.border_subtle))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if icons::small_icon_button(ui, Icon::GearProps, None, false, &theme)
+                        .on_hover_text(tr(lang, "Propriedades do projeto..."))
+                        .clicked()
+                    {
+                        self.exec_cmd(None, "file.project_props");
+                    }
+                    let mono_btn = ui
+                        .selectable_label(self.master_mono, "Mono")
+                        .on_hover_text(tr(lang, "Downmix Stereo -> Mono na monitoração"));
+                    if mono_btn.clicked() {
+                        self.master_mono = !self.master_mono;
+                        monitor_changed = true;
+                    }
+                    let dim_btn = ui
+                        .selectable_label(self.master_dim, "Dim")
+                        .on_hover_text(tr(
+                            lang,
+                            "Atenuar saída de monitoração em -20 dB (Dim Output)",
+                        ));
+                    if dim_btn.clicked() {
+                        self.master_dim = !self.master_dim;
+                        monitor_changed = true;
+                    }
+                    if tall_dock {
+                        let pv_btn = icons::small_icon_button(
+                            ui,
+                            Icon::BusTrack,
+                            None,
+                            self.master_show_preview_bus,
+                            &theme,
+                        );
+                        pv_btn.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                tr(lang, "Barramento Preview"),
+                            )
+                        });
+                        if pv_btn
+                            .on_hover_text(tr(
+                                lang,
+                                "Mostrar/ocultar barramento Preview ao lado do Master",
+                            ))
+                            .clicked()
+                        {
+                            self.master_show_preview_bus = !self.master_show_preview_bus;
+                        }
+                    }
                 });
-                if pv_btn
-                    .on_hover_text(tr(
-                        lang,
-                        "Mostrar/ocultar barramento Preview ao lado do Master",
-                    ))
-                    .clicked()
-                {
-                    self.master_show_preview_bus = !self.master_show_preview_bus;
-                }
-            }
-        });
-        ui.separator();
+            });
+        ui.add_space(2.0);
 
         let show_preview_strip =
             tall_dock && self.master_show_preview_bus && ui.available_width() >= 118.0;
@@ -2369,8 +2386,22 @@ impl App {
                     {
                         self.open_fx_target(FxTarget::MasterAudio);
                     }
+                    let mute_btn = if self.project.master.mute {
+                        egui::Button::new(
+                            egui::RichText::new("M")
+                                .small()
+                                .strong()
+                                .color(crate::theme::contrast_on(theme.mute_active)),
+                        )
+                        .fill(theme.mute_active)
+                        .min_size(vec2(18.0, 17.0))
+                    } else {
+                        egui::Button::new(egui::RichText::new("M").small())
+                            .fill(Color32::TRANSPARENT)
+                            .min_size(vec2(18.0, 17.0))
+                    };
                     if ui
-                        .selectable_label(self.project.master.mute, "M")
+                        .add(mute_btn)
                         .on_hover_text(tr(lang, "Silenciar Master Bus (Mute)"))
                         .clicked()
                     {
@@ -2460,8 +2491,18 @@ impl App {
             .on_hover_text(tr(lang, "Volume do Master Bus (duplo clique para 0,0 dB)"))
             .changed();
         if let Some(sr) = lay.scale {
-            crate::timeline::draw_meter_channel(ui.painter(), lay.left, self.master_hold[0]);
-            crate::timeline::draw_meter_channel(ui.painter(), lay.right, self.master_hold[1]);
+            crate::timeline::draw_meter_channel_themed(
+                ui.painter(),
+                lay.left,
+                self.master_hold[0],
+                &theme,
+            );
+            crate::timeline::draw_meter_channel_themed(
+                ui.painter(),
+                lay.right,
+                self.master_hold[1],
+                &theme,
+            );
             let sp = ui.painter_at(sr.expand2(vec2(0.0, 6.0)));
             let font = egui::FontId::monospace(7.5);
             let dense_ticks: &[i32] = &[
@@ -2477,16 +2518,26 @@ impl App {
             for &db in ticks {
                 let n = ((db as f32 + 60.0) / 66.0).clamp(0.0, 1.0);
                 let y = sr.bottom() - n * sr.height();
+                let txt = if db == 0 {
+                    "0".to_string()
+                } else {
+                    format!("{db}")
+                };
                 sp.text(
                     pos2(sr.center().x, y),
                     egui::Align2::CENTER_CENTER,
-                    format!("{}", db.abs()),
+                    txt,
                     font.clone(),
                     theme.text_muted,
                 );
             }
         } else {
-            draw_meter(ui.painter(), lay.left.union(lay.right), self.master_hold);
+            crate::timeline::draw_meter_themed(
+                ui.painter(),
+                lay.left.union(lay.right),
+                self.master_hold,
+                &theme,
+            );
         }
 
         // Leituras de pico L / R logo abaixo de cada canal, clicáveis para zerar
@@ -2603,140 +2654,151 @@ impl App {
         let mut preview_req: Option<bool> = None;
 
         // Barra superior: Voltar, Avançar, Acima, Favorito ★, Árvore, Lista/Detalhes e Filtro (p. 45)
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if ui
-                .add_enabled(
-                    !self.explorer_ui.back_stack.is_empty(),
-                    egui::Button::new("◀").small(),
-                )
-                .on_hover_text(tr(lang, "Voltar pasta anterior"))
-                .clicked()
-            {
-                let mut cur = self.explorer_dir.clone();
-                if self.explorer_ui.go_back(&mut cur) {
-                    self.explorer_dir = cur;
-                }
-            }
-            if ui
-                .add_enabled(
-                    !self.explorer_ui.forward_stack.is_empty(),
-                    egui::Button::new("▶").small(),
-                )
-                .on_hover_text(tr(lang, "Avançar pasta"))
-                .clicked()
-            {
-                let mut cur = self.explorer_dir.clone();
-                if self.explorer_ui.go_forward(&mut cur) {
-                    self.explorer_dir = cur;
-                }
-            }
-            if icons::small_icon_button(ui, Icon::FolderUp, None, false, &self.theme)
-                .on_hover_text(tr(lang, "Pasta acima"))
-                .clicked()
-            {
-                if let Some(p) = self.explorer_dir.parent() {
-                    pending_nav = Some(p.to_path_buf());
-                }
-            }
-            if ui
-                .small_button("↻")
-                .on_hover_text(tr(lang, "Atualizar lista de arquivos"))
-                .clicked()
-            {
-                ui.ctx().request_repaint();
-            }
-            let is_fav = self
-                .explorer_ui
-                .favorites
-                .iter()
-                .any(|p| p == &self.explorer_dir);
-            if ui
-                .selectable_label(is_fav, if is_fav { "★" } else { "☆" })
-                .on_hover_text(tr(lang, "Adicionar ou remover pasta atual dos favoritos"))
-                .clicked()
-            {
-                let cur = self.explorer_dir.clone();
-                self.explorer_ui.toggle_favorite(&cur);
-            }
-            if ui
-                .selectable_label(self.explorer_ui.show_tree, tr(lang, "Árvore"))
-                .on_hover_text(tr(lang, "Mostrar/ocultar árvore de pastas e favoritos"))
-                .clicked()
-            {
-                self.explorer_ui.show_tree = !self.explorer_ui.show_tree;
-            }
-            for (mode, icon, lbl) in [
-                (ExplorerViewMode::List, Icon::ViewList, tr(lang, "Lista")),
-                (
-                    ExplorerViewMode::Details,
-                    Icon::ViewDetails,
-                    tr(lang, "Detalhes"),
-                ),
-                (
-                    ExplorerViewMode::Thumbnails,
-                    Icon::ViewThumbnails,
-                    tr(lang, "Miniaturas"),
-                ),
-            ] {
-                if icons::small_icon_button(
-                    ui,
-                    icon,
-                    Some(lbl),
-                    self.explorer_ui.view_mode == mode,
-                    &self.theme,
-                )
-                .on_hover_text(lbl)
-                .clicked()
-                {
-                    self.explorer_ui.view_mode = mode;
-                    self.explorer_ui.details_view = mode == ExplorerViewMode::Details;
-                }
-            }
-            ui.separator();
-            // Prévia do arquivo selecionado, sem importar (VEGAS Pro, p. 45)
-            let sel_file = self
-                .explorer_ui
-                .selected
-                .as_ref()
-                .is_some_and(|p| p.is_file() && crate::media::is_supported(p));
-            if ui
-                .add_enabled(sel_file, egui::Button::new("▶").small())
-                .on_hover_text(tr(lang, "Iniciar prévia"))
-                .clicked()
-            {
-                preview_req = Some(true);
-            }
-            if ui
-                .add_enabled(
-                    self.explorer_ui.previewing.is_some(),
-                    egui::Button::new("■").small(),
-                )
-                .on_hover_text(tr(lang, "Parar prévia"))
-                .clicked()
-            {
-                preview_req = Some(false);
-            }
-            if ui
-                .selectable_label(self.explorer_ui.auto_preview, tr(lang, "Auto"))
-                .on_hover_text(tr(
-                    lang,
-                    "Prévia automática: tocar o arquivo ao selecioná-lo",
-                ))
-                .clicked()
-            {
-                self.explorer_ui.auto_preview = !self.explorer_ui.auto_preview;
-                if !self.explorer_ui.auto_preview {
-                    preview_req = Some(false);
-                }
-            }
-            ui.separator();
-            ui.label(tr(lang, "Filtro:"));
-            ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).desired_width(96.0));
-            if !self.explorer_filter.is_empty() && ui.small_button("×").clicked() {
-                self.explorer_filter.clear();
-            }
-        });
+        let exp_tb_bg = self.theme.toolbar_bg;
+        let exp_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(exp_tb_bg)
+            .inner_margin(egui::Margin::symmetric(4, 3))
+            .stroke(Stroke::new(1.0_f32, exp_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if ui
+                        .add_enabled(
+                            !self.explorer_ui.back_stack.is_empty(),
+                            egui::Button::new("◀").small(),
+                        )
+                        .on_hover_text(tr(lang, "Voltar pasta anterior"))
+                        .clicked()
+                    {
+                        let mut cur = self.explorer_dir.clone();
+                        if self.explorer_ui.go_back(&mut cur) {
+                            self.explorer_dir = cur;
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.explorer_ui.forward_stack.is_empty(),
+                            egui::Button::new("▶").small(),
+                        )
+                        .on_hover_text(tr(lang, "Avançar pasta"))
+                        .clicked()
+                    {
+                        let mut cur = self.explorer_dir.clone();
+                        if self.explorer_ui.go_forward(&mut cur) {
+                            self.explorer_dir = cur;
+                        }
+                    }
+                    if icons::small_icon_button(ui, Icon::FolderUp, None, false, &self.theme)
+                        .on_hover_text(tr(lang, "Pasta acima"))
+                        .clicked()
+                    {
+                        if let Some(p) = self.explorer_dir.parent() {
+                            pending_nav = Some(p.to_path_buf());
+                        }
+                    }
+                    if ui
+                        .small_button("↻")
+                        .on_hover_text(tr(lang, "Atualizar lista de arquivos"))
+                        .clicked()
+                    {
+                        ui.ctx().request_repaint();
+                    }
+                    let is_fav = self
+                        .explorer_ui
+                        .favorites
+                        .iter()
+                        .any(|p| p == &self.explorer_dir);
+                    if ui
+                        .selectable_label(is_fav, if is_fav { "★" } else { "☆" })
+                        .on_hover_text(tr(lang, "Adicionar ou remover pasta atual dos favoritos"))
+                        .clicked()
+                    {
+                        let cur = self.explorer_dir.clone();
+                        self.explorer_ui.toggle_favorite(&cur);
+                    }
+                    if ui
+                        .selectable_label(self.explorer_ui.show_tree, tr(lang, "Árvore"))
+                        .on_hover_text(tr(lang, "Mostrar/ocultar árvore de pastas e favoritos"))
+                        .clicked()
+                    {
+                        self.explorer_ui.show_tree = !self.explorer_ui.show_tree;
+                    }
+                    for (mode, icon, lbl) in [
+                        (ExplorerViewMode::List, Icon::ViewList, tr(lang, "Lista")),
+                        (
+                            ExplorerViewMode::Details,
+                            Icon::ViewDetails,
+                            tr(lang, "Detalhes"),
+                        ),
+                        (
+                            ExplorerViewMode::Thumbnails,
+                            Icon::ViewThumbnails,
+                            tr(lang, "Miniaturas"),
+                        ),
+                    ] {
+                        if icons::small_icon_button(
+                            ui,
+                            icon,
+                            Some(lbl),
+                            self.explorer_ui.view_mode == mode,
+                            &self.theme,
+                        )
+                        .on_hover_text(lbl)
+                        .clicked()
+                        {
+                            self.explorer_ui.view_mode = mode;
+                            self.explorer_ui.details_view = mode == ExplorerViewMode::Details;
+                        }
+                    }
+                    ui.separator();
+                    // Prévia do arquivo selecionado, sem importar (VEGAS Pro, p. 45)
+                    let sel_file = self
+                        .explorer_ui
+                        .selected
+                        .as_ref()
+                        .is_some_and(|p| p.is_file() && crate::media::is_supported(p));
+                    if ui
+                        .add_enabled(sel_file, egui::Button::new("▶").small())
+                        .on_hover_text(tr(lang, "Iniciar prévia"))
+                        .clicked()
+                    {
+                        preview_req = Some(true);
+                    }
+                    if ui
+                        .add_enabled(
+                            self.explorer_ui.previewing.is_some(),
+                            egui::Button::new("■").small(),
+                        )
+                        .on_hover_text(tr(lang, "Parar prévia"))
+                        .clicked()
+                    {
+                        preview_req = Some(false);
+                    }
+                    if ui
+                        .selectable_label(self.explorer_ui.auto_preview, tr(lang, "Auto"))
+                        .on_hover_text(tr(
+                            lang,
+                            "Prévia automática: tocar o arquivo ao selecioná-lo",
+                        ))
+                        .clicked()
+                    {
+                        self.explorer_ui.auto_preview = !self.explorer_ui.auto_preview;
+                        if !self.explorer_ui.auto_preview {
+                            preview_req = Some(false);
+                        }
+                    }
+                    ui.separator();
+                    ui.label(tr(lang, "Filtro:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.explorer_filter).desired_width(96.0),
+                    );
+                    if !self.explorer_filter.is_empty() && ui.small_button("×").clicked() {
+                        self.explorer_filter.clear();
+                    }
+                });
+            });
+        ui.add_space(2.0);
 
         // Barra de endereço clicável em migalhas (breadcrumbs) em moldura escura (VEGAS Pro)
         egui::Frame::NONE
@@ -3459,39 +3521,50 @@ impl App {
     /// evento aplica; clique duplo aplica aos eventos selecionados.
     fn transitions_tab(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang();
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.transitions_ui.search)
-                    .hint_text(tr(lang, "Buscar plug-ins"))
-                    .desired_width(200.0),
-            );
-            ui.separator();
-            let st = &mut self.transitions_ui;
-            if ui
-                .selectable_label(st.cat.is_none() && !st.favorites_only, tr(lang, "Todos"))
-                .clicked()
-            {
-                st.cat = None;
-                st.favorites_only = false;
-            }
-            for c in TransitionCategory::ALL {
-                if ui
-                    .selectable_label(st.cat == Some(c) && !st.favorites_only, c.name_in(lang))
-                    .clicked()
-                {
-                    st.cat = Some(c);
-                    st.favorites_only = false;
-                }
-            }
-            if ui
-                .selectable_label(st.favorites_only, format!("★ {}", tr(lang, "Favoritos")))
-                .clicked()
-            {
-                st.cat = None;
-                st.favorites_only = true;
-            }
-        });
-        ui.separator();
+        let tb_bg = self.theme.toolbar_bg;
+        let tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.transitions_ui.search)
+                            .hint_text(tr(lang, "Buscar plug-ins"))
+                            .desired_width(200.0),
+                    );
+                    ui.separator();
+                    let st = &mut self.transitions_ui;
+                    if ui
+                        .selectable_label(st.cat.is_none() && !st.favorites_only, tr(lang, "Todos"))
+                        .clicked()
+                    {
+                        st.cat = None;
+                        st.favorites_only = false;
+                    }
+                    for c in TransitionCategory::ALL {
+                        if ui
+                            .selectable_label(
+                                st.cat == Some(c) && !st.favorites_only,
+                                c.name_in(lang),
+                            )
+                            .clicked()
+                        {
+                            st.cat = Some(c);
+                            st.favorites_only = false;
+                        }
+                    }
+                    if ui
+                        .selectable_label(st.favorites_only, format!("★ {}", tr(lang, "Favoritos")))
+                        .clicked()
+                    {
+                        st.cat = None;
+                        st.favorites_only = true;
+                    }
+                });
+            });
+        ui.add_space(2.0);
 
         let q = self.transitions_ui.search.trim().to_lowercase();
         let favs = self.prefs.fx_favorites.clone();
@@ -4044,7 +4117,12 @@ impl App {
                             if show_meters {
                                 let (mr, _) =
                                     ui.allocate_exact_size(vec2(14.0, lay.fader_h), Sense::hover());
-                                draw_meter(ui.painter(), mr, [lv[0] * 0.0, lv[1] * 0.0]);
+                                draw_meter_themed(
+                                    ui.painter(),
+                                    mr,
+                                    [lv[0] * 0.0, lv[1] * 0.0],
+                                    &theme,
+                                );
                                 if strip_w >= 96.0 {
                                     let (sr, _) = ui.allocate_exact_size(
                                         vec2(20.0, lay.fader_h),
@@ -4223,7 +4301,7 @@ impl App {
                                         vec2(14.0, lay.fader_h),
                                         Sense::hover(),
                                     );
-                                    draw_meter(ui.painter(), mr, level);
+                                    draw_meter_themed(ui.painter(), mr, level, &theme);
                                     if strip_w >= 96.0 {
                                         let (sr, _) = ui.allocate_exact_size(
                                             vec2(20.0, lay.fader_h),
@@ -4472,7 +4550,7 @@ impl App {
                             if show_meters {
                                 let (mr, _) =
                                     ui.allocate_exact_size(vec2(16.0, lay.fader_h), Sense::hover());
-                                draw_meter(ui.painter(), mr, lv);
+                                draw_meter_themed(ui.painter(), mr, lv, &theme);
                                 let (sr, _) =
                                     ui.allocate_exact_size(vec2(22.0, lay.fader_h), Sense::hover());
                                 draw_db_scale(ui.painter(), sr, theme.text_muted);
@@ -4568,111 +4646,119 @@ impl App {
         }
         let sr_s = self.project.settings.sample_rate.to_string();
         let bits_s = self.project.settings.audio_bit_depth.to_string();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(
-                egui::RichText::new(tr_args(
-                    lang,
-                    "{sr} Hz; {bits} bits",
-                    &[("sr", &sr_s), ("bits", &bits_s)],
-                ))
-                .small()
-                .monospace()
-                .color(self.theme.text_muted),
-            );
-            ui.separator();
-            if ui
-                .selectable_label(self.mixer_ui.sidebar_open, tr(lang, "Canais"))
-                .on_hover_text(tr(lang, "Mostrar/ocultar barra lateral de canais e seções"))
-                .clicked()
-            {
-                self.mixer_ui.sidebar_open = !self.mixer_ui.sidebar_open;
-            }
-            if ui
-                .button(tr(lang, "Inserir trilha de áudio"))
-                .on_hover_text(tr(lang, "Inserir trilha de áudio"))
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                self.exec_cmd(Some(&ctx), "insert.track_audio");
-            }
-            let can_add = self.project.audio_buses.len() < crate::model::MAX_AUDIO_BUSES;
-            if ui
-                .add_enabled(can_add, egui::Button::new(tr(lang, "Inserir barramento")))
-                .on_hover_text(tr(lang, "Inserir barramento auxiliar de áudio (até 26)"))
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                self.exec_cmd(Some(&ctx), "insert.audio_bus");
-            }
-            if ui
-                .add_enabled(can_add, egui::Button::new(tr(lang, "Inserir FX atribuível")))
-                .on_hover_text(tr(
-                    lang,
-                    "Inserir canal de FX atribuível: os envios das trilhas passam pela cadeia de efeitos dele e saem no Master",
-                ))
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                let before = self.project.audio_buses.len();
-                self.exec_cmd(Some(&ctx), "insert.assignable_fx");
-                // como no VEGAS Pro, o canal novo já abre a cadeia de efeitos
-                if self.project.audio_buses.len() > before {
-                    if let Some(id) = self.project.audio_buses.last().map(|b| b.id) {
-                        self.open_fx_target(FxTarget::AudioBus(id));
+        let mix_tb_bg = self.theme.toolbar_bg;
+        let mix_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(mix_tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, mix_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        egui::RichText::new(tr_args(
+                            lang,
+                            "{sr} Hz; {bits} bits",
+                            &[("sr", &sr_s), ("bits", &bits_s)],
+                        ))
+                        .small()
+                        .monospace()
+                        .color(self.theme.text_muted),
+                    );
+                    ui.separator();
+                    if ui
+                        .selectable_label(self.mixer_ui.sidebar_open, tr(lang, "Canais"))
+                        .on_hover_text(tr(lang, "Mostrar/ocultar barra lateral de canais e seções"))
+                        .clicked()
+                    {
+                        self.mixer_ui.sidebar_open = !self.mixer_ui.sidebar_open;
                     }
-                }
-            }
-            let can_add_in =
-                self.project.input_buses.len() < crate::model::MAX_INPUT_BUSES;
-            if ui
-                .add_enabled(
-                    can_add_in,
-                    egui::Button::new(tr(lang, "Inserir barramento de entrada")),
-                )
-                .on_hover_text(tr(
-                    lang,
-                    "Inserir barramento de entrada: a entrada de áudio passa pelos efeitos dele antes de ser gravada nas trilhas que o usam",
-                ))
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                self.exec_cmd(Some(&ctx), "insert.input_bus");
-            }
-            let n_s = self.project.audio_buses.len().to_string();
-            let max_s = crate::model::MAX_AUDIO_BUSES.to_string();
-            ui.label(
-                egui::RichText::new(tr_args(
-                    lang,
-                    "{count}/{max} barramentos",
-                    &[("count", &n_s), ("max", &max_s)],
-                ))
-                .small()
-                .color(self.theme.text_muted),
-            );
-            ui.separator();
-            if ui
-                .button(tr(lang, "Zerar picos"))
-                .on_hover_text(tr(lang, "Zerar todos os indicadores de pico do console"))
-                .clicked()
-            {
-                self.meters_hold.clear();
-                self.master_hold = [0.0; 2];
-            }
-            let mut bypass = self.opts.bypass_all_audio_fx;
-            if ui
-                .toggle_value(&mut bypass, "Bypass FX")
-                .on_hover_text(tr(
-                    lang,
-                    "Ignorar todos os plug-ins de efeito de áudio (Opções > Ignorar todos os FX de áudio)",
-                ))
-                .changed()
-            {
-                let ctx = ui.ctx().clone();
-                self.exec_cmd(Some(&ctx), "options.bypass_all_audio_fx");
-            }
-        });
-        ui.separator();
+                    if ui
+                        .button(tr(lang, "Inserir trilha de áudio"))
+                        .on_hover_text(tr(lang, "Inserir trilha de áudio"))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "insert.track_audio");
+                    }
+                    let can_add = self.project.audio_buses.len() < crate::model::MAX_AUDIO_BUSES;
+                    if ui
+                        .add_enabled(can_add, egui::Button::new(tr(lang, "Inserir barramento")))
+                        .on_hover_text(tr(lang, "Inserir barramento auxiliar de áudio (até 26)"))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "insert.audio_bus");
+                    }
+                    if ui
+                        .add_enabled(can_add, egui::Button::new(tr(lang, "Inserir FX atribuível")))
+                        .on_hover_text(tr(
+                            lang,
+                            "Inserir canal de FX atribuível: os envios das trilhas passam pela cadeia de efeitos dele e saem no Master",
+                        ))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        let before = self.project.audio_buses.len();
+                        self.exec_cmd(Some(&ctx), "insert.assignable_fx");
+                        // como no VEGAS Pro, o canal novo já abre a cadeia de efeitos
+                        if self.project.audio_buses.len() > before {
+                            if let Some(id) = self.project.audio_buses.last().map(|b| b.id) {
+                                self.open_fx_target(FxTarget::AudioBus(id));
+                            }
+                        }
+                    }
+                    let can_add_in =
+                        self.project.input_buses.len() < crate::model::MAX_INPUT_BUSES;
+                    if ui
+                        .add_enabled(
+                            can_add_in,
+                            egui::Button::new(tr(lang, "Inserir barramento de entrada")),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Inserir barramento de entrada: a entrada de áudio passa pelos efeitos dele antes de ser gravada nas trilhas que o usam",
+                        ))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "insert.input_bus");
+                    }
+                    let n_s = self.project.audio_buses.len().to_string();
+                    let max_s = crate::model::MAX_AUDIO_BUSES.to_string();
+                    ui.label(
+                        egui::RichText::new(tr_args(
+                            lang,
+                            "{count}/{max} barramentos",
+                            &[("count", &n_s), ("max", &max_s)],
+                        ))
+                        .small()
+                        .color(self.theme.text_muted),
+                    );
+                    ui.separator();
+                    if ui
+                        .button(tr(lang, "Zerar picos"))
+                        .on_hover_text(tr(lang, "Zerar todos os indicadores de pico do console"))
+                        .clicked()
+                    {
+                        self.meters_hold.clear();
+                        self.master_hold = [0.0; 2];
+                    }
+                    let mut bypass = self.opts.bypass_all_audio_fx;
+                    if ui
+                        .toggle_value(&mut bypass, "Bypass FX")
+                        .on_hover_text(tr(
+                            lang,
+                            "Ignorar todos os plug-ins de efeito de áudio (Opções > Ignorar todos os FX de áudio)",
+                        ))
+                        .changed()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "options.bypass_all_audio_fx");
+                    }
+                });
+            });
+        ui.add_space(2.0);
 
         // Remove IDs obsoletos de canais ocultos
         let live_track_ids: HashSet<Id> = self.project.tracks.iter().map(|t| t.id).collect();
@@ -5336,7 +5422,7 @@ impl App {
                                                             vec2(14.0, lay.fader_h),
                                                             Sense::hover(),
                                                         );
-                                                        draw_meter(ui.painter(), mr, lv);
+                                                        draw_meter_themed(ui.painter(), mr, lv, &theme);
                                                         if strip_w >= 96.0 {
                                                             let (sr, _) = ui.allocate_exact_size(
                                                                 vec2(20.0, lay.fader_h),
@@ -5786,7 +5872,7 @@ impl App {
                                                             vec2(14.0, lay.fader_h),
                                                             Sense::hover(),
                                                         );
-                                                        draw_meter(ui.painter(), mr, lv);
+                                                        draw_meter_themed(ui.painter(), mr, lv, &theme);
                                                         if strip_w >= 96.0 {
                                                             let (sr, _) = ui.allocate_exact_size(
                                                                 vec2(20.0, lay.fader_h),
@@ -5946,60 +6032,71 @@ impl App {
         let target_lufs = target.target_lufs();
         let max_tp = target.max_true_peak_dbtp();
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(tr(lang, "Padrão:")).strong().small());
-            egui::ComboBox::from_id_salt("loudness_target_preset")
-                .selected_text(self.loudness_target.name_in(lang))
-                .show_ui(ui, |ui| {
-                    for preset in LoudnessTarget::ALL {
-                        ui.selectable_value(
-                            &mut self.loudness_target,
-                            preset,
-                            preset.name_in(lang),
+        let ld_tb_bg = self.theme.toolbar_bg;
+        let ld_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(ld_tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, ld_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(tr(lang, "Padrão:")).strong().small());
+                    egui::ComboBox::from_id_salt("loudness_target_preset")
+                        .selected_text(self.loudness_target.name_in(lang))
+                        .show_ui(ui, |ui| {
+                            for preset in LoudnessTarget::ALL {
+                                ui.selectable_value(
+                                    &mut self.loudness_target,
+                                    preset,
+                                    preset.name_in(lang),
+                                );
+                            }
+                        });
+                    if ui
+                        .button(tr(lang, "Zerar"))
+                        .on_hover_text(tr(lang, "Zera a integração EBU R128 e os picos acumulados"))
+                        .clicked()
+                    {
+                        self.audio.reset_loudness();
+                        self.loudness_live = LoudnessSnapshot::default();
+                    }
+                    if let Some(job) = &self.loudness_job {
+                        let done = job.done.load(Ordering::Relaxed);
+                        let total = job.total.load(Ordering::Relaxed).max(1);
+                        let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(120.0)
+                                .show_percentage(),
                         );
+                        if ui.button(tr(lang, "Cancelar")).clicked() {
+                            job.cancel.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        if ui
+                            .button(tr(lang, "Analisar projeto"))
+                            .on_hover_text(tr(lang, "Varredura offline EBU R128 de todo o projeto"))
+                            .clicked()
+                        {
+                            self.start_loudness_scan(None);
+                        }
+                        if let Some(sel) = self.time_sel {
+                            if sel.1 > sel.0
+                                && ui
+                                    .button(tr(lang, "Analisar seleção"))
+                                    .on_hover_text(tr(
+                                        lang,
+                                        "Varredura offline apenas na seleção de tempo",
+                                    ))
+                                    .clicked()
+                            {
+                                self.start_loudness_scan(Some(sel));
+                            }
+                        }
                     }
                 });
-            if ui
-                .button(tr(lang, "Zerar"))
-                .on_hover_text(tr(lang, "Zera a integração EBU R128 e os picos acumulados"))
-                .clicked()
-            {
-                self.audio.reset_loudness();
-                self.loudness_live = LoudnessSnapshot::default();
-            }
-            if let Some(job) = &self.loudness_job {
-                let done = job.done.load(Ordering::Relaxed);
-                let total = job.total.load(Ordering::Relaxed).max(1);
-                let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
-                ui.add(
-                    egui::ProgressBar::new(frac)
-                        .desired_width(120.0)
-                        .show_percentage(),
-                );
-                if ui.button(tr(lang, "Cancelar")).clicked() {
-                    job.cancel.store(true, Ordering::Relaxed);
-                }
-            } else {
-                if ui
-                    .button(tr(lang, "Analisar projeto"))
-                    .on_hover_text(tr(lang, "Varredura offline EBU R128 de todo o projeto"))
-                    .clicked()
-                {
-                    self.start_loudness_scan(None);
-                }
-                if let Some(sel) = self.time_sel {
-                    if sel.1 > sel.0
-                        && ui
-                            .button(tr(lang, "Analisar seleção"))
-                            .on_hover_text(tr(lang, "Varredura offline apenas na seleção de tempo"))
-                            .clicked()
-                    {
-                        self.start_loudness_scan(Some(sel));
-                    }
-                }
-            }
-        });
-        ui.separator();
+            });
+        ui.add_space(2.0);
 
         let snap = self.loudness_live.clone();
         let meter_col = |val: f64, limit: f64| -> Color32 {
@@ -6037,7 +6134,7 @@ impl App {
                 );
                 let (rect, _) = ui.allocate_exact_size(vec2(34.0, LOUDNESS_BAR_H), Sense::hover());
                 let p = ui.painter_at(rect);
-                p.rect_filled(rect, 2.0, self.theme.extreme_bg);
+                p.rect_filled(rect, 2.0, self.theme.meter_well);
                 p.rect_stroke(
                     rect,
                     2.0,
@@ -6368,47 +6465,58 @@ impl App {
         let lang = self.lang();
         let mut changed = false;
         // Barra superior compacta estilo VEGAS Pro 21 (p. 61): Layout ("Todos" ou individual), Escala e Matriz
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("sc_layout_mode")
-                .selected_text(self.scopes_layout.label_in(lang))
-                .show_ui(ui, |ui| {
-                    for ly in ScopeViewLayout::ALL {
-                        ui.selectable_value(&mut self.scopes_layout, ly, ly.label_in(lang));
-                    }
-                });
+        let sc_tb_bg = self.theme.toolbar_bg;
+        let sc_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(sc_tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, sc_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("sc_layout_mode")
+                        .selected_text(self.scopes_layout.label_in(lang))
+                        .show_ui(ui, |ui| {
+                            for ly in ScopeViewLayout::ALL {
+                                ui.selectable_value(&mut self.scopes_layout, ly, ly.label_in(lang));
+                            }
+                        });
 
-            ui.separator();
-            ui.label(tr(lang, "Escala:"));
-            egui::ComboBox::from_id_salt("sc_scale")
-                .selected_text(self.scopes_config.waveform_scale.label())
-                .show_ui(ui, |ui| {
-                    for s in neoveg_engine::scopes::WaveformScale::ALL {
-                        if ui
-                            .selectable_value(&mut self.scopes_config.waveform_scale, s, s.label())
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    }
-                });
+                    ui.separator();
+                    ui.label(tr(lang, "Escala:"));
+                    egui::ComboBox::from_id_salt("sc_scale")
+                        .selected_text(self.scopes_config.waveform_scale.label())
+                        .show_ui(ui, |ui| {
+                            for s in neoveg_engine::scopes::WaveformScale::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.scopes_config.waveform_scale,
+                                        s,
+                                        s.label(),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
 
-            ui.separator();
-            ui.label(tr(lang, "Matriz:"));
-            egui::ComboBox::from_id_salt("sc_matrix")
-                .selected_text(self.scopes_config.matrix.label())
-                .show_ui(ui, |ui| {
-                    for m in neoveg_engine::scopes::ScopeColorMatrix::ALL {
-                        if ui
-                            .selectable_value(&mut self.scopes_config.matrix, m, m.label())
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    }
+                    ui.separator();
+                    ui.label(tr(lang, "Matriz:"));
+                    egui::ComboBox::from_id_salt("sc_matrix")
+                        .selected_text(self.scopes_config.matrix.label())
+                        .show_ui(ui, |ui| {
+                            for m in neoveg_engine::scopes::ScopeColorMatrix::ALL {
+                                if ui
+                                    .selectable_value(&mut self.scopes_config.matrix, m, m.label())
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
                 });
-        });
-
-        ui.separator();
+            });
+        ui.add_space(2.0);
 
         let Some(t) = self.scopes_tex.clone() else {
             ui.label(tr(
