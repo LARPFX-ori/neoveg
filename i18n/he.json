@@ -3573,5 +3573,7 @@
   "Efeitos de mídia — {name}": "Media FX — {name}",
   "Sincronizar eventos pelo áudio": "Synchronize Events by Audio",
   "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Select two or more audio events (the one on the topmost track is the reference).",
-  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} event(s) synchronized by audio; {k} without a match."
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} event(s) synchronized by audio; {k} without a match.",
+  "Normalizar": "Normalize",
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Brings the peak of the used section to -0.1 dBFS and recalculates after splitting or trimming."
 }

@@ -152,6 +152,9 @@ pub enum PlaceTarget {
     Trimmer,
 }
 
+/// Pico alvo da chave Normalizar (o padrão do VEGAS Pro).
+pub(crate) const NORMALIZE_TARGET_DBFS: f32 = -0.1;
+
 pub enum LoadMsg {
     Imported(media::Imported, Option<PlaceTarget>),
     /// Áudio decodificado para a prévia do Explorer (fora do projeto).
@@ -434,6 +437,8 @@ pub struct App {
     pub explorer_filter: String,
     /// Estado de navegação do Explorer (histórico voltar/avançar, favoritos, modo lista/detalhes, p. 45).
     pub explorer_ui: crate::panels::ExplorerState,
+    /// Geração da sessão já vista pelo recálculo da chave Normalizar.
+    norm_gen: u64,
     pub render_job: Option<RenderJob>,
     pub(crate) script_job: Option<ScriptJob>,
     /// Sincronização das janelas de extensão em segundo plano.
@@ -1153,6 +1158,7 @@ impl App {
             explorer_dir,
             explorer_filter: String::new(),
             explorer_ui: crate::panels::ExplorerState::default(),
+            norm_gen: 0,
             render_job: None,
             script_job: None,
             ext_sync: ExtSyncState::default(),
@@ -2895,6 +2901,31 @@ impl App {
 
     /// Abre arquivos do disco no Trimmer: entram na Mídia do Projeto, sem
     /// criar eventos, e o último abre no Trimmer quando terminar de carregar.
+    /// Depois de uma edição, recalcula a chave Normalizar dos eventos cujo
+    /// trecho mudou (VEGAS Pro 22.2, *Auto Normalize*).
+    fn refresh_normalize_after_edit(&mut self) {
+        if self.session.generation == self.norm_gen {
+            return;
+        }
+        let any = self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| t.events.iter())
+            .any(|e| e.normalize.is_some());
+        if any {
+            let map = self.media.audio_map();
+            if neoveg_engine::engine::audio_tools::refresh_auto_normalize(
+                &mut self.session.project,
+                &map,
+                NORMALIZE_TARGET_DBFS,
+            ) {
+                self.session.changed();
+            }
+        }
+        self.norm_gen = self.session.generation;
+    }
+
     /// Prévia do Explorer: decodifica o áudio do arquivo em segundo plano,
     /// sem pô-lo no projeto, e toca pelo canal de prévia (o do Trimmer).
     /// shortcut: só o áudio; o vídeo na Prévia de Vídeo fica para quando pedirem.
@@ -6639,6 +6670,7 @@ impl App {
     }
 
     pub fn frame_ui(&mut self, ctx: &egui::Context) {
+        self.refresh_normalize_after_edit();
         neoveg_common::time::set_display_tempo(
             self.project.settings.bpm,
             self.project.settings.beats_per_measure,

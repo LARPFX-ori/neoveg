@@ -3573,5 +3573,7 @@
   "Efeitos de mídia — {name}": "Efectos de medios — {name}",
   "Sincronizar eventos pelo áudio": "Sincronizar eventos por audio",
   "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Seleccione dos o más eventos de audio (el de la pista superior es la referencia).",
-  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} evento(s) sincronizado(s) por audio; {k} sin coincidencia."
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} evento(s) sincronizado(s) por audio; {k} sin coincidencia.",
+  "Normalizar": "Normalizar",
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Lleva el pico del tramo a -0,1 dBFS y lo recalcula al dividir o recortar."
 }

@@ -3573,5 +3573,7 @@
   "Efeitos de mídia — {name}": "メディア FX — {name}",
   "Sincronizar eventos pelo áudio": "オーディオでイベントを同期",
   "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "2 つ以上のオーディオ イベントを選択してください (最上位トラックのものが基準)。",
-  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} 件のイベントをオーディオで同期しました。一致なし: {k} 件。"
+  "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} 件のイベントをオーディオで同期しました。一致なし: {k} 件。",
+  "Normalizar": "ノーマライズ",
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "使用範囲のピークを -0.1 dBFS に合わせ、分割やトリムの後に再計算します。"
 }
