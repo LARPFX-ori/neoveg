@@ -5480,6 +5480,9 @@ impl App {
                         ui.end_row();
                         ui.label(tr(lang, "Espaçamento de caracteres (Tracking)"));
                         ui.add(egui::Slider::new(&mut t.tracking, -0.2..=1.0).step_by(0.01));
+                        if t.tracking.abs() < 1e-4 {
+                            t.tracking = 0.0;
+                        }
                         ui.end_row();
                         ui.label(tr(lang, "Quebra automática de linha"));
                         ui.horizontal(|ui| {
