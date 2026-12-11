@@ -391,13 +391,21 @@ impl App {
             .iter()
             .map(|c| (*c, c.name_in(lang)))
             .collect();
-        category_row(ui, lang, &mut self.gen_browser.cat, &cats);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.gen_browser.search)
-                .hint_text(tr(lang, "Buscar plug-ins"))
-                .desired_width(220.0),
-        );
-        ui.separator();
+        let tb_bg = self.theme.toolbar_bg;
+        let tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(egui::Stroke::new(1.0_f32, tb_border))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.gen_browser.search)
+                        .hint_text(tr(lang, "Buscar plug-ins"))
+                        .desired_width(220.0),
+                );
+                category_row(ui, lang, &mut self.gen_browser.cat, &cats);
+            });
+        ui.add_space(2.0);
 
         if self.gen_browser.cat == BrowserCat::ThirdParty {
             self.third_party_generators(ui);
