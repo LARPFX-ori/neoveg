@@ -3580,5 +3580,11 @@
   "Controla o ducking automático": "Contrôle le ducking automatique",
   "Abaixa com o ducking automático": "S'atténue avec le ducking automatique",
   "O som desta trilha abaixa as trilhas que ouvem o ducking.": "Le son de cette piste baisse les pistes à l'écoute du ducking.",
-  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "Cette piste baisse de 12 dB pendant qu'une piste de contrôle sonne."
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "Cette piste baisse de 12 dB pendant qu'une piste de contrôle sonne.",
+  "Para:": "Pour :",
+  "Internet e redes sociais": "Internet et réseaux sociaux",
+  "Produção e arquivo": "Production et archivage",
+  "Sequência de imagens": "Séquence d'images",
+  "Lista completa": "Liste complète",
+  "Mostra todos os formatos; desligada, só os mais usados.": "Affiche tous les formats ; désactivée, seulement les plus utilisés."
 }

@@ -3580,5 +3580,11 @@
   "Controla o ducking automático": "Steuert automatisches Ducking",
   "Abaixa com o ducking automático": "Wird durch automatisches Ducking abgesenkt",
   "O som desta trilha abaixa as trilhas que ouvem o ducking.": "Der Klang dieser Spur senkt die Spuren, die auf das Ducking hören.",
-  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "Diese Spur sinkt um 12 dB, solange eine Steuerspur klingt."
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "Diese Spur sinkt um 12 dB, solange eine Steuerspur klingt.",
+  "Para:": "Für:",
+  "Internet e redes sociais": "Internet und soziale Medien",
+  "Produção e arquivo": "Produktion und Archiv",
+  "Sequência de imagens": "Bildsequenz",
+  "Lista completa": "Vollständige Liste",
+  "Mostra todos os formatos; desligada, só os mais usados.": "Zeigt alle Formate; aus, nur die meistgenutzten."
 }

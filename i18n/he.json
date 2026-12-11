@@ -3580,5 +3580,11 @@
   "Controla o ducking automático": "Controls Auto Ducking",
   "Abaixa com o ducking automático": "Ducks with Auto Ducking",
   "O som desta trilha abaixa as trilhas que ouvem o ducking.": "This track's sound lowers the tracks that listen to ducking.",
-  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "This track drops 12 dB while a control track is sounding."
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "This track drops 12 dB while a control track is sounding.",
+  "Para:": "For:",
+  "Internet e redes sociais": "Internet and social media",
+  "Produção e arquivo": "Production and archive",
+  "Sequência de imagens": "Image sequence",
+  "Lista completa": "Full list",
+  "Mostra todos os formatos; desligada, só os mais usados.": "Shows every format; when off, only the most used ones."
 }
