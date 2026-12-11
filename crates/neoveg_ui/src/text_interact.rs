@@ -150,7 +150,10 @@ pub(crate) struct TextDragResult {
     pub snap_y: Option<f32>,
 }
 
-fn snap_axis(v: f32) -> (f32, Option<f32>) {
+fn snap_axis_with_guides(v: f32, custom_guides: &[f32]) -> (f32, Option<f32>) {
+    if let Some(g) = crate::preview_interact_tools::snap_to_custom_guides(v, custom_guides) {
+        return (g, Some(g));
+    }
     for &t in &SNAP_TARGETS {
         if (v - t).abs() <= SNAP_THRESH {
             return (t, Some(t));
@@ -160,6 +163,7 @@ fn snap_axis(v: f32) -> (f32, Option<f32>) {
 }
 
 /// Calcula o novo `TextSpec` ao arrastar `hit` de `from` até `to`.
+#[cfg(test)]
 pub(crate) fn text_drag(
     start: &TextSpec,
     g0: &TextGeom,
@@ -168,6 +172,23 @@ pub(crate) fn text_drag(
     from: Pos2,
     to: Pos2,
     snap: bool,
+) -> TextDragResult {
+    text_drag_with_guides(start, g0, img, hit, from, to, snap, &[], &[])
+}
+
+/// Calcula o novo `TextSpec` ao arrastar `hit` de `from` até `to`, considerando
+/// também guias personalizadas puxadas das réguas.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text_drag_with_guides(
+    start: &TextSpec,
+    g0: &TextGeom,
+    img: Rect,
+    hit: TextHit,
+    from: Pos2,
+    to: Pos2,
+    snap: bool,
+    guides_v: &[f32],
+    guides_h: &[f32],
 ) -> TextDragResult {
     let mut out = start.clone();
     if !finite(from) || !finite(to) || img.width() <= 0.0 || img.height() <= 0.0 {
@@ -195,12 +216,12 @@ pub(crate) fn text_drag(
             let raw_x = (sx + d.x / w).clamp(-0.5, 1.5);
             let raw_y = (sy + d.y / h).clamp(-0.5, 1.5);
             let (nx, snap_x) = if snap {
-                snap_axis(raw_x)
+                snap_axis_with_guides(raw_x, guides_v)
             } else {
                 (raw_x, None)
             };
             let (ny, snap_y) = if snap {
-                snap_axis(raw_y)
+                snap_axis_with_guides(raw_y, guides_h)
             } else {
                 (raw_y, None)
             };
@@ -489,7 +510,17 @@ impl App {
             pointer,
         ) {
             let snap = !ui.input(|i| i.modifiers.alt);
-            let res = text_drag(&dg.start, &dg.g0, img, dg.hit, dg.from, to, snap);
+            let res = text_drag_with_guides(
+                &dg.start,
+                &dg.g0,
+                img,
+                dg.hit,
+                dg.from,
+                to,
+                snap,
+                &self.preview_guides.vertical,
+                &self.preview_guides.horizontal,
+            );
             dg.snap_x = res.snap_x;
             dg.snap_y = res.snap_y;
             if res.spec != current_spec {

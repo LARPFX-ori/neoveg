@@ -46,6 +46,7 @@ mod pan_crop_window;
 mod panels;
 mod pip_interact;
 mod plugin_manager;
+mod preview_interact_tools;
 mod preview_overlays;
 mod preview_toolbar;
 mod project_media;

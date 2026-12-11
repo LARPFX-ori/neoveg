@@ -345,6 +345,9 @@ pub struct App {
     pub audio: AudioOut,
     pub(crate) preview: Preview,
     pub(crate) preview_tex: Option<TextureHandle>,
+    pub(crate) preview_last_rgba: Option<image::RgbaImage>,
+    pub(crate) preview_guides: crate::preview_interact_tools::PreviewGuidesState,
+    pub(crate) preview_eyedropper: bool,
     pub(crate) preview_split_tex: Option<TextureHandle>,
     pub(crate) preview_clipboard: Option<(TextureHandle, image::RgbaImage)>,
     pub(crate) ram_preview: neoveg_engine::playback::RamPreviewCache,
@@ -1079,6 +1082,9 @@ impl App {
             audio,
             preview,
             preview_tex: None,
+            preview_last_rgba: None,
+            preview_guides: Default::default(),
+            preview_eyedropper: false,
             preview_split_tex: None,
             preview_clipboard: None,
             ram_preview: neoveg_engine::playback::RamPreviewCache::default(),
@@ -3345,6 +3351,7 @@ impl App {
                         Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR))
                 }
             }
+            self.preview_last_rgba = Some(res.image);
             if let Some(alt_img) = res.split_alt {
                 let alt_ci = rgba_to_color_image(&alt_img);
                 match &mut self.preview_split_tex {
@@ -3488,6 +3495,7 @@ impl App {
                                 Some(ctx.load_texture("preview", ci, egui::TextureOptions::LINEAR));
                         }
                     }
+                    self.preview_last_rgba = Some(cached.clone());
                     self.last_req = key;
                     self.preview_inflight = false;
                     return;
