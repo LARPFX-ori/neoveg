@@ -459,6 +459,8 @@ pub struct App {
     /// Nível VU (RMS com balística de ~300 ms) por trilha e barramento.
     pub(crate) vu_levels: HashMap<Id, [f32; 2]>,
     pub(crate) master_hold: [f32; 2],
+    /// Pico retido (latch) dos canais L/R do Master Bus até o usuário zerar clicando na leitura.
+    pub(crate) master_peak_hold: [f32; 2],
     pub loudness_target: LoudnessTarget,
     pub loudness_live: LoudnessSnapshot,
     pub loudness_report: Option<LoudnessReport>,
@@ -1212,6 +1214,7 @@ impl App {
             meters_hold: HashMap::new(),
             vu_levels: HashMap::new(),
             master_hold: [0.0; 2],
+            master_peak_hold: [0.0; 2],
             loudness_target: LoudnessTarget::default(),
             loudness_live: LoudnessSnapshot::default(),
             loudness_report: None,
@@ -6513,6 +6516,7 @@ impl App {
         }
         for k in 0..2 {
             self.master_hold[k] = (self.master_hold[k] * decay).max(m.master[k]);
+            self.master_peak_hold[k] = self.master_peak_hold[k].max(m.master[k]);
         }
         let a = crate::panels::vu_smoothing(dt);
         for (id, v) in m.track_rms.into_iter().chain(m.bus_rms) {
