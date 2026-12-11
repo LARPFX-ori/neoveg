@@ -632,6 +632,12 @@ impl App {
                 .checkbox(&mut g.rulers, tr(lang, "Réguas (pixels do projeto)"))
                 .changed();
         }
+        if !self.preview_guides.is_empty()
+            && ui.button(tr(lang, "Limpar guias personalizadas")).clicked()
+        {
+            self.preview_guides.clear();
+            ui.close_menu();
+        }
         ui.menu_button(tr(lang, "Isolamento de canal"), |ui| {
             for m in crate::preview_overlays::ChannelIsolation::ALL {
                 if ui
@@ -1849,8 +1855,12 @@ impl App {
                 ui.id().with("pv_zoom_pan_canvas"),
                 Sense::click_and_drag(),
             );
-            // controles do efeito selecionado, gradiente ou texto ativo por cima da área (VEGAS Pro: interacts)
-            if !self.fx_interacts(ui, img_rect) && !self.gradient_gen_interacts(ui, img_rect) {
+            // conta-gotas, guias das réguas, efeitos espaciais, gradiente ou texto (VEGAS Pro: interacts)
+            if !self.preview_eyedropper_interact(ui, img_rect)
+                && !self.preview_guides_interact(ui, rect, img_rect, proj_w, proj_h)
+                && !self.fx_interacts(ui, img_rect)
+                && !self.gradient_gen_interacts(ui, img_rect)
+            {
                 self.text_interacts(ui, img_rect);
             }
             canvas_resp.context_menu(|ui| {

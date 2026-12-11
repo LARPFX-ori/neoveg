@@ -4869,6 +4869,21 @@ impl App {
                                     );
                                     ui.add_space(4.0);
                                 }
+                                if crate::preview_interact_tools::supports_eyedropper(fx.kind) {
+                                    ui.horizontal(|ui| {
+                                        let active = self.preview_eyedropper;
+                                        if ui
+                                            .selectable_label(
+                                                active,
+                                                tr(lang, "Conta-gotas (Prévia de Vídeo)"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.preview_eyedropper = !active;
+                                        }
+                                    });
+                                    ui.add_space(2.0);
+                                }
                                 egui::Grid::new("params").num_columns(3).show(ui, |ui| {
                                     for (pi, spec) in specs.iter().enumerate() {
                                         let Some(p) = fx.params.get_mut(pi) else {
