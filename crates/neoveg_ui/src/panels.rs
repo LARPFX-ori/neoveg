@@ -291,8 +291,14 @@ pub struct ExplorerState {
     pub auto_preview: bool,
     /// Arquivo cuja prévia foi pedida (a decodificação roda em segundo plano).
     pub previewing: Option<PathBuf>,
+    /// Há uma decodificação de prévia em andamento em segundo plano (uma por vez).
+    pub preview_decoding: bool,
+    /// Último arquivo pedido enquanto uma decodificação anterior ainda está ativa.
+    pub preview_pending: Option<PathBuf>,
     /// Id do áudio da prévia no mixer (não é mídia do projeto).
     pub preview_id: Option<Id>,
+    /// Áudio da prévia ativa para reinserir no mixer após edições do projeto.
+    pub preview_audio: Option<std::sync::Arc<neoveg_engine::media::AudioData>>,
 }
 
 impl Default for ExplorerState {
@@ -311,7 +317,10 @@ impl Default for ExplorerState {
             selected: None,
             auto_preview: false,
             previewing: None,
+            preview_decoding: false,
+            preview_pending: None,
             preview_id: None,
+            preview_audio: None,
         }
     }
 }

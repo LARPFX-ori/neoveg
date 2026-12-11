@@ -1696,7 +1696,13 @@ impl App {
         self.session.project.sort_events();
         self.session.refresh_snapshot();
         self.sync_nested_recovery_snapshots();
-        let audio_map = self.media.audio_map();
+        let mut audio_map = self.media.audio_map();
+        if let (Some(pid), Some(pa)) = (
+            self.explorer_ui.preview_id,
+            self.explorer_ui.preview_audio.as_ref(),
+        ) {
+            audio_map.insert(pid, pa.clone());
+        }
         let mut s = util::lock(&self.audio.shared);
         s.project = self.session.snapshot.clone();
         s.audio = audio_map;
@@ -2889,9 +2895,8 @@ impl App {
     /// Prévia do Explorer: decodifica o áudio do arquivo em segundo plano,
     /// sem pô-lo no projeto, e toca pelo canal de prévia (o do Trimmer).
     /// shortcut: só o áudio; o vídeo na Prévia de Vídeo fica para quando pedirem.
-    pub(crate) fn explorer_preview_start(&mut self, path: PathBuf) {
-        self.explorer_preview_stop();
-        self.explorer_ui.previewing = Some(path.clone());
+    fn spawn_explorer_preview(&mut self, path: PathBuf) {
+        self.explorer_ui.preview_decoding = true;
         let tx = self.loader_tx.clone();
         let spawned = crate::util::spawn("prévia do explorer", move || {
             let r = media::import_file(&path)
@@ -2900,13 +2905,26 @@ impl App {
             let _ = tx.send(LoadMsg::ExplorerPreview(path, r));
         });
         if let Err(e) = spawned {
+            self.explorer_ui.preview_decoding = false;
             self.explorer_ui.previewing = None;
             self.set_status(e);
         }
     }
 
+    pub(crate) fn explorer_preview_start(&mut self, path: PathBuf) {
+        self.explorer_preview_stop();
+        self.explorer_ui.previewing = Some(path.clone());
+        if self.explorer_ui.preview_decoding {
+            self.explorer_ui.preview_pending = Some(path);
+            return;
+        }
+        self.spawn_explorer_preview(path);
+    }
+
     pub(crate) fn explorer_preview_stop(&mut self) {
         self.explorer_ui.previewing = None;
+        self.explorer_ui.preview_pending = None;
+        self.explorer_ui.preview_audio = None;
         let Some(id) = self.explorer_ui.preview_id.take() else {
             return;
         };
@@ -2922,6 +2940,13 @@ impl App {
         path: PathBuf,
         r: Result<Option<Arc<media::AudioData>>, String>,
     ) {
+        self.explorer_ui.preview_decoding = false;
+        if let Some(next) = self.explorer_ui.preview_pending.take() {
+            if self.explorer_ui.previewing.as_ref() == Some(&next) {
+                self.spawn_explorer_preview(next);
+            }
+            return;
+        }
         // outra seleção ou Parar chegaram antes: descarta
         if self.explorer_ui.previewing.as_ref() != Some(&path) {
             return;
@@ -2946,6 +2971,7 @@ impl App {
         self.trimmer.playing = false;
         let id = new_id();
         self.explorer_ui.preview_id = Some(id);
+        self.explorer_ui.preview_audio = Some(audio.clone());
         let mut s = util::lock(&self.audio.shared);
         s.audio.insert(id, audio);
         s.trimmer_audio = Some(neoveg_engine::playback::TrimmerAudioPlayback {

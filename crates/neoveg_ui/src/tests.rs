@@ -2866,3 +2866,44 @@ fn previa_do_explorer_toca_sem_importar_e_para() {
     app.explorer_preview_ready(std::path::PathBuf::from("c.png"), Ok(None));
     assert!(app.explorer_ui.previewing.is_none() && app.explorer_ui.preview_id.is_none());
 }
+
+#[test]
+fn previa_do_explorer_mantem_audio_apos_edicao_e_serializa_decodificacao() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_context(&ctx, None);
+    let audio = std::sync::Arc::new(crate::media::AudioData::from_interleaved(
+        48_000,
+        2,
+        vec![0.1; 9600],
+    ));
+    let a = std::path::PathBuf::from("a.wav");
+    app.explorer_ui.previewing = Some(a.clone());
+    app.explorer_preview_ready(a.clone(), Ok(Some(audio.clone())));
+    let id = app.explorer_ui.preview_id.expect("prévia tocando");
+
+    // Editar o projeto e sincronizar o snapshot não pode remover o áudio da prévia
+    app.session.changed();
+    app.sync_snapshot();
+    {
+        let s = crate::util::lock(&app.audio.shared);
+        assert!(
+            s.audio.contains_key(&id),
+            "áudio da prévia deve permanecer no mixer após sync_snapshot"
+        );
+    }
+
+    // Enquanto uma decodificação está em andamento, novos cliques guardam apenas o último pedido
+    let b = std::path::PathBuf::from("b.wav");
+    let c = std::path::PathBuf::from("c.wav");
+    app.explorer_ui.preview_decoding = true;
+    app.explorer_preview_start(b);
+    app.explorer_preview_start(c.clone());
+    assert_eq!(app.explorer_ui.preview_pending.as_ref(), Some(&c));
+    assert_eq!(app.explorer_ui.previewing.as_ref(), Some(&c));
+    assert!(app.explorer_ui.preview_decoding);
+
+    // Quando a decodificação anterior termina, o resultado antigo é descartado e o pendente é despachado
+    app.explorer_preview_ready(a, Ok(Some(audio)));
+    assert!(app.explorer_ui.preview_pending.is_none());
+    assert!(app.explorer_ui.preview_id.is_none());
+}
