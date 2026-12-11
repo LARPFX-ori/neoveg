@@ -3575,5 +3575,10 @@
   "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).",
   "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.",
   "Normalizar": "Normalizar",
-  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar."
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.",
+  "Controle de ducking": "Controle de ducking",
+  "Controla o ducking automático": "Controla o ducking automático",
+  "Abaixa com o ducking automático": "Abaixa com o ducking automático",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "O som desta trilha abaixa as trilhas que ouvem o ducking.",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa."
 }

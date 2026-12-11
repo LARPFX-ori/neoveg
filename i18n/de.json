@@ -3575,5 +3575,10 @@
   "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Wählen Sie zwei oder mehr Audioereignisse (das auf der obersten Spur ist die Referenz).",
   "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} Ereignis(se) über Audio synchronisiert; {k} ohne Übereinstimmung.",
   "Normalizar": "Normalisieren",
-  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Bringt die Spitze des Abschnitts auf -0,1 dBFS und berechnet nach Teilen oder Trimmen neu."
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Bringt die Spitze des Abschnitts auf -0,1 dBFS und berechnet nach Teilen oder Trimmen neu.",
+  "Controle de ducking": "Ducking-Steuerung",
+  "Controla o ducking automático": "Steuert automatisches Ducking",
+  "Abaixa com o ducking automático": "Wird durch automatisches Ducking abgesenkt",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "Der Klang dieser Spur senkt die Spuren, die auf das Ducking hören.",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "Diese Spur sinkt um 12 dB, solange eine Steuerspur klingt."
 }

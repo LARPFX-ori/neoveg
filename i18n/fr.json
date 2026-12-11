@@ -3575,5 +3575,10 @@
   "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Sélectionnez au moins deux événements audio (celui de la piste la plus haute sert de référence).",
   "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} événement(s) synchronisé(s) par l'audio ; {k} sans correspondance.",
   "Normalizar": "Normaliser",
-  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Amène la crête du passage à -0,1 dBFS et recalcule après découpe ou rognage."
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Amène la crête du passage à -0,1 dBFS et recalcule après découpe ou rognage.",
+  "Controle de ducking": "Contrôle du ducking",
+  "Controla o ducking automático": "Contrôle le ducking automatique",
+  "Abaixa com o ducking automático": "S'atténue avec le ducking automatique",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "Le son de cette piste baisse les pistes à l'écoute du ducking.",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "Cette piste baisse de 12 dB pendant qu'une piste de contrôle sonne."
 }

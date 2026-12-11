@@ -3575,5 +3575,10 @@
   "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "2 つ以上のオーディオ イベントを選択してください (最上位トラックのものが基準)。",
   "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} 件のイベントをオーディオで同期しました。一致なし: {k} 件。",
   "Normalizar": "ノーマライズ",
-  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "使用範囲のピークを -0.1 dBFS に合わせ、分割やトリムの後に再計算します。"
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "使用範囲のピークを -0.1 dBFS に合わせ、分割やトリムの後に再計算します。",
+  "Controle de ducking": "オート ダッキング制御",
+  "Controla o ducking automático": "オート ダッキングを制御",
+  "Abaixa com o ducking automático": "オート ダッキングで下げる",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "このトラックの音でダッキングを受けるトラックを下げます。",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "制御トラックが鳴っている間、このトラックは 12 dB 下がります。"
 }

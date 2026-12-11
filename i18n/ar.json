@@ -3575,5 +3575,10 @@
   "Selecione dois ou mais eventos de áudio (o da trilha mais alta é a referência).": "Select two or more audio events (the one on the topmost track is the reference).",
   "{m} evento(s) sincronizado(s) pelo áudio; {k} sem correspondência.": "{m} event(s) synchronized by audio; {k} without a match.",
   "Normalizar": "Normalize",
-  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Brings the peak of the used section to -0.1 dBFS and recalculates after splitting or trimming."
+  "Leva o pico do trecho a -0,1 dBFS e recalcula ao cortar ou aparar.": "Brings the peak of the used section to -0.1 dBFS and recalculates after splitting or trimming.",
+  "Controle de ducking": "Auto Ducking Control",
+  "Controla o ducking automático": "Controls Auto Ducking",
+  "Abaixa com o ducking automático": "Ducks with Auto Ducking",
+  "O som desta trilha abaixa as trilhas que ouvem o ducking.": "This track's sound lowers the tracks that listen to ducking.",
+  "Esta trilha abaixa 12 dB enquanto uma trilha controladora soa.": "This track drops 12 dB while a control track is sounding."
 }
