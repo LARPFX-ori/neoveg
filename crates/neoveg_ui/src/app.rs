@@ -6622,16 +6622,49 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
-            self.menu_bar(ui);
-            self.toolbar(ui);
-        });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| self.status_bar(ui));
+        let th_menu = self.theme.menu_bg;
+        let th_toolbar = self.theme.toolbar_bg;
+        let th_div = self.theme.border_subtle;
+        let th_border = self.theme.border;
+        egui::TopBottomPanel::top("menu")
+            .frame(
+                egui::Frame::NONE
+                    .fill(th_menu)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .stroke(egui::Stroke::new(1.0_f32, th_div)),
+            )
+            .show(ctx, |ui| {
+                self.menu_bar(ui);
+            });
+        egui::TopBottomPanel::top("main_toolbar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(th_toolbar)
+                    .inner_margin(egui::Margin::symmetric(6, 3))
+                    .stroke(egui::Stroke::new(1.0_f32, th_border)),
+            )
+            .show(ctx, |ui| {
+                self.toolbar(ui);
+            });
+        egui::TopBottomPanel::bottom("status")
+            .frame(
+                egui::Frame::NONE
+                    .fill(th_menu)
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .stroke(egui::Stroke::new(1.0_f32, th_div)),
+            )
+            .show(ctx, |ui| self.status_bar(ui));
 
         let tl_bottom = self.prefs.edit_layout.timeline_at_bottom;
         let tr_bottom = self.prefs.edit_layout.transport_at_bottom;
+        let tr_frame = egui::Frame::NONE
+            .fill(th_toolbar)
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .stroke(egui::Stroke::new(1.0_f32, th_border));
         if tr_bottom {
-            egui::TopBottomPanel::bottom("transport_bot").show(ctx, |ui| self.transport_bar(ui));
+            egui::TopBottomPanel::bottom("transport_bot")
+                .frame(tr_frame)
+                .show(ctx, |ui| self.transport_bar(ui));
         }
         self.show_dock_panel(ctx, tl_bottom);
         if !tr_bottom {
@@ -6640,7 +6673,9 @@ impl App {
             } else {
                 egui::TopBottomPanel::bottom("transport_mid_bot")
             };
-            tr_panel.show(ctx, |ui| self.transport_bar(ui));
+            tr_panel
+                .frame(tr_frame)
+                .show(ctx, |ui| self.transport_bar(ui));
         }
         egui::CentralPanel::default().show(ctx, |ui| self.timeline_ui(ui));
 

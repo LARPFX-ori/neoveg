@@ -152,55 +152,93 @@ pub struct ThemeColors {
     /// Chanfros 3D sutis nos cabeçalhos e painéis, como nos temas antigos
     /// (Clássico v1–v7, Claro XP v8 e Prata v10–v14).
     pub classic_bevel: bool,
+    /// Superfície da barra de menu e da barra de status.
+    pub menu_bg: Color32,
+    /// Superfície da barra de ferramentas principal, transporte e cabeçalhos de painel.
+    pub toolbar_bg: Color32,
+    /// Fundo da faixa de abas de painéis acoplados (dock).
+    pub tab_bar_bg: Color32,
+    /// Fundo da aba ativa no dock.
+    pub tab_active_bg: Color32,
+    /// Borda sutil para divisores internos de estúdio.
+    pub border_subtle: Color32,
+    /// Poço recuado dos medidores de pico/VU.
+    pub meter_well: Color32,
+    /// Faixa verde dos medidores LED.
+    pub meter_green: Color32,
+    /// Faixa amarela dos medidores LED.
+    pub meter_yellow: Color32,
+    /// Faixa laranja dos medidores LED.
+    pub meter_orange: Color32,
+    /// Faixa vermelha (clip) dos medidores LED.
+    pub meter_red: Color32,
+    /// Cor de destaque do botão de gravação.
+    pub record_accent: Color32,
+    /// Fundo do botão Mute ativo (M).
+    pub mute_active: Color32,
+    /// Fundo do botão Solo ativo (S).
+    pub solo_active: Color32,
 }
 
 pub fn palette(id: ThemeId) -> ThemeColors {
     match id {
         ThemeId::VegasEscuro => ThemeColors {
-            // Geração 15–22: cinza neutro 34 em painéis, régua, cabeçalhos e
-            // faixas (tons observados na interface)
+            // Geração 15–22: hierarquia escura neutra de estúdio (#121212 → #242424)
             dark_mode: true,
             high_contrast: false,
-            panel_fill: Color32::from_rgb(34, 34, 34),
-            window_fill: Color32::from_rgb(40, 40, 40),
-            extreme_bg: Color32::from_rgb(20, 20, 20),
-            widget_bg: Color32::from_rgb(46, 46, 46),
-            widget_hover_bg: Color32::from_rgb(62, 62, 62),
-            selection_bg: Color32::from_rgb(38, 108, 192),
-            text_primary: Color32::from_rgb(234, 236, 240),
-            text_muted: Color32::from_rgb(176, 180, 190),
-            border: Color32::from_rgb(58, 58, 58),
-            accent: Color32::from_rgb(120, 200, 255),
-            timecode_fg: Color32::from_rgb(228, 232, 238),
-            offline_fg: Color32::from_rgb(245, 130, 90),
-            tl_bg: Color32::from_rgb(34, 34, 34),
-            tl_header_bg: Color32::from_rgb(34, 34, 34),
-            tl_header_sel: Color32::from_rgb(50, 66, 86),
-            tl_header_idle: Color32::from_rgb(36, 36, 36),
-            tl_loop_bar: Color32::from_rgb(28, 28, 28),
-            tl_marker_bar: Color32::from_rgb(30, 30, 30),
-            tl_ruler_bg: Color32::from_rgb(34, 34, 34),
+            panel_fill: Color32::from_rgb(33, 33, 33),
+            window_fill: Color32::from_rgb(36, 36, 36),
+            extreme_bg: Color32::from_rgb(18, 18, 18),
+            widget_bg: Color32::from_rgb(44, 44, 44),
+            widget_hover_bg: Color32::from_rgb(58, 58, 58),
+            selection_bg: Color32::from_rgb(26, 114, 206),
+            text_primary: Color32::from_rgb(232, 234, 238),
+            text_muted: Color32::from_rgb(166, 170, 178),
+            border: Color32::from_rgb(50, 50, 50),
+            accent: Color32::from_rgb(64, 166, 255),
+            timecode_fg: Color32::from_rgb(236, 238, 242),
+            offline_fg: Color32::from_rgb(228, 134, 114),
+            tl_bg: Color32::from_rgb(25, 25, 25),
+            tl_header_bg: Color32::from_rgb(33, 33, 33),
+            tl_header_sel: Color32::from_rgb(44, 62, 84),
+            tl_header_idle: Color32::from_rgb(33, 33, 33),
+            tl_loop_bar: Color32::from_rgb(22, 22, 22),
+            tl_marker_bar: Color32::from_rgb(23, 23, 23),
+            tl_ruler_bg: Color32::from_rgb(31, 31, 31),
             tl_grid_line: Color32::from_rgb(44, 44, 44),
-            tl_lane_even: Color32::from_rgb(37, 37, 37),
-            tl_lane_odd: Color32::from_rgb(34, 34, 34),
-            tl_playhead_edit: Color32::from_rgb(255, 220, 90),
-            tl_playhead_live: Color32::from_rgb(255, 120, 60),
-            tl_loop_active: Color32::from_rgb(76, 136, 224),
-            tl_loop_inactive: Color32::from_rgb(74, 76, 88),
-            tl_marker: Color32::from_rgb(232, 140, 44),
-            tl_region: Color32::from_rgb(66, 178, 92),
-            tl_sel_band: Color32::from_rgba_unmultiplied(76, 136, 224, 42),
-            tl_fade: Color32::from_rgb(250, 246, 150),
+            tl_lane_even: Color32::from_rgb(29, 29, 29),
+            tl_lane_odd: Color32::from_rgb(25, 25, 25),
+            tl_playhead_edit: Color32::from_rgb(246, 246, 248),
+            tl_playhead_live: Color32::from_rgb(240, 102, 74),
+            tl_loop_active: Color32::from_rgb(56, 136, 216),
+            tl_loop_inactive: Color32::from_rgb(72, 74, 84),
+            tl_marker: Color32::from_rgb(232, 154, 58),
+            tl_region: Color32::from_rgb(44, 174, 78),
+            tl_sel_band: Color32::from_rgba_unmultiplied(56, 136, 216, 42),
+            tl_fade: Color32::from_rgb(90, 152, 236),
             tl_crossfade: Color32::from_rgb(90, 175, 255),
             tl_gain_line: Color32::from_rgb(130, 235, 155),
-            tl_env_primary: Color32::from_rgb(90, 160, 255),
-            tl_env_secondary: Color32::from_rgb(255, 110, 110),
-            tl_event_border: Color32::from_gray(14),
-            tl_event_sel_border: Color32::WHITE,
-            tl_preview_bg: Color32::from_rgb(34, 34, 34),
+            tl_env_primary: Color32::from_rgb(90, 118, 232),
+            tl_env_secondary: Color32::from_rgb(240, 102, 74),
+            tl_event_border: Color32::from_rgb(13, 13, 13),
+            tl_event_sel_border: Color32::from_rgb(244, 198, 66),
+            tl_preview_bg: Color32::from_rgb(12, 12, 12),
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: false,
+            menu_bg: Color32::from_rgb(28, 28, 28),
+            toolbar_bg: Color32::from_rgb(35, 35, 35),
+            tab_bar_bg: Color32::from_rgb(24, 24, 24),
+            tab_active_bg: Color32::from_rgb(36, 36, 36),
+            border_subtle: Color32::from_rgb(38, 38, 38),
+            meter_well: Color32::from_rgb(12, 12, 12),
+            meter_green: Color32::from_rgb(28, 224, 62),
+            meter_yellow: Color32::from_rgb(236, 214, 34),
+            meter_orange: Color32::from_rgb(242, 138, 28),
+            meter_red: Color32::from_rgb(238, 46, 36),
+            record_accent: Color32::from_rgb(240, 102, 74),
+            mute_active: Color32::from_rgb(214, 64, 56),
+            solo_active: Color32::from_rgb(232, 178, 36),
         },
         ThemeId::VegasModerno => ThemeColors {
             // Geração 23/2026: cinza neutro 40 em painéis, régua e faixas,
@@ -242,11 +280,24 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_env_primary: Color32::from_rgb(74, 166, 255),
             tl_env_secondary: Color32::from_rgb(255, 106, 106),
             tl_event_border: Color32::from_gray(12),
-            tl_event_sel_border: Color32::WHITE,
+            tl_event_sel_border: Color32::from_rgb(244, 202, 72),
             tl_preview_bg: Color32::from_rgb(20, 20, 20),
             tl_event_body_k: 1.6,
             tl_event_header_k: 1.6,
             classic_bevel: false,
+            menu_bg: Color32::from_rgb(32, 32, 32),
+            toolbar_bg: Color32::from_rgb(42, 42, 42),
+            tab_bar_bg: Color32::from_rgb(28, 28, 28),
+            tab_active_bg: Color32::from_rgb(44, 44, 44),
+            border_subtle: Color32::from_rgb(48, 48, 48),
+            meter_well: Color32::from_rgb(12, 12, 14),
+            meter_green: Color32::from_rgb(28, 224, 62),
+            meter_yellow: Color32::from_rgb(236, 214, 34),
+            meter_orange: Color32::from_rgb(242, 138, 28),
+            meter_red: Color32::from_rgb(238, 46, 36),
+            record_accent: Color32::from_rgb(242, 98, 72),
+            mute_active: Color32::from_rgb(216, 62, 54),
+            solo_active: Color32::from_rgb(234, 180, 38),
         },
         ThemeId::VegasPrata => ThemeColors {
             // Cinza prata metálico característico da geração Intermediária (v10–v14):
@@ -293,6 +344,19 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: true,
+            menu_bg: Color32::from_rgb(176, 178, 182),
+            toolbar_bg: Color32::from_rgb(164, 166, 170),
+            tab_bar_bg: Color32::from_rgb(138, 140, 145),
+            tab_active_bg: Color32::from_rgb(168, 170, 174),
+            border_subtle: Color32::from_rgb(124, 127, 134),
+            meter_well: Color32::from_rgb(18, 20, 24),
+            meter_green: Color32::from_rgb(28, 212, 60),
+            meter_yellow: Color32::from_rgb(232, 206, 30),
+            meter_orange: Color32::from_rgb(238, 132, 24),
+            meter_red: Color32::from_rgb(232, 42, 34),
+            record_accent: Color32::from_rgb(196, 44, 28),
+            mute_active: Color32::from_rgb(186, 42, 36),
+            solo_active: Color32::from_rgb(212, 154, 18),
         },
         ThemeId::VegasClassico => ThemeColors {
             // Cinza clássico da geração 1.0–7.0 com chanfros 3D, seleção marinho
@@ -339,6 +403,19 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: true,
+            menu_bg: Color32::from_rgb(216, 214, 208),
+            toolbar_bg: Color32::from_rgb(208, 206, 200),
+            tab_bar_bg: Color32::from_rgb(184, 182, 176),
+            tab_active_bg: Color32::from_rgb(212, 210, 204),
+            border_subtle: Color32::from_rgb(164, 162, 156),
+            meter_well: Color32::from_rgb(18, 18, 20),
+            meter_green: Color32::from_rgb(28, 212, 60),
+            meter_yellow: Color32::from_rgb(232, 206, 30),
+            meter_orange: Color32::from_rgb(238, 132, 24),
+            meter_red: Color32::from_rgb(232, 42, 34),
+            record_accent: Color32::from_rgb(192, 42, 24),
+            mute_active: Color32::from_rgb(184, 40, 34),
+            solo_active: Color32::from_rgb(208, 150, 16),
         },
         ThemeId::VegasBranco => ThemeColors {
             // Superfície branca limpa (equivalente ao Interface Type: White)
@@ -384,6 +461,19 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: false,
+            menu_bg: Color32::from_rgb(250, 251, 253),
+            toolbar_bg: Color32::from_rgb(242, 244, 248),
+            tab_bar_bg: Color32::from_rgb(229, 232, 239),
+            tab_active_bg: Color32::from_rgb(250, 251, 254),
+            border_subtle: Color32::from_rgb(214, 219, 228),
+            meter_well: Color32::from_rgb(20, 22, 26),
+            meter_green: Color32::from_rgb(26, 206, 58),
+            meter_yellow: Color32::from_rgb(230, 202, 28),
+            meter_orange: Color32::from_rgb(236, 128, 22),
+            meter_red: Color32::from_rgb(228, 40, 32),
+            record_accent: Color32::from_rgb(202, 46, 28),
+            mute_active: Color32::from_rgb(192, 44, 38),
+            solo_active: Color32::from_rgb(216, 158, 20),
         },
         ThemeId::VegasProfundo => ThemeColors {
             dark_mode: true,
@@ -423,11 +513,24 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_env_primary: Color32::from_rgb(85, 165, 255),
             tl_env_secondary: Color32::from_rgb(255, 105, 105),
             tl_event_border: Color32::from_gray(8),
-            tl_event_sel_border: Color32::from_rgb(245, 245, 255),
+            tl_event_sel_border: Color32::from_rgb(244, 204, 82),
             tl_preview_bg: Color32::from_rgb(8, 8, 10),
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: false,
+            menu_bg: Color32::from_rgb(16, 17, 20),
+            toolbar_bg: Color32::from_rgb(24, 25, 29),
+            tab_bar_bg: Color32::from_rgb(14, 15, 18),
+            tab_active_bg: Color32::from_rgb(28, 29, 34),
+            border_subtle: Color32::from_rgb(36, 38, 44),
+            meter_well: Color32::from_rgb(8, 8, 10),
+            meter_green: Color32::from_rgb(28, 224, 62),
+            meter_yellow: Color32::from_rgb(236, 214, 34),
+            meter_orange: Color32::from_rgb(242, 138, 28),
+            meter_red: Color32::from_rgb(238, 46, 36),
+            record_accent: Color32::from_rgb(240, 96, 68),
+            mute_active: Color32::from_rgb(212, 58, 52),
+            solo_active: Color32::from_rgb(232, 178, 36),
         },
         ThemeId::VegasMedio => ThemeColors {
             dark_mode: true,
@@ -467,11 +570,24 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_env_primary: Color32::from_rgb(100, 175, 255),
             tl_env_secondary: Color32::from_rgb(255, 120, 120),
             tl_event_border: Color32::from_gray(24),
-            tl_event_sel_border: Color32::WHITE,
+            tl_event_sel_border: Color32::from_rgb(250, 214, 84),
             tl_preview_bg: Color32::from_rgb(20, 20, 22),
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: false,
+            menu_bg: Color32::from_rgb(56, 58, 64),
+            toolbar_bg: Color32::from_rgb(70, 72, 78),
+            tab_bar_bg: Color32::from_rgb(50, 52, 58),
+            tab_active_bg: Color32::from_rgb(74, 76, 82),
+            border_subtle: Color32::from_rgb(82, 85, 94),
+            meter_well: Color32::from_rgb(18, 19, 22),
+            meter_green: Color32::from_rgb(32, 224, 68),
+            meter_yellow: Color32::from_rgb(240, 218, 40),
+            meter_orange: Color32::from_rgb(244, 142, 34),
+            meter_red: Color32::from_rgb(242, 52, 42),
+            record_accent: Color32::from_rgb(244, 108, 78),
+            mute_active: Color32::from_rgb(216, 66, 58),
+            solo_active: Color32::from_rgb(236, 184, 42),
         },
         ThemeId::VegasClaro => ThemeColors {
             // Bege/creme quente clássico da geração v8 (estilo Windows XP) com
@@ -518,6 +634,19 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: true,
+            menu_bg: Color32::from_rgb(242, 240, 228),
+            toolbar_bg: Color32::from_rgb(236, 233, 216),
+            tab_bar_bg: Color32::from_rgb(214, 210, 194),
+            tab_active_bg: Color32::from_rgb(240, 238, 224),
+            border_subtle: Color32::from_rgb(186, 182, 168),
+            meter_well: Color32::from_rgb(20, 22, 26),
+            meter_green: Color32::from_rgb(26, 208, 58),
+            meter_yellow: Color32::from_rgb(230, 204, 28),
+            meter_orange: Color32::from_rgb(236, 130, 24),
+            meter_red: Color32::from_rgb(228, 42, 34),
+            record_accent: Color32::from_rgb(196, 44, 24),
+            mute_active: Color32::from_rgb(186, 42, 34),
+            solo_active: Color32::from_rgb(212, 154, 18),
         },
         ThemeId::VegasArdosia => ThemeColors {
             dark_mode: true,
@@ -557,11 +686,24 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_env_primary: Color32::from_rgb(95, 185, 255),
             tl_env_secondary: Color32::from_rgb(255, 115, 120),
             tl_event_border: Color32::from_rgb(14, 18, 24),
-            tl_event_sel_border: Color32::WHITE,
+            tl_event_sel_border: Color32::from_rgb(246, 208, 86),
             tl_preview_bg: Color32::from_rgb(12, 16, 22),
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: false,
+            menu_bg: Color32::from_rgb(25, 31, 41),
+            toolbar_bg: Color32::from_rgb(34, 42, 54),
+            tab_bar_bg: Color32::from_rgb(21, 26, 35),
+            tab_active_bg: Color32::from_rgb(37, 45, 58),
+            border_subtle: Color32::from_rgb(46, 56, 72),
+            meter_well: Color32::from_rgb(12, 16, 22),
+            meter_green: Color32::from_rgb(32, 224, 96),
+            meter_yellow: Color32::from_rgb(238, 216, 40),
+            meter_orange: Color32::from_rgb(244, 140, 32),
+            meter_red: Color32::from_rgb(240, 52, 46),
+            record_accent: Color32::from_rgb(244, 104, 78),
+            mute_active: Color32::from_rgb(214, 64, 58),
+            solo_active: Color32::from_rgb(236, 184, 44),
         },
         ThemeId::AltoContrasteEscuro => ThemeColors {
             // Contraste WCAG AAA >= 7:1 sobre #000000 / #0A0A0A
@@ -607,6 +749,19 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: false,
+            menu_bg: Color32::BLACK,
+            toolbar_bg: Color32::from_rgb(10, 10, 10),
+            tab_bar_bg: Color32::BLACK,
+            tab_active_bg: Color32::from_rgb(0, 82, 170),
+            border_subtle: Color32::WHITE,
+            meter_well: Color32::BLACK,
+            meter_green: Color32::from_rgb(0, 255, 80),
+            meter_yellow: Color32::from_rgb(255, 240, 0),
+            meter_orange: Color32::from_rgb(255, 160, 0),
+            meter_red: Color32::from_rgb(255, 60, 60),
+            record_accent: Color32::from_rgb(255, 90, 90),
+            mute_active: Color32::from_rgb(168, 0, 0),
+            solo_active: Color32::from_rgb(255, 230, 0),
         },
         ThemeId::AltoContrasteClaro => ThemeColors {
             // Contraste WCAG AAA >= 7:1 sobre #FFFFFF / #F4F4F4
@@ -652,6 +807,19 @@ pub fn palette(id: ThemeId) -> ThemeColors {
             tl_event_body_k: 0.55,
             tl_event_header_k: 0.9,
             classic_bevel: false,
+            menu_bg: Color32::WHITE,
+            toolbar_bg: Color32::from_rgb(244, 244, 244),
+            tab_bar_bg: Color32::from_rgb(236, 236, 236),
+            tab_active_bg: Color32::from_rgb(0, 52, 148),
+            border_subtle: Color32::BLACK,
+            meter_well: Color32::from_rgb(16, 16, 16),
+            meter_green: Color32::from_rgb(0, 210, 60),
+            meter_yellow: Color32::from_rgb(240, 200, 0),
+            meter_orange: Color32::from_rgb(240, 120, 0),
+            meter_red: Color32::from_rgb(230, 30, 30),
+            record_accent: Color32::from_rgb(168, 0, 0),
+            mute_active: Color32::from_rgb(168, 0, 0),
+            solo_active: Color32::from_rgb(255, 224, 0),
         },
     }
 }
@@ -677,10 +845,10 @@ pub fn apply_theme(ctx: &egui::Context, id: ThemeId) -> ThemeColors {
     v.selection.stroke = Stroke::new(if c.high_contrast { 1.5_f32 } else { 1.0_f32 }, sel_fg);
 
     let border_w = if c.high_contrast { 1.5_f32 } else { 1.0_f32 };
-    let cr = if c.high_contrast { 0.into() } else { 1.into() };
+    let cr = if c.high_contrast { 0.into() } else { 2.into() };
 
     v.widgets.noninteractive.bg_fill = c.panel_fill;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(border_w, c.border);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(border_w, c.border_subtle);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, c.text_primary);
     v.widgets.noninteractive.corner_radius = cr;
 
@@ -738,14 +906,24 @@ pub fn apply_theme(ctx: &egui::Context, id: ThemeId) -> ThemeColors {
     v.menu_corner_radius = if c.high_contrast { 0.into() } else { 2.into() };
     v.window_stroke = Stroke::new(border_w, c.border);
     v.window_highlight_topmost = true;
+    v.popup_shadow = if c.high_contrast {
+        egui::Shadow::NONE
+    } else {
+        egui::Shadow {
+            offset: [0, 3],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(if c.dark_mode { 150 } else { 70 }),
+        }
+    };
 
     ctx.set_visuals(v);
 
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(5.0, 3.0);
-    style.spacing.button_padding = egui::vec2(4.0, 2.0);
-    style.spacing.window_margin = egui::Margin::same(6);
-    style.spacing.indent = 12.0;
+    style.spacing.item_spacing = egui::vec2(4.0, 3.0);
+    style.spacing.button_padding = egui::vec2(5.0, 2.0);
+    style.spacing.window_margin = egui::Margin::same(5);
+    style.spacing.indent = 14.0;
     style.spacing.interact_size = egui::vec2(16.0, 16.0);
     style.spacing.scroll = egui::style::ScrollStyle {
         bar_width: 10.0,
@@ -887,6 +1065,50 @@ mod tests {
                 "região de {:?} precisa ser verde: {:?}",
                 id,
                 p.tl_region
+            );
+        }
+    }
+
+    #[test]
+    fn superficies_e_controles_de_estudio_legiveis_em_todos_os_11_temas() {
+        for id in ThemeId::ALL {
+            let p = palette(id);
+            let min_ratio = if p.high_contrast { 7.0 } else { 4.5 };
+            for (nome, bg) in [
+                ("menu_bg", p.menu_bg),
+                ("toolbar_bg", p.toolbar_bg),
+                ("tab_bar_bg", p.tab_bar_bg),
+            ] {
+                assert!(
+                    contrast_ratio(p.text_primary, bg) >= min_ratio,
+                    "texto principal em {} de {:?} precisa >= {}:1",
+                    nome,
+                    id,
+                    min_ratio
+                );
+            }
+            let active_tab_fg = if p.high_contrast {
+                contrast_on(p.tab_active_bg)
+            } else {
+                p.text_primary
+            };
+            assert!(
+                contrast_ratio(active_tab_fg, p.tab_active_bg) >= min_ratio,
+                "aba ativa de {:?} precisa >= {}:1",
+                id,
+                min_ratio
+            );
+            assert!(
+                contrast_ratio(contrast_on(p.mute_active), p.mute_active) >= min_ratio,
+                "botão M ativo de {:?} precisa >= {}:1",
+                id,
+                min_ratio
+            );
+            assert!(
+                contrast_ratio(contrast_on(p.solo_active), p.solo_active) >= min_ratio,
+                "botão S ativo de {:?} precisa >= {}:1",
+                id,
+                min_ratio
             );
         }
     }

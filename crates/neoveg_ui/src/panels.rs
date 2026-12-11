@@ -2244,58 +2244,64 @@ impl App {
 
         // Barra superior de ícones do Master Bus no formato VEGAS Pro:
         // Propriedades do projeto, Mono, Dim (-20 dB) e Barramento Preview.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if icons::small_icon_button(ui, Icon::GearProps, None, false, &theme)
-                .on_hover_text(tr(lang, "Propriedades do projeto..."))
-                .clicked()
-            {
-                self.exec_cmd(None, "file.project_props");
-            }
-            let mono_btn = ui
-                .selectable_label(self.master_mono, "Mono")
-                .on_hover_text(tr(lang, "Downmix Stereo -> Mono na monitoração"));
-            if mono_btn.clicked() {
-                self.master_mono = !self.master_mono;
-                monitor_changed = true;
-            }
-            let dim_btn = ui
-                .selectable_label(self.master_dim, "Dim")
-                .on_hover_text(tr(
-                    lang,
-                    "Atenuar saída de monitoração em -20 dB (Dim Output)",
-                ));
-            if dim_btn.clicked() {
-                self.master_dim = !self.master_dim;
-                monitor_changed = true;
-            }
-            if tall_dock {
-                let pv_btn = icons::small_icon_button(
-                    ui,
-                    Icon::BusTrack,
-                    None,
-                    self.master_show_preview_bus,
-                    &theme,
-                );
-                pv_btn.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        true,
-                        tr(lang, "Barramento Preview"),
-                    )
+        egui::Frame::NONE
+            .fill(theme.toolbar_bg)
+            .inner_margin(egui::Margin::symmetric(4, 3))
+            .stroke(Stroke::new(1.0_f32, theme.border_subtle))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if icons::small_icon_button(ui, Icon::GearProps, None, false, &theme)
+                        .on_hover_text(tr(lang, "Propriedades do projeto..."))
+                        .clicked()
+                    {
+                        self.exec_cmd(None, "file.project_props");
+                    }
+                    let mono_btn = ui
+                        .selectable_label(self.master_mono, "Mono")
+                        .on_hover_text(tr(lang, "Downmix Stereo -> Mono na monitoração"));
+                    if mono_btn.clicked() {
+                        self.master_mono = !self.master_mono;
+                        monitor_changed = true;
+                    }
+                    let dim_btn = ui
+                        .selectable_label(self.master_dim, "Dim")
+                        .on_hover_text(tr(
+                            lang,
+                            "Atenuar saída de monitoração em -20 dB (Dim Output)",
+                        ));
+                    if dim_btn.clicked() {
+                        self.master_dim = !self.master_dim;
+                        monitor_changed = true;
+                    }
+                    if tall_dock {
+                        let pv_btn = icons::small_icon_button(
+                            ui,
+                            Icon::BusTrack,
+                            None,
+                            self.master_show_preview_bus,
+                            &theme,
+                        );
+                        pv_btn.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                tr(lang, "Barramento Preview"),
+                            )
+                        });
+                        if pv_btn
+                            .on_hover_text(tr(
+                                lang,
+                                "Mostrar/ocultar barramento Preview ao lado do Master",
+                            ))
+                            .clicked()
+                        {
+                            self.master_show_preview_bus = !self.master_show_preview_bus;
+                        }
+                    }
                 });
-                if pv_btn
-                    .on_hover_text(tr(
-                        lang,
-                        "Mostrar/ocultar barramento Preview ao lado do Master",
-                    ))
-                    .clicked()
-                {
-                    self.master_show_preview_bus = !self.master_show_preview_bus;
-                }
-            }
-        });
-        ui.separator();
+            });
+        ui.add_space(2.0);
 
         let show_preview_strip =
             tall_dock && self.master_show_preview_bus && ui.available_width() >= 118.0;
@@ -2351,8 +2357,22 @@ impl App {
                     {
                         self.open_fx_target(FxTarget::MasterAudio);
                     }
+                    let mute_btn = if self.project.master.mute {
+                        egui::Button::new(
+                            egui::RichText::new("M")
+                                .small()
+                                .strong()
+                                .color(crate::theme::contrast_on(theme.mute_active)),
+                        )
+                        .fill(theme.mute_active)
+                        .min_size(vec2(18.0, 17.0))
+                    } else {
+                        egui::Button::new(egui::RichText::new("M").small())
+                            .fill(Color32::TRANSPARENT)
+                            .min_size(vec2(18.0, 17.0))
+                    };
                     if ui
-                        .selectable_label(self.project.master.mute, "M")
+                        .add(mute_btn)
                         .on_hover_text(tr(lang, "Silenciar Master Bus (Mute)"))
                         .clicked()
                     {
@@ -2442,8 +2462,18 @@ impl App {
             .on_hover_text(tr(lang, "Volume do Master Bus (duplo clique para 0,0 dB)"))
             .changed();
         if let Some(sr) = lay.scale {
-            crate::timeline::draw_meter_channel(ui.painter(), lay.left, self.master_hold[0]);
-            crate::timeline::draw_meter_channel(ui.painter(), lay.right, self.master_hold[1]);
+            crate::timeline::draw_meter_channel_themed(
+                ui.painter(),
+                lay.left,
+                self.master_hold[0],
+                &theme,
+            );
+            crate::timeline::draw_meter_channel_themed(
+                ui.painter(),
+                lay.right,
+                self.master_hold[1],
+                &theme,
+            );
             let sp = ui.painter_at(sr.expand2(vec2(0.0, 6.0)));
             let font = egui::FontId::monospace(7.5);
             let dense_ticks: &[i32] = &[
@@ -2459,16 +2489,26 @@ impl App {
             for &db in ticks {
                 let n = ((db as f32 + 60.0) / 66.0).clamp(0.0, 1.0);
                 let y = sr.bottom() - n * sr.height();
+                let txt = if db == 0 {
+                    "0".to_string()
+                } else {
+                    format!("{db}")
+                };
                 sp.text(
                     pos2(sr.center().x, y),
                     egui::Align2::CENTER_CENTER,
-                    format!("{}", db.abs()),
+                    txt,
                     font.clone(),
                     theme.text_muted,
                 );
             }
         } else {
-            draw_meter(ui.painter(), lay.left.union(lay.right), self.master_hold);
+            crate::timeline::draw_meter_themed(
+                ui.painter(),
+                lay.left.union(lay.right),
+                self.master_hold,
+                &theme,
+            );
         }
 
         // Leituras de pico L / R logo abaixo de cada canal, clicáveis para zerar
