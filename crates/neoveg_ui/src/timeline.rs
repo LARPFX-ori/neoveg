@@ -2773,8 +2773,32 @@ impl App {
         }
 
         let lang = self.lang();
+        if !self.theme.high_contrast
+            && layout_type != neoveg_common::LayoutType::Moderno
+            && layout_type != neoveg_common::LayoutType::SonicFoundry
+        {
+            // Pontinhos verticais discretos de pegador à esquerda do visor de tempo
+            let dot_col = self.theme.text_muted.gamma_multiply(0.55);
+            let count = ((box_r.height() - 10.0) / 4.0).floor().clamp(3.0, 8.0) as usize;
+            let start_y = box_r.center().y - (count.saturating_sub(1) as f32 * 4.0) * 0.5;
+            for i in 0..count {
+                painter.circle_filled(
+                    pos2(box_r.left() + 4.5, start_y + i as f32 * 4.0),
+                    0.9,
+                    dot_col,
+                );
+            }
+        }
+        let title_left = if !self.theme.high_contrast
+            && layout_type != neoveg_common::LayoutType::Moderno
+            && layout_type != neoveg_common::LayoutType::SonicFoundry
+        {
+            box_r.left() + 10.0
+        } else {
+            box_r.left() + 6.0
+        };
         painter.text(
-            pos2(box_r.left() + 6.0, box_r.top() + 3.0),
+            pos2(title_left, box_r.top() + 3.0),
             Align2::LEFT_TOP,
             tr(lang, "Visor de tempo"),
             crate::fonts::semibold_font(9.5),
@@ -3125,10 +3149,15 @@ impl App {
         let t_end = self.tl.x2t(r.right(), left);
         for (t, is_major) in grid.marks_in_range(t_start, t_end, false) {
             let x = self.tl.t2x(t, left);
-            let h = if is_major { 10.0 } else { 4.0 };
+            let h = if is_major { 9.0 } else { 4.0 };
+            let tick_col = if is_major {
+                self.theme.text_muted
+            } else {
+                self.theme.border
+            };
             painter.line_segment(
                 [pos2(x, ruler_r.bottom() - h), pos2(x, ruler_r.bottom())],
-                Stroke::new(1.0_f32, self.theme.text_muted),
+                Stroke::new(1.0_f32, tick_col),
             );
             if is_major {
                 crate::fonts::paint_tabular_text(
@@ -3137,10 +3166,15 @@ impl App {
                     Align2::LEFT_TOP,
                     &self.fmt_time(t),
                     crate::fonts::ruler_font(10.0),
-                    self.theme.text_primary,
+                    self.theme.text_muted,
                 );
             }
         }
+        painter.hline(
+            ruler_r.left()..=ruler_r.right(),
+            ruler_r.bottom() - 0.5,
+            Stroke::new(1.0_f32, self.theme.border),
+        );
         // regiões e marcadores
         for reg in &self.project.regions {
             let xa = self.tl.t2x(reg.start, left);
@@ -4081,6 +4115,7 @@ impl App {
                     ui.label(egui::RichText::new("↳").small().weak())
                         .on_hover_text(tr(lang, "Filha vinculada à trilha/pasta pai"));
                 }
+                let hdr_theme = self.theme.clone();
                 let t = &mut self.project.tracks[ti];
                 if show_name {
                     let mut btns_w = 0.0_f32;
@@ -4129,8 +4164,7 @@ impl App {
                 }
                 if show_btns
                     && btns.mute
-                    && ui
-                        .selectable_label(t.mute, "M")
+                    && studio_toggle_badge(ui, "M", t.mute, hdr_theme.mute_active, &hdr_theme)
                         .on_hover_text(tr(lang, "Mudo (Z)"))
                         .clicked()
                 {
@@ -4138,23 +4172,28 @@ impl App {
                 }
                 if show_btns
                     && btns.solo
-                    && ui
-                        .selectable_label(t.solo, "S")
+                    && studio_toggle_badge(ui, "S", t.solo, hdr_theme.solo_active, &hdr_theme)
                         .on_hover_text(tr(lang, "Solo (X)"))
                         .clicked()
                 {
                     more = Some(HeaderAction::Solo);
                 }
-                let fxlabel = if t.fx.is_empty() { "fx" } else { "FX" };
-                if show_btns
-                    && btns.fx
-                    && !is_folder
-                    && ui
+                let fx_has = !t.fx.is_empty();
+                let fxlabel = if fx_has { "FX" } else { "fx" };
+                if show_btns && btns.fx && !is_folder {
+                    let fx_resp = ui
                         .small_button(fxlabel)
-                        .on_hover_text(tr(lang, "Efeitos da trilha"))
-                        .clicked()
-                {
-                    more = Some(HeaderAction::Fx);
+                        .on_hover_text(tr(lang, "Efeitos da trilha"));
+                    if fx_has && ui.is_rect_visible(fx_resp.rect) {
+                        ui.painter().circle_filled(
+                            pos2(fx_resp.rect.right() - 2.5, fx_resp.rect.bottom() - 2.5),
+                            2.2,
+                            hdr_theme.accent,
+                        );
+                    }
+                    if fx_resp.clicked() {
+                        more = Some(HeaderAction::Fx);
+                    }
                 }
                 if show_auto_badge && !is_folder {
                     let auto_mode = t.automation_mode;
@@ -4690,7 +4729,7 @@ impl App {
                     pos2(r.right() - 11.0, r.top() + 4.0),
                     pos2(r.right() - 3.0, r.bottom() - 4.0),
                 );
-                draw_meter(&painter, mr, lv);
+                draw_meter_themed(&painter, mr, lv, &self.theme);
                 if header_meter_reserve(true, h) > 14.0 {
                     // escala em dB ao lado do medidor, como no VEGAS Pro
                     let font = FontId::monospace(7.5);
@@ -4880,23 +4919,33 @@ impl App {
                 let b_mute = self.project.audio_buses[bi].mute;
                 let b_solo = self.project.audio_buses[bi].solo;
                 let b_fx_empty = self.project.audio_buses[bi].fx.is_empty();
-                if ui.selectable_label(b_mute, "M").clicked() {
+                if studio_toggle_badge(ui, "M", b_mute, self.theme.mute_active, &self.theme)
+                    .clicked()
+                {
                     self.checkpoint();
                     self.project.audio_buses[bi].mute = !b_mute;
                     changed_bus = true;
                 }
-                if ui.selectable_label(b_solo, "S").clicked() {
+                if studio_toggle_badge(ui, "S", b_solo, self.theme.solo_active, &self.theme)
+                    .clicked()
+                {
                     self.checkpoint();
                     self.project.audio_buses[bi].solo = !b_solo;
                     changed_bus = true;
                 }
                 let lang = self.lang();
                 let fxlabel = if b_fx_empty { "fx" } else { "FX" };
-                if ui
+                let bfx_resp = ui
                     .small_button(fxlabel)
-                    .on_hover_text(tr(lang, "Efeitos do barramento"))
-                    .clicked()
-                {
+                    .on_hover_text(tr(lang, "Efeitos do barramento"));
+                if !b_fx_empty && ui.is_rect_visible(bfx_resp.rect) {
+                    ui.painter().circle_filled(
+                        pos2(bfx_resp.rect.right() - 2.5, bfx_resp.rect.bottom() - 2.5),
+                        2.2,
+                        self.theme.accent,
+                    );
+                }
+                if bfx_resp.clicked() {
                     self.open_fx_target(FxTarget::AudioBus(bid));
                 }
             });
@@ -4934,7 +4983,7 @@ impl App {
                 pos2(r.right() - 11.0, r.top() + 4.0),
                 pos2(r.right() - 3.0, r.bottom() - 4.0),
             );
-            draw_meter(&painter, mr, lv);
+            draw_meter_themed(&painter, mr, lv, &self.theme);
         }
     }
 
@@ -8260,7 +8309,7 @@ impl App {
                 if track_is_folder {
                     // No VEGAS Pro, a linha de um grupo de trilhas na timeline fica vazia.
                     self.theme.tl_bg
-                } else if selected {
+                } else if selected || ti % 2 == 0 {
                     self.theme.tl_lane_even
                 } else {
                     self.theme.tl_lane_odd
@@ -8271,7 +8320,7 @@ impl App {
                     pos2(lane.left(), lane.bottom()),
                     pos2(lane.right(), lane.bottom()),
                 ],
-                Stroke::new(1.0_f32, self.theme.border),
+                Stroke::new(1.0_f32, self.theme.border_subtle),
             );
             self.draw_live_recording(&painter, lane, ti);
             let track = self.project.tracks[ti].clone();
@@ -9594,6 +9643,52 @@ fn env_owner_key(o: EnvOwner) -> (u8, usize) {
 
 fn env_first_locked() -> bool {
     false
+}
+
+/// Botão compacto de estado (Mudo / Solo) estilo estúdio VEGAS Pro,
+/// usando as cores semânticas do tema ativo (com contraste WCAG AA/AAA).
+fn studio_toggle_badge(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    active_bg: Color32,
+    theme: &crate::theme::ThemeColors,
+) -> egui::Response {
+    let btn = if active {
+        egui::Button::new(
+            egui::RichText::new(label)
+                .small()
+                .strong()
+                .color(crate::theme::contrast_on(active_bg)),
+        )
+        .fill(active_bg)
+        .stroke(Stroke::new(
+            if theme.high_contrast {
+                1.5_f32
+            } else {
+                1.0_f32
+            },
+            if theme.high_contrast {
+                theme.border
+            } else {
+                active_bg
+            },
+        ))
+        .min_size(vec2(17.0, 16.0))
+    } else {
+        egui::Button::new(egui::RichText::new(label).small().color(theme.text_primary))
+            .fill(if theme.high_contrast {
+                theme.widget_bg
+            } else {
+                Color32::TRANSPARENT
+            })
+            .min_size(vec2(17.0, 16.0))
+    };
+    let resp = ui.add(btn);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label)
+    });
+    resp
 }
 
 /// Medidor vertical de pico em segmentos LED discretos (estilo estúdio VEGAS Pro),
