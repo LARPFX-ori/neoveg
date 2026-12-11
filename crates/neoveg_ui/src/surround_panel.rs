@@ -51,22 +51,31 @@ impl App {
     pub(crate) fn surround_panner_tab(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang();
         let layout = self.project.settings.channel_layout;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr(lang, "Modo do Master:"));
-            let mut sel = layout;
-            egui::ComboBox::from_id_salt("surround_layout")
-                .selected_text(sel.name_in(lang))
-                .show_ui(ui, |ui| {
-                    for l in ChannelLayout::ALL {
-                        ui.selectable_value(&mut sel, l, l.name_in(lang));
+        let tb_bg = self.theme.toolbar_bg;
+        let tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(lang, "Modo do Master:"));
+                    let mut sel = layout;
+                    egui::ComboBox::from_id_salt("surround_layout")
+                        .selected_text(sel.name_in(lang))
+                        .show_ui(ui, |ui| {
+                            for l in ChannelLayout::ALL {
+                                ui.selectable_value(&mut sel, l, l.name_in(lang));
+                            }
+                        });
+                    if sel != layout {
+                        self.checkpoint();
+                        self.project.settings.channel_layout = sel;
+                        self.changed();
                     }
                 });
-            if sel != layout {
-                self.checkpoint();
-                self.project.settings.channel_layout = sel;
-                self.changed();
-            }
-        });
+            });
+        ui.add_space(2.0);
         if self.project.settings.channel_layout != ChannelLayout::Surround51 {
             ui.label(
                 egui::RichText::new(tr(

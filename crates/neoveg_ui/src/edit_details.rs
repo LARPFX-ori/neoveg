@@ -84,39 +84,50 @@ impl App {
         let lang = self.lang();
         let mut copy_tsv = false;
         let mut add_marker = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(tr(lang, "Exibir:")).strong().small());
-            egui::ComboBox::from_id_salt("edit_details_category")
-                .selected_text(self.edit_details.category.label_in(lang))
-                .show_ui(ui, |ui| {
-                    for cat in DetailsCategory::ALL {
-                        if ui
-                            .selectable_value(
-                                &mut self.edit_details.category,
-                                cat,
-                                cat.label_in(lang),
-                            )
-                            .changed()
-                        {
-                            self.edit_details.edit_buf.clear();
-                        }
+        let tb_bg = self.theme.toolbar_bg;
+        let tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(egui::Stroke::new(1.0_f32, tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(tr(lang, "Exibir:")).strong().small());
+                    egui::ComboBox::from_id_salt("edit_details_category")
+                        .selected_text(self.edit_details.category.label_in(lang))
+                        .show_ui(ui, |ui| {
+                            for cat in DetailsCategory::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.edit_details.category,
+                                        cat,
+                                        cat.label_in(lang),
+                                    )
+                                    .changed()
+                                {
+                                    self.edit_details.edit_buf.clear();
+                                }
+                            }
+                        });
+                    ui.label(tr(lang, "Filtro:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.edit_details.filter)
+                            .desired_width(110.0),
+                    );
+                    if ui
+                        .button(tr(lang, "Copiar TSV"))
+                        .on_hover_text(tr(lang, "Copia a tabela visível separada por tabulação"))
+                        .clicked()
+                    {
+                        copy_tsv = true;
+                    }
+                    if self.edit_details.category == DetailsCategory::Markers
+                        && ui.button(tr(lang, "＋ Marcador no Cursor")).clicked()
+                    {
+                        add_marker = true;
                     }
                 });
-            ui.label(tr(lang, "Filtro:"));
-            ui.add(egui::TextEdit::singleline(&mut self.edit_details.filter).desired_width(110.0));
-            if ui
-                .button(tr(lang, "Copiar TSV"))
-                .on_hover_text(tr(lang, "Copia a tabela visível separada por tabulação"))
-                .clicked()
-            {
-                copy_tsv = true;
-            }
-            if self.edit_details.category == DetailsCategory::Markers
-                && ui.button(tr(lang, "＋ Marcador no Cursor")).clicked()
-            {
-                add_marker = true;
-            }
-        });
+            });
         if add_marker {
             let ctx = ui.ctx().clone();
             self.exec_cmd(Some(&ctx), "insert.marker");
@@ -129,7 +140,7 @@ impl App {
                 "Tabela copiada para a área de transferência (TSV).",
             ));
         }
-        ui.separator();
+        ui.add_space(2.0);
 
         let filter = self.edit_details.filter.trim().to_ascii_lowercase();
         egui::ScrollArea::both()
