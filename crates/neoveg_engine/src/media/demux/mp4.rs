@@ -204,11 +204,14 @@ fn read_mp4_descr_len(r: &mut Reader<'_>) -> Option<usize> {
     Some(len)
 }
 
-fn extract_esds_config(payload: &[u8]) -> Vec<u8> {
+/// Analisa um box `esds` (ISO/IEC 14496-14 / 14496-1) devolvendo
+/// `(objectTypeIndication, DecoderSpecificInfo)`.
+fn extract_esds_info(payload: &[u8]) -> (Option<u8>, Vec<u8>) {
     if payload.len() < 4 {
-        return vec![];
+        return (None, vec![]);
     }
     let mut r = Reader::new(&payload[4..]);
+    let mut object_type: Option<u8> = None;
     while r.rem() >= 2 {
         let Some(tag) = r.u8() else {
             break;
@@ -242,13 +245,14 @@ fn extract_esds_config(payload: &[u8]) -> Vec<u8> {
             }
             0x04 => {
                 // DecoderConfigDescriptor: objectType(1) + streamType(1) + bufSize(3) + maxBitrate(4) + avgBitrate(4)
-                if r.skip(13).is_none() {
+                object_type = r.u8();
+                if r.skip(12).is_none() {
                     break;
                 }
             }
             0x05 => {
                 let capped = len.min(MAX_CODEC_EXTRA).min(r.rem());
-                return r.take(capped).unwrap_or(&[]).to_vec();
+                return (object_type, r.take(capped).unwrap_or(&[]).to_vec());
             }
             _ => {
                 let skip = len.min(r.rem());
@@ -256,34 +260,40 @@ fn extract_esds_config(payload: &[u8]) -> Vec<u8> {
             }
         }
     }
-    payload[..payload.len().min(MAX_CODEC_EXTRA)].to_vec()
+    if matches!(object_type, Some(0x69 | 0x6B)) {
+        return (object_type, vec![]);
+    }
+    (
+        object_type,
+        payload[..payload.len().min(MAX_CODEC_EXTRA)].to_vec(),
+    )
 }
 
-fn find_audio_extra_in_subboxes(buf: &[u8], depth: usize) -> Vec<u8> {
+fn find_audio_extra_in_subboxes(buf: &[u8], depth: usize) -> (Option<u8>, Vec<u8>) {
     let Ok(boxes) = iter_boxes(buf, depth) else {
-        return vec![];
+        return (None, vec![]);
     };
     for b in boxes {
         match &b.fourcc {
             b"esds" => {
-                let cfg = extract_esds_config(b.data);
-                if !cfg.is_empty() {
-                    return cfg;
+                let (oti, cfg) = extract_esds_info(b.data);
+                if oti.is_some() || !cfg.is_empty() {
+                    return (oti, cfg);
                 }
             }
             b"alac" | b"dfLa" | b"dac3" | b"dec3" | b"dOps" => {
-                return b.data[..b.data.len().min(MAX_CODEC_EXTRA)].to_vec();
+                return (None, b.data[..b.data.len().min(MAX_CODEC_EXTRA)].to_vec());
             }
             b"wave" => {
                 let inner = find_audio_extra_in_subboxes(b.data, depth + 1);
-                if !inner.is_empty() {
+                if inner.0.is_some() || !inner.1.is_empty() {
                     return inner;
                 }
             }
             _ => {}
         }
     }
-    vec![]
+    (None, vec![])
 }
 
 fn parse_stsd(data: &[u8], kind: TrackKind, stbl: &mut StblData, depth: usize) -> Result<()> {
@@ -325,7 +335,7 @@ fn parse_stsd(data: &[u8], kind: TrackKind, stbl: &mut StblData, depth: usize) -
                                     break;
                                 }
                                 b"esds" => {
-                                    let cfg = extract_esds_config(b.data);
+                                    let (_, cfg) = extract_esds_info(b.data);
                                     if !cfg.is_empty() {
                                         stbl.extra = cfg;
                                         break;
@@ -385,7 +395,12 @@ fn parse_stsd(data: &[u8], kind: TrackKind, stbl: &mut StblData, depth: usize) -
             };
             if er.skip(extra_skip).is_some() {
                 if let Some(rest) = body.get(er.pos..) {
-                    stbl.extra = find_audio_extra_in_subboxes(rest, depth + 1);
+                    let (oti, extra) = find_audio_extra_in_subboxes(rest, depth + 1);
+                    // ISO/IEC 14496-1 Tabela 5: 0x69 (MPEG-2 Audio) e 0x6B (MPEG-1 Audio / MP3).
+                    if stbl.codec.eq_ignore_ascii_case("mp4a") && matches!(oti, Some(0x69 | 0x6B)) {
+                        stbl.codec = ".mp3".to_string();
+                    }
+                    stbl.extra = extra;
                 }
             }
         }
@@ -1305,4 +1320,36 @@ pub(crate) fn parse_mp4<R: Read + Seek>(r: &mut R, len: u64) -> Result<DemuxInde
         tracks,
         samples,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_esds_info;
+
+    #[test]
+    fn esds_identifica_mp3_oti_0x6b_sem_dsi_e_aac_oti_0x40_com_dsi() {
+        // FullBox version/flags (4) + ES_Descriptor (0x03) + DecoderConfigDescriptor (0x04, OTI=0x6B MP3)
+        let esds_mp3 = [
+            0, 0, 0, 0, // version + flags
+            0x03, 18, 0, 1, 0, // ES_Descriptor: id=1, flags=0
+            0x04, 13, 0x6B, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // OTI=0x6B (MP3), sem 0x05
+        ];
+        let (oti, cfg) = extract_esds_info(&esds_mp3);
+        assert_eq!(oti, Some(0x6B));
+        assert!(
+            cfg.is_empty(),
+            "MP3 sem DSI não deve devolver o box esds cru"
+        );
+
+        // AAC-LC: OTI=0x40 + DecoderSpecificInfo (0x05, 0x12 0x10)
+        let esds_aac = [
+            0, 0, 0, 0, // version + flags
+            0x03, 22, 0, 1, 0, // ES_Descriptor
+            0x04, 17, 0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // OTI=0x40 (AAC)
+            0x05, 2, 0x12, 0x10, // AudioSpecificConfig
+        ];
+        let (oti_aac, cfg_aac) = extract_esds_info(&esds_aac);
+        assert_eq!(oti_aac, Some(0x40));
+        assert_eq!(cfg_aac, vec![0x12, 0x10]);
+    }
 }

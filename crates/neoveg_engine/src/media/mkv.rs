@@ -3,9 +3,10 @@
 //! - IETF RFC 8794 (*Extensible Binary Meta Language (EBML)*);
 //! - IETF RFC 9559 (*Matroska Media Container Format*).
 //!
-//! Suporta faixas de vídeo (`V_FFV1`, `V_MJPEG`, `V_PNG`, `V_MPEG4/ISO/AVC`,
-//! `V_MPEGH/ISO/HEVC`, `V_AV1`, `V_VP9`) e áudio opcional (`A_PCM/INT/LIT`,
-//! `A_FLAC`, `A_AAC`), com temporização inteira exata em microssegundos/ms e `Cues`.
+//! Suporta faixas de vídeo (`V_FFV1`, `V_MJPEG`, `V_MS/VFW/FOURCC` PNG `MPNG`,
+//! `V_MPEG4/ISO/AVC`, `V_MPEGH/ISO/HEVC`, `V_AV1`, `V_VP9`) e áudio opcional
+//! (`A_PCM/INT/LIT`, `A_FLAC`, `A_AAC`), com temporização inteira exata em
+//! microssegundos/ms e `Cues`.
 
 use crate::model::FrameRate;
 use anyhow::{anyhow, bail, Context, Result};
@@ -91,7 +92,7 @@ impl MkvVideoCodec {
         match self {
             Self::Ffv1 { .. } => "V_FFV1",
             Self::Mjpeg => "V_MJPEG",
-            Self::Png => "V_PNG",
+            Self::Png => "V_MS/VFW/FOURCC",
             Self::H264 { .. } => "V_MPEG4/ISO/AVC",
             Self::Hevc { .. } => "V_MPEGH/ISO/HEVC",
             Self::Av1 { .. } => "V_AV1",
@@ -99,16 +100,32 @@ impl MkvVideoCodec {
         }
     }
 
-    fn codec_private(&self) -> &[u8] {
+    fn codec_private_bytes(&self, width: u32, height: u32) -> Vec<u8> {
         match self {
-            Self::Ffv1 { codec_private, .. } => codec_private,
-            Self::H264 { avcc } => avcc,
-            Self::Hevc { hvcc } => hvcc,
-            Self::Av1 { av1c } => av1c,
-            Self::Vp9 { codec_private } => codec_private,
-            Self::Mjpeg | Self::Png => &[],
+            Self::Ffv1 { codec_private, .. } => codec_private.clone(),
+            Self::H264 { avcc } => avcc.clone(),
+            Self::Hevc { hvcc } => hvcc.clone(),
+            Self::Av1 { av1c } => av1c.clone(),
+            Self::Vp9 { codec_private } => codec_private.clone(),
+            Self::Png => vfw_bitmap_info_header(width, height, *b"MPNG").to_vec(),
+            Self::Mjpeg => Vec::new(),
         }
     }
+}
+
+/// Cabeçalho `BITMAPINFOHEADER` (40 bytes little-endian) exigido pelo CodecID
+/// Matroska `V_MS/VFW/FOURCC` (IETF RFC 9559 / Matroska Codec Mappings).
+fn vfw_bitmap_info_header(width: u32, height: u32, fourcc: [u8; 4]) -> [u8; 40] {
+    let mut bih = [0u8; 40];
+    let size_image = width.saturating_mul(height).saturating_mul(4);
+    bih[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+    bih[4..8].copy_from_slice(&(width as i32).to_le_bytes()); // biWidth
+    bih[8..12].copy_from_slice(&(height as i32).to_le_bytes()); // biHeight
+    bih[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+    bih[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+    bih[16..20].copy_from_slice(&fourcc); // biCompression ("MPNG")
+    bih[20..24].copy_from_slice(&size_image.to_le_bytes()); // biSizeImage
+    bih
 }
 
 #[derive(Clone, Debug)]
@@ -318,9 +335,9 @@ impl MkvWriter {
             push_uint(&mut vtrack, ID_DEFAULT_DURATION, default_dur_ns);
         }
         push_str(&mut vtrack, ID_CODEC_ID, video.codec_id());
-        let vpriv = video.codec_private();
+        let vpriv = video.codec_private_bytes(width, height);
         if !vpriv.is_empty() {
-            push_elem(&mut vtrack, ID_CODEC_PRIVATE, vpriv);
+            push_elem(&mut vtrack, ID_CODEC_PRIVATE, &vpriv);
         }
         let mut v_geom = Vec::with_capacity(24);
         push_uint(&mut v_geom, ID_PIXEL_WIDTH, u64::from(width));
@@ -603,19 +620,26 @@ mod tests {
                 .find(|t| t.kind == demux::TrackKind::Audio)
                 .unwrap();
             assert_eq!(a_trk.sample_rate, 48_000);
+            if tag == "png" {
+                assert_eq!(idx.tracks[v_idx].codec, "V_MS/VFW/FOURCC");
+                assert_eq!(idx.tracks[v_idx].extra.get(16..20), Some(&b"MPNG"[..]));
+            }
+            let loaded = crate::media::fallback::open_media(&p).expect("fallback deve abrir MKV");
+            let vr = loaded.video.expect("faixa de vídeo decodificada");
+            let decoded = vr.decode_at(crate::model::Ticks::ZERO).expect("quadro 0");
+            assert_eq!(decoded.dimensions(), (32, 24));
             if let Ok(out) = std::process::Command::new("ffmpeg")
                 .args(["-hide_banner", "-v", "error", "-i"])
                 .arg(&p)
                 .args(["-f", "null", "-"])
                 .output()
             {
-                if out.status.success() {
-                    assert!(
-                        out.stderr.is_empty(),
-                        "ffmpeg erro em MKV {tag}: {}",
-                        String::from_utf8_lossy(&out.stderr)
-                    );
-                }
+                assert!(
+                    out.status.success() && out.stderr.is_empty(),
+                    "ffmpeg falhou em MKV {tag} (status {:?}): {}",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr)
+                );
             }
             let _ = std::fs::remove_file(&p);
         }

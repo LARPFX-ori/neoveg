@@ -177,11 +177,17 @@ pub enum Icon {
     TrackMaximize,
     /// Modo de composição da trilha: duas camadas sobrepostas.
     CompositingMode,
+    /// Atenuação de monitoração do Master Bus (Dim -20 dB): alto-falante com ponto de atenuação.
+    SpeakerDim,
+    /// Downmix Stereo -> Mono do Master Bus: alto-falante com traço mono.
+    MonoDownmix,
+    /// Cadeado destravado (canais L/R independentes).
+    LockOpen,
 }
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 158] = [
+    pub const ALL: [Icon; 161] = [
         Icon::NewFile,
         Icon::OpenFolder,
         Icon::SaveDisk,
@@ -340,6 +346,9 @@ impl Icon {
         Icon::TrackMinimize,
         Icon::TrackMaximize,
         Icon::CompositingMode,
+        Icon::SpeakerDim,
+        Icon::MonoDownmix,
+        Icon::LockOpen,
     ];
 }
 
@@ -2417,6 +2426,51 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, theme: &ThemeColor
                 Some((0.07, pal.cyan)),
             );
         }
+        Icon::SpeakerDim => {
+            c.poly(
+                &[
+                    (0.14, 0.38),
+                    (0.32, 0.38),
+                    (0.56, 0.18),
+                    (0.56, 0.82),
+                    (0.32, 0.62),
+                    (0.14, 0.62),
+                ],
+                pal.ink,
+                None,
+            );
+            c.p.circle_filled(c.pt(0.76, 0.50), c.u(0.10), pal.ink);
+        }
+        Icon::MonoDownmix => {
+            c.poly(
+                &[
+                    (0.14, 0.38),
+                    (0.32, 0.38),
+                    (0.56, 0.18),
+                    (0.56, 0.82),
+                    (0.32, 0.62),
+                    (0.14, 0.62),
+                ],
+                pal.ink,
+                None,
+            );
+            c.line(0.76, 0.26, 0.76, 0.74, pal.ink, 0.10);
+        }
+        Icon::LockOpen => {
+            c.polyline(
+                &[
+                    (0.42, 0.44),
+                    (0.42, 0.24),
+                    (0.60, 0.14),
+                    (0.78, 0.24),
+                    (0.78, 0.34),
+                ],
+                pal.ink,
+                0.10,
+            );
+            let body = c.rect(0.22, 0.44, 0.78, 0.88);
+            c.p.rect_filled(body, c.u(0.06), pal.ink);
+        }
     }
 }
 
@@ -2662,6 +2716,32 @@ pub fn small_icon_button(
         },
         theme,
     )
+}
+
+/// Botão compacto só de ícone com rótulo acessível curto e dica de contexto.
+pub fn small_icon_button_named(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    name: &str,
+    tip: impl Into<egui::WidgetText>,
+    active: bool,
+    theme: &ThemeColors,
+) -> egui::Response {
+    draw_button(
+        ui,
+        BtnOpts {
+            icon,
+            label: None,
+            icon_size: 13.0,
+            pad: vec2(3.0, 2.0),
+            active,
+            enabled: ui.is_enabled(),
+            draggable: false,
+            a11y: Some(name),
+        },
+        theme,
+    )
+    .on_hover_text(tip)
 }
 
 pub fn small_icon_drag_button(

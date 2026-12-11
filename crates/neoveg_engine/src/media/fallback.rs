@@ -58,11 +58,17 @@ enum FallbackVideoCodec {
 
 impl FallbackVideoCodec {
     fn from_track(track: &DemuxTrack) -> Option<Self> {
-        let c = track.codec.as_str();
-        let cu = c.to_ascii_uppercase();
+        let mut cu = track.codec.to_ascii_uppercase();
+        let mut ffv1_cfg: &[u8] = &track.extra;
+        // Matroska V_MS/VFW/FOURCC guarda o FourCC real em BITMAPINFOHEADER[16..20] (RFC 9559).
+        if cu == "V_MS/VFW/FOURCC" {
+            if let Some(fcc) = track.extra.get(16..20) {
+                cu = String::from_utf8_lossy(fcc).to_ascii_uppercase();
+                ffv1_cfg = track.extra.get(40..).unwrap_or(&[]);
+            }
+        }
         if cu == "V_FFV1" || cu == "FFV1" {
-            let dec =
-                Ffv1Decoder::from_config_record(track.width, track.height, &track.extra).ok()?;
+            let dec = Ffv1Decoder::from_config_record(track.width, track.height, ffv1_cfg).ok()?;
             return Some(Self::Ffv1(dec));
         }
         if matches!(
@@ -740,8 +746,11 @@ fn decode_fallback_audio(
         ));
     }
 
-    // 3. MP3 em MKV/MP4 (`A_MPEG/L3` / `.mp3` / `mp3 `)
-    if matches!(cu.as_str(), "A_MPEG/L3" | ".MP3" | "MP3 " | "MP3") {
+    // 3. MP3 em MKV/MP4 (`A_MPEG/L3` / `.mp3` / `mp3 `, ou `mp4a` sem AudioSpecificConfig
+    // quando o esds usa objectTypeIndication MPEG-1/2 Layer III 0x6B/0x69).
+    if matches!(cu.as_str(), "A_MPEG/L3" | ".MP3" | "MP3 " | "MP3")
+        || (cu == "MP4A" && track.extra.is_empty())
+    {
         let mut stream = Vec::new();
         for s in samples {
             let sz = s.size as usize;
@@ -1169,6 +1178,7 @@ fn open_adts_file(path: &Path) -> Result<SystemLoaded> {
         video: None,
         audio: Some(audio),
         audio_truncated,
+        warning: None,
     })
 }
 
@@ -1217,14 +1227,29 @@ pub fn open_media(path: &Path) -> Result<SystemLoaded> {
     }
 
     if video.is_none() && audio.is_none() {
-        let detail = video_err
-            .or(audio_err)
-            .unwrap_or_else(|| "nenhuma trilha suportada encontrada".into());
+        let detail = match (video_err, audio_err) {
+            (Some(ve), Some(ae)) => format!("{ve}; {ae}"),
+            (Some(ve), None) => ve,
+            (None, Some(ae)) => ae,
+            (None, None) => "nenhuma trilha suportada encontrada".into(),
+        };
         bail!(
             "fallback Rust puro não decodificou {}: {detail}",
             path.display()
         );
     }
+
+    let warning = if video.is_none() {
+        video_err.map(|err| {
+            format!("faixa de vídeo não decodificada ({err}); apenas o áudio foi importado")
+        })
+    } else if audio.is_none() {
+        audio_err.map(|err| {
+            format!("faixa de áudio não decodificada ({err}); apenas o vídeo foi importado")
+        })
+    } else {
+        None
+    };
 
     let duration = idx
         .duration
@@ -1235,6 +1260,7 @@ pub fn open_media(path: &Path) -> Result<SystemLoaded> {
         video,
         audio,
         audio_truncated,
+        warning,
     })
 }
 
@@ -1499,5 +1525,43 @@ mod tests {
         assert!(length_prefixed_to_annexb(&[0, 0, 0, 99, 1], 4).is_err());
         assert!(nv12_to_rgba(0, 4, &[], 0, &[], 0).is_err());
         assert!(bgra_to_rgba(4, 4, &[0u8; 4], 16).is_err());
+    }
+
+    #[test]
+    fn fallback_emite_aviso_quando_video_nao_suportado_mas_audio_decodifica() {
+        let p = std::env::temp_dir().join(format!("neoveg_fb_warn_vp9_{}.mkv", std::process::id()));
+        let acodec = crate::media::mkv::MkvAudioCodec::Pcm16Le {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let mut w = MkvWriter::create(
+            &p,
+            32,
+            24,
+            FrameRate::FPS_25,
+            MkvVideoCodec::Vp9 {
+                codec_private: vec![],
+            },
+            Some(acodec),
+        )
+        .expect("criar mkv vp9");
+        w.write_video_packet(0, true, vec![0x82, 0x49, 0x83, 0x42])
+            .expect("pacote vp9");
+        w.write_audio_pcm_i16(0, &vec![500i16; 1920 * 2])
+            .expect("pcm");
+        w.finish().expect("finalizar");
+
+        let loaded = open_media(&p).expect("áudio PCM deve abrir mesmo sem vídeo VP9");
+        assert!(loaded.video.is_none(), "VP9 não suportado no fallback");
+        assert!(loaded.audio.is_some(), "áudio PCM deve ser mantido");
+        let warn = loaded
+            .warning
+            .as_deref()
+            .expect("perda de faixa de vídeo precisa emitir aviso");
+        assert!(
+            warn.contains("V_VP9"),
+            "aviso deve identificar o codec não decodificado: {warn}"
+        );
+        let _ = std::fs::remove_file(&p);
     }
 }

@@ -940,11 +940,18 @@ impl App {
                                     ui.label("");
                                     ui.add_enabled_ui(!busy, |ui| {
                                         let mut cur_fmt = out.format;
+                                        let initial_fmt = cur_fmt;
                                         egui::ComboBox::from_id_salt(("enc_fmt", out.id))
                                             .width(130.0)
                                             .selected_text(cur_fmt.name_in(lang))
                                             .show_ui(ui, |ui| {
-                                                for f in RenderFormat::ALL {
+                                                for f in RenderFormat::ALL
+                                                    .into_iter()
+                                                    .filter(|f| {
+                                                        f.available_on_current_os()
+                                                            || *f == initial_fmt
+                                                    })
+                                                {
                                                     if ui
                                                         .selectable_value(
                                                             &mut cur_fmt,
@@ -1970,10 +1977,13 @@ impl App {
                         ExportSettingsTab::Video => {
                             ui.horizontal(|ui| {
                                 ui.label(tr(lang, "Formato:"));
+                                let initial_fmt = modal.draft.format;
                                 egui::ComboBox::from_id_salt("modal_fmt")
                                     .selected_text(modal.draft.format.name_in(lang))
                                     .show_ui(ui, |ui| {
-                                        for f in RenderFormat::ALL {
+                                        for f in RenderFormat::ALL.into_iter().filter(|f| {
+                                            f.available_on_current_os() || *f == initial_fmt
+                                        }) {
                                             if ui
                                                 .selectable_value(
                                                     &mut modal.draft.format,
