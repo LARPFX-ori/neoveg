@@ -3402,11 +3402,24 @@ public class EntryPoint
             .collect();
         names.sort();
         for expected in [
+            "AdicionarTimecode.cs",
             "AgruparEventosVideoEAudio.cs",
             "EstereoParaMono.cs",
+            "ExportarCapitulos.cs",
+            "ExportarLegendasFechadas.cs",
+            "ExportarLegendasMultiplataforma.cs",
+            "ExportarRegioesComoLegendas.cs",
+            "ImportarLegendasFechadas.cs",
+            "PromoverLegendasDeMidia.cs",
+            "PromoverMarcadoresDeMidia.cs",
+            "RedimensionarMidiaGerada.cs",
             "RemoverLetterbox.cs",
+            "RemoverTimecode.cs",
             "RenderizarEmLote.cs",
+            "RenderizarSequenciaDeImagens.cs",
             "RenderizarTrilhasDeAudio.cs",
+            "RepararESuavizarTrecho.cs",
+            "RestaurarFluxoFaltante.cs",
         ] {
             assert!(
                 names.iter().any(|n| n == expected),
