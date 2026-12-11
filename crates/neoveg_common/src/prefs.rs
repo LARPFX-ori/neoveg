@@ -359,39 +359,46 @@ pub const DISPLAY_ENVELOPES: [&str; 4] = ["Volume", "Pan", "Opacidade", "Fade pa
 /// Quantas cores tem a paleta de cores de trilha.
 pub const TRACK_PALETTE_LEN: usize = 8;
 
-/// Estilo visual dos ícones da interface (paridade entre gerações do VEGAS Pro).
+/// Estilo visual dos ícones e botões da interface (paridade com o VEGAS Pro).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IconStyle {
-    /// Acompanha a geração do layout: Clássico/Intermediário = cores vivas,
-    /// Recente = colorido balanceado, Moderno (23+) = neutro com acentos.
+    /// Brancos (padrão VEGAS Pro 18–23/2026): glifos brancos limpos em temas
+    /// escuros (grafite escuro em temas claros), mantendo cor apenas nos
+    /// sinais semânticos funcionais (Gravar, Marcadores, Snap e Color Grading).
     #[default]
-    Auto,
-    /// Paleta colorida balanceada.
+    #[serde(alias = "Modern")]
+    White,
+    /// Cinzas: glifos neutros discretos em cinza-estúdio com sinais semânticos suaves.
+    Gray,
+    /// Coloridos: paleta cromática balanceada em todos os botões.
     Colored,
-    /// Visual moderno (23+): glifos principais neutros com acentos semânticos.
-    Modern,
-    /// Visual clássico (1–13): cores mais vivas e diferenciadas.
+    /// Clássicos (v1–v14): cores vivas e maior separação cromática da era clássica.
     Classic,
     /// Monocromático limpo (mantém destaque nos estados ativos e respeita Alto Contraste).
     Monochrome,
+    /// Acompanha a geração do layout: Clássico/Intermediário = Clássicos (v1–v14),
+    /// Recente/Moderno = Brancos (padrão VEGAS Pro).
+    Auto,
 }
 
 impl IconStyle {
-    pub const ALL: [Self; 5] = [
-        Self::Auto,
+    pub const ALL: [Self; 6] = [
+        Self::White,
+        Self::Gray,
         Self::Colored,
-        Self::Modern,
         Self::Classic,
         Self::Monochrome,
+        Self::Auto,
     ];
 
     pub fn label_in(self, lang: Language) -> &'static str {
         let pt = match self {
-            Self::Auto => "Automático (pela geração)",
-            Self::Colored => "Colorido",
-            Self::Modern => "Moderno (neutro com acentos)",
-            Self::Classic => "Clássico (cores vivas)",
+            Self::White => "Brancos (padrão VEGAS)",
+            Self::Gray => "Cinzas",
+            Self::Colored => "Coloridos",
+            Self::Classic => "Clássicos (v1–v14)",
             Self::Monochrome => "Monocromático",
+            Self::Auto => "Automático (pela geração)",
         };
         tr(lang, pt)
     }
@@ -405,8 +412,7 @@ impl IconStyle {
         match self {
             Self::Auto => match layout {
                 LayoutType::SonicFoundry | LayoutType::Sony => Self::Classic,
-                LayoutType::Magix => Self::Colored,
-                LayoutType::Moderno => Self::Modern,
+                LayoutType::Magix | LayoutType::Moderno => Self::White,
             },
             other => other,
         }
@@ -445,7 +451,7 @@ impl Default for DisplayPrefs {
             track_colors: [None; TRACK_PALETTE_LEN],
             envelope_colors: [None; 4],
             snap_color: None,
-            icon_style: IconStyle::Auto,
+            icon_style: IconStyle::White,
             icon_strength_pct: 100,
             button_highlight: None,
             auto_hide_dock: false,
@@ -2361,18 +2367,23 @@ mod tests {
         assert_eq!(LayoutType::Sony.default_theme_id(), "vegas-prata");
         assert_eq!(LayoutType::Magix.default_theme_id(), "vegas-escuro");
         assert_eq!(LayoutType::Moderno.default_theme_id(), "vegas-moderno");
+        assert_eq!(DisplayPrefs::default().icon_style, IconStyle::White);
         assert_eq!(
             IconStyle::Auto.resolve(LayoutType::Moderno),
-            IconStyle::Modern
+            IconStyle::White
         );
         assert_eq!(
             IconStyle::Auto.resolve(LayoutType::Sony),
             IconStyle::Classic
         );
-        assert_eq!(
-            IconStyle::Auto.resolve(LayoutType::Magix),
-            IconStyle::Colored
-        );
+        assert_eq!(IconStyle::Auto.resolve(LayoutType::Magix), IconStyle::White);
+        let legacy_modern: IconStyle = serde_json::from_str("\"Modern\"").unwrap();
+        assert_eq!(legacy_modern, IconStyle::White);
+        for st in IconStyle::ALL {
+            let roundtrip: IconStyle =
+                serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+            assert_eq!(roundtrip, st);
+        }
         let back: LayoutType =
             serde_json::from_str(&serde_json::to_string(&LayoutType::Moderno).unwrap()).unwrap();
         assert_eq!(back, LayoutType::Moderno);

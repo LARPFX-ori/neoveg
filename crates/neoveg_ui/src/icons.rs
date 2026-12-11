@@ -383,8 +383,20 @@ struct Pal {
 static ICON_STRENGTH_PCT: AtomicU32 = AtomicU32::new(100);
 /// `0` = cor do tema; senão `0x01RRGGBB`.
 static BUTTON_HIGHLIGHT: AtomicU32 = AtomicU32::new(0);
-/// `0` = Colored, `1` = Modern, `2` = Classic, `3` = Monochrome.
+/// `0` = White (padrão VEGAS), `1` = Gray, `2` = Colored, `3` = Classic, `4` = Monochrome.
 static ICON_STYLE_CODE: AtomicU32 = AtomicU32::new(0);
+
+/// Os 5 sinais funcionais do VEGAS Pro que mantêm acento semântico nos modos Brancos e Cinzas.
+fn keeps_semantic_color(icon: Icon) -> bool {
+    matches!(
+        icon,
+        Icon::RecordDot
+            | Icon::InsertMarker
+            | Icon::InsertRegion
+            | Icon::MagnetSnap
+            | Icon::ColorWheels
+    )
+}
 
 /// Aplica as opções da aba Exibição aos ícones e botões.
 pub fn set_display_prefs(icon_strength_pct: u16, button_highlight: Option<[u8; 3]>) {
@@ -398,10 +410,11 @@ pub fn set_display_prefs(icon_strength_pct: u16, button_highlight: Option<[u8; 3
 /// Atualiza o estilo visual efetivo dos ícones (já resolvido a partir da geração).
 pub fn set_icon_style(style: neoveg_common::IconStyle) {
     let code = match style {
-        neoveg_common::IconStyle::Auto | neoveg_common::IconStyle::Colored => 0,
-        neoveg_common::IconStyle::Modern => 1,
-        neoveg_common::IconStyle::Classic => 2,
-        neoveg_common::IconStyle::Monochrome => 3,
+        neoveg_common::IconStyle::Auto | neoveg_common::IconStyle::White => 0,
+        neoveg_common::IconStyle::Gray => 1,
+        neoveg_common::IconStyle::Colored => 2,
+        neoveg_common::IconStyle::Classic => 3,
+        neoveg_common::IconStyle::Monochrome => 4,
     };
     ICON_STYLE_CODE.store(code, Ordering::Relaxed);
 }
@@ -429,7 +442,7 @@ pub fn saturate(c: Color32, pct: u32) -> Color32 {
 }
 
 impl Pal {
-    fn from_theme(theme: &ThemeColors, enabled: bool) -> Self {
+    fn from_theme(theme: &ThemeColors, icon: Icon, enabled: bool) -> Self {
         let mut pal = if theme.high_contrast {
             Self {
                 ink: theme.text_primary,
@@ -442,77 +455,155 @@ impl Pal {
                 cyan: theme.accent,
                 purple: theme.accent,
             }
-        } else if theme.dark_mode {
-            Self {
-                ink: Color32::from_rgb(228, 232, 238),
-                muted: Color32::from_rgb(152, 162, 176),
-                paper: Color32::from_rgb(238, 242, 248),
-                blue: Color32::from_rgb(76, 166, 255),
-                amber: Color32::from_rgb(245, 188, 66),
-                green: Color32::from_rgb(92, 214, 134),
-                red: Color32::from_rgb(240, 98, 92),
-                cyan: Color32::from_rgb(78, 214, 224),
-                purple: Color32::from_rgb(186, 136, 250),
-            }
         } else {
-            Self {
-                ink: Color32::from_rgb(44, 52, 62),
-                muted: Color32::from_rgb(104, 114, 128),
-                paper: Color32::from_rgb(252, 253, 255),
-                blue: Color32::from_rgb(32, 110, 214),
-                amber: Color32::from_rgb(218, 146, 16),
-                green: Color32::from_rgb(30, 152, 74),
-                red: Color32::from_rgb(206, 52, 52),
-                cyan: Color32::from_rgb(14, 148, 168),
-                purple: Color32::from_rgb(130, 74, 214),
+            let style_code = ICON_STYLE_CODE.load(Ordering::Relaxed);
+            let semantic = keeps_semantic_color(icon);
+            let chromatic_base = if theme.dark_mode {
+                Self {
+                    ink: Color32::from_rgb(232, 234, 238),
+                    muted: Color32::from_rgb(154, 160, 170),
+                    paper: Color32::from_rgb(238, 242, 248),
+                    blue: Color32::from_rgb(68, 158, 248),
+                    amber: Color32::from_rgb(245, 188, 66),
+                    green: Color32::from_rgb(88, 212, 130),
+                    red: Color32::from_rgb(240, 102, 74),
+                    cyan: Color32::from_rgb(76, 208, 224),
+                    purple: Color32::from_rgb(184, 134, 248),
+                }
+            } else {
+                Self {
+                    ink: Color32::from_rgb(38, 44, 54),
+                    muted: Color32::from_rgb(102, 110, 122),
+                    paper: Color32::from_rgb(252, 253, 255),
+                    blue: Color32::from_rgb(30, 108, 212),
+                    amber: Color32::from_rgb(214, 144, 18),
+                    green: Color32::from_rgb(28, 150, 72),
+                    red: Color32::from_rgb(208, 56, 48),
+                    cyan: Color32::from_rgb(16, 144, 166),
+                    purple: Color32::from_rgb(128, 72, 212),
+                }
+            };
+            match style_code {
+                // Brancos (padrão VEGAS Pro 18–23/2026): branco limpo nos temas escuros,
+                // grafite escuro automático nos temas claros; recorte interno na cor da barra.
+                0 if !semantic => {
+                    let (fg, fg_soft, muted) = if theme.dark_mode {
+                        (
+                            Color32::from_rgb(234, 236, 240),
+                            Color32::from_rgb(206, 210, 218),
+                            Color32::from_rgb(156, 160, 168),
+                        )
+                    } else {
+                        (
+                            Color32::from_rgb(34, 38, 46),
+                            Color32::from_rgb(62, 68, 78),
+                            Color32::from_rgb(104, 110, 120),
+                        )
+                    };
+                    Self {
+                        ink: fg,
+                        muted,
+                        paper: theme.toolbar_bg,
+                        blue: fg,
+                        amber: fg,
+                        green: fg,
+                        red: fg,
+                        cyan: fg_soft,
+                        purple: fg_soft,
+                    }
+                }
+                // Brancos em sinais semânticos (Record, Marcador, Região, Snap, Color Grading)
+                0 => chromatic_base,
+                // Cinzas: neutro discreto com recorte limpo na superfície da barra
+                1 if !semantic => {
+                    let (fg, fg_soft, muted) = if theme.dark_mode {
+                        (
+                            Color32::from_rgb(178, 182, 190),
+                            Color32::from_rgb(152, 156, 164),
+                            Color32::from_rgb(122, 126, 134),
+                        )
+                    } else {
+                        (
+                            Color32::from_rgb(80, 86, 96),
+                            Color32::from_rgb(104, 110, 120),
+                            Color32::from_rgb(128, 134, 144),
+                        )
+                    };
+                    Self {
+                        ink: fg,
+                        muted,
+                        paper: theme.toolbar_bg,
+                        blue: fg,
+                        amber: fg,
+                        green: fg,
+                        red: fg,
+                        cyan: fg_soft,
+                        purple: fg_soft,
+                    }
+                }
+                // Cinzas em sinais semânticos: saturação suave
+                1 => Self {
+                    ink: if theme.dark_mode {
+                        Color32::from_rgb(186, 190, 198)
+                    } else {
+                        Color32::from_rgb(76, 82, 92)
+                    },
+                    muted: chromatic_base.muted,
+                    paper: chromatic_base.paper,
+                    blue: saturate(chromatic_base.blue, 82),
+                    amber: saturate(chromatic_base.amber, 84),
+                    green: saturate(chromatic_base.green, 82),
+                    red: saturate(chromatic_base.red, 86),
+                    cyan: saturate(chromatic_base.cyan, 80),
+                    purple: saturate(chromatic_base.purple, 80),
+                },
+                // Clássicos (v1–v14): cores vivas e separação cromática clássica
+                3 => {
+                    let boost = |c: Color32| saturate(c, 130);
+                    Self {
+                        ink: chromatic_base.ink,
+                        muted: chromatic_base.muted,
+                        paper: chromatic_base.paper,
+                        blue: boost(chromatic_base.blue),
+                        amber: boost(chromatic_base.amber),
+                        green: boost(chromatic_base.green),
+                        red: boost(chromatic_base.red),
+                        cyan: boost(chromatic_base.cyan),
+                        purple: boost(chromatic_base.purple),
+                    }
+                }
+                // Monocromático puro: todos os glifos seguem a tinta do tema sem cor semântica
+                4 => {
+                    let (fg, fg_soft, muted) = if theme.dark_mode {
+                        (
+                            theme.text_primary,
+                            theme.text_primary.gamma_multiply(0.88),
+                            theme.text_muted,
+                        )
+                    } else {
+                        (
+                            theme.text_primary,
+                            theme.text_muted,
+                            theme.text_muted.gamma_multiply(0.85),
+                        )
+                    };
+                    Self {
+                        ink: fg,
+                        muted,
+                        paper: theme.toolbar_bg,
+                        blue: fg,
+                        amber: fg,
+                        green: fg,
+                        red: fg,
+                        cyan: fg_soft,
+                        purple: fg_soft,
+                    }
+                }
+                // Coloridos (código 2 ou fallback)
+                _ => chromatic_base,
             }
         };
         if !theme.high_contrast {
-            let style_code = ICON_STYLE_CODE.load(Ordering::Relaxed);
-            match style_code {
-                // Moderno (23+): glifos limpos em `ink`, acentos suavemente reduzidos
-                1 => {
-                    let blend_ink = |c: Color32, keep: f32| -> Color32 {
-                        let mix = |a: u8, b: u8| -> u8 {
-                            (f32::from(a) * keep + f32::from(b) * (1.0 - keep))
-                                .round()
-                                .clamp(0.0, 255.0) as u8
-                        };
-                        Color32::from_rgba_unmultiplied(
-                            mix(c.r(), pal.ink.r()),
-                            mix(c.g(), pal.ink.g()),
-                            mix(c.b(), pal.ink.b()),
-                            c.a(),
-                        )
-                    };
-                    pal.blue = blend_ink(pal.blue, 0.72);
-                    pal.amber = blend_ink(pal.amber, 0.68);
-                    pal.green = blend_ink(pal.green, 0.68);
-                    pal.red = blend_ink(pal.red, 0.80);
-                    pal.cyan = blend_ink(pal.cyan, 0.70);
-                    pal.purple = blend_ink(pal.purple, 0.68);
-                }
-                // Clássico (1–13): cores vivas e maior separação cromática
-                2 => {
-                    let boost = |c: Color32| saturate(c, 130);
-                    pal.blue = boost(pal.blue);
-                    pal.amber = boost(pal.amber);
-                    pal.green = boost(pal.green);
-                    pal.red = boost(pal.red);
-                    pal.cyan = boost(pal.cyan);
-                    pal.purple = boost(pal.purple);
-                }
-                // Monocromático limpo: todos os traços seguem a tinta do tema
-                3 => {
-                    pal.blue = pal.ink;
-                    pal.amber = pal.ink;
-                    pal.green = pal.ink;
-                    pal.red = pal.ink;
-                    pal.cyan = pal.ink;
-                    pal.purple = pal.ink;
-                }
-                _ => {}
-            }
             let strength = ICON_STRENGTH_PCT.load(Ordering::Relaxed);
             if strength != 100 {
                 let s = |c: Color32| saturate(c, strength);
@@ -598,7 +689,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, theme: &ThemeColor
     let side = rect.width().min(rect.height());
     let sq = Rect::from_center_size(rect.center(), vec2(side, side));
     let c = Canvas { p: painter, r: sq };
-    let pal = Pal::from_theme(theme, enabled);
+    let pal = Pal::from_theme(theme, icon, enabled);
 
     match icon {
         Icon::NewFile => {
@@ -867,7 +958,14 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, theme: &ThemeColor
         Icon::LockEnvelopes => {
             // Travar envelopes nos eventos: linha de envelope sobre um evento,
             // com um cadeado no canto (desenho original)
-            c.p.rect_filled(c.rect(0.06, 0.40, 0.70, 0.78), c.u(0.05), pal.blue);
+            let ev_box = c.rect(0.06, 0.40, 0.70, 0.78);
+            c.p.rect_filled(ev_box, c.u(0.05), pal.paper);
+            c.p.rect_stroke(
+                ev_box,
+                c.u(0.05),
+                c.stroke(0.06, pal.blue),
+                StrokeKind::Inside,
+            );
             c.polyline(
                 &[(0.10, 0.66), (0.30, 0.46), (0.48, 0.58), (0.66, 0.44)],
                 pal.green,
@@ -881,7 +979,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, theme: &ThemeColor
                     (0.92, 0.22),
                     (0.92, 0.40),
                 ],
-                pal.paper,
+                pal.ink,
                 0.08,
             );
             let body = c.rect(0.64, 0.40, 0.98, 0.70);
@@ -1099,7 +1197,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, theme: &ThemeColor
                     (0.68, 0.24),
                     (0.68, 0.44),
                 ],
-                pal.paper,
+                pal.ink,
                 0.10,
             );
             let body = c.rect(0.22, 0.44, 0.78, 0.88);
@@ -1124,15 +1222,14 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, theme: &ThemeColor
         }
         Icon::CameraSnap => {
             let body = c.rect(0.10, 0.28, 0.90, 0.84);
-            c.p.rect_filled(body, c.u(0.07), pal.muted);
-            c.p.rect_stroke(body, c.u(0.07), c.stroke(0.06, pal.ink), StrokeKind::Inside);
+            c.p.rect_filled(body, c.u(0.07), pal.ink);
             c.poly(
                 &[(0.34, 0.28), (0.40, 0.16), (0.60, 0.16), (0.66, 0.28)],
-                pal.paper,
+                pal.ink,
                 None,
             );
-            c.p.circle_filled(c.pt(0.50, 0.56), c.u(0.18), pal.cyan);
-            c.p.circle_stroke(c.pt(0.50, 0.56), c.u(0.18), c.stroke(0.06, pal.ink));
+            c.p.circle_filled(c.pt(0.50, 0.56), c.u(0.18), pal.paper);
+            c.p.circle_stroke(c.pt(0.50, 0.56), c.u(0.18), c.stroke(0.06, pal.cyan));
         }
         Icon::FolderUp => {
             c.line(0.50, 0.84, 0.50, 0.24, pal.green, 0.13);
@@ -2509,13 +2606,18 @@ fn draw_button(ui: &mut egui::Ui, opts: BtnOpts<'_>, theme: &ThemeColors) -> egu
             rect.center().x - icon_size * 0.5
         };
         let icon_rect = Rect::from_min_size(pos2(ix, iy), vec2(icon_size, icon_size));
-        if active && crate::theme::relative_luminance(theme.selection_bg) < 0.35 {
+        if active && crate::theme::relative_luminance(active_bg) < 0.35 {
             let mut active_theme = theme.clone();
             active_theme.dark_mode = true;
+            active_theme.toolbar_bg = active_bg;
             if active_theme.high_contrast {
                 active_theme.text_primary = sel_fg;
                 active_theme.accent = sel_fg;
             }
+            paint(p, icon_rect, icon, &active_theme, enabled);
+        } else if active {
+            let mut active_theme = theme.clone();
+            active_theme.toolbar_bg = active_bg;
             paint(p, icon_rect, icon, &active_theme, enabled);
         } else {
             paint(p, icon_rect, icon, theme, enabled);
@@ -2687,8 +2789,49 @@ mod tests {
                         }
                     }
                 }
-                set_icon_style(neoveg_common::IconStyle::Auto);
+                set_icon_style(neoveg_common::IconStyle::White);
             });
         });
+    }
+
+    #[test]
+    fn estilo_branco_e_cinza_preservam_contraste_e_sinais_semanticos() {
+        set_display_prefs(100, None);
+        set_icon_style(neoveg_common::IconStyle::White);
+        let dark = palette(ThemeId::VegasEscuro);
+        let p_save_dark = Pal::from_theme(&dark, Icon::SaveDisk, true);
+        assert_eq!(p_save_dark.blue, p_save_dark.ink);
+        assert_eq!(p_save_dark.paper, dark.toolbar_bg);
+        assert!(crate::theme::contrast_ratio(p_save_dark.ink, dark.toolbar_bg) >= 4.5);
+        // Sinais semânticos preservam cor funcional em Brancos
+        let p_rec = Pal::from_theme(&dark, Icon::RecordDot, true);
+        assert!(p_rec.red.r() > p_rec.red.g() + 80);
+        let p_marker = Pal::from_theme(&dark, Icon::InsertMarker, true);
+        assert!(p_marker.amber.r() > p_marker.amber.b() + 80);
+
+        // Nos temas claros, Brancos inverte automaticamente para grafite escuro legível
+        for light_id in [
+            ThemeId::VegasPrata,
+            ThemeId::VegasClaro,
+            ThemeId::VegasClassico,
+            ThemeId::VegasBranco,
+        ] {
+            let th = palette(light_id);
+            let p_light = Pal::from_theme(&th, Icon::GearProps, true);
+            assert!(
+                crate::theme::contrast_ratio(p_light.ink, th.toolbar_bg) >= 4.5,
+                "ícone branco/grafite precisa de contraste >= 4.5:1 em {:?}",
+                light_id
+            );
+        }
+
+        // Em Cinzas, tom é intermediário e preserva sinais semânticos
+        set_icon_style(neoveg_common::IconStyle::Gray);
+        let p_gray = Pal::from_theme(&dark, Icon::SaveDisk, true);
+        assert!(p_gray.ink.r() < p_save_dark.ink.r());
+        assert!(crate::theme::contrast_ratio(p_gray.ink, dark.toolbar_bg) >= 4.5);
+
+        // Restaura padrão
+        set_icon_style(neoveg_common::IconStyle::White);
     }
 }

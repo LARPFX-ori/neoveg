@@ -6726,17 +6726,13 @@ impl App {
             self.project.settings.bpm,
             self.project.settings.beats_per_measure,
         );
-        // aba Exibição: cor, estilo dos ícones e destaque dos botões ativos
-        crate::icons::set_display_prefs(
-            self.prefs.display.icon_strength_pct,
-            self.prefs.display.button_highlight,
-        );
-        crate::icons::set_icon_style(
-            self.prefs
-                .display
-                .icon_style
-                .resolve(self.prefs.edit_layout.layout_type),
-        );
+        // aba Exibição / Aparência e Layout: aplica prévia ao vivo enquanto Preferências está aberta
+        let (disp_prefs, layout_type_live) = match self.dlg.prefs_draft.as_ref() {
+            Some(draft) => (&draft.display, draft.edit_layout.layout_type),
+            None => (&self.prefs.display, self.prefs.edit_layout.layout_type),
+        };
+        crate::icons::set_display_prefs(disp_prefs.icon_strength_pct, disp_prefs.button_highlight);
+        crate::icons::set_icon_style(disp_prefs.icon_style.resolve(layout_type_live));
         // idioma, ícone e acoplamento persistido das janelas próprias dos diálogos
         self.active_cursor = crate::cursors::NeovegCursor::default();
         crate::dialog_window::set_context(ctx, self.lang(), &self.window_icon);

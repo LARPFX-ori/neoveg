@@ -1382,7 +1382,7 @@ pub struct Dialogs {
     pub prefs_tab: PrefsCategory,
     /// Aba aberta nas Propriedades do projeto (0 Vídeo … 4 CD de áudio).
     pub project_props_tab: u8,
-    prefs_draft: Option<Preferences>,
+    pub(crate) prefs_draft: Option<Preferences>,
     prefs_orig: Option<(String, EditLayoutPrefs, String)>,
     prefs_orig_metrics: Option<(f32, f32)>,
     pub edit_layout_open: bool,
@@ -8522,6 +8522,31 @@ fn prefs_appearance(
                     }
                 }
             });
+    });
+    prefs_row(ui, cx.label_w, tr(lang, "Estilo dos botões:"), |ui| {
+        egui::ComboBox::from_id_salt("prefs_appearance_icon_style")
+            .selected_text(draft.display.icon_style.label_in(lang))
+            .show_ui(ui, |ui| {
+                for st in neoveg_common::IconStyle::ALL {
+                    ui.selectable_value(&mut draft.display.icon_style, st, st.label_in(lang));
+                }
+            });
+        // Pré-visualização imediata dos botões com o estilo escolhido
+        let resolved = draft
+            .display
+            .icon_style
+            .resolve(draft.edit_layout.layout_type);
+        crate::icons::set_icon_style(resolved);
+        ui.add_space(6.0);
+        for ico in [
+            Icon::SaveDisk,
+            Icon::Cut,
+            Icon::Play,
+            Icon::RecordDot,
+            Icon::InsertMarker,
+        ] {
+            crate::icons::paint_inline(ui, ico, 14.0, cx.theme);
+        }
     });
 
     let inner_lw = inner_label_w(cx.label_w);
