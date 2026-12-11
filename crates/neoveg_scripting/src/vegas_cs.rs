@@ -7043,6 +7043,7 @@ fn env_type_name(k: EnvKind) -> &'static str {
         EnvKind::FadeToColor => "FadeToColor",
         EnvKind::Velocity => "Velocity",
         EnvKind::MotionBlur => "MotionBlur",
+        EnvKind::DuckingControl => "AutoDuckingControl",
     }
 }
 

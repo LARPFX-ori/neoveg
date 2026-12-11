@@ -193,90 +193,98 @@ impl App {
 
         // Barra superior única e enxuta estilo VEGAS Pro 2026: alvo + ativo +
         // predefinições rápidas à esquerda, ferramentas (Escopos, Cadeia FX, Zerar, Remover) à direita.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            icons::icon_label(
-                ui,
-                Icon::ColorWheels,
-                15.0,
-                tr(lang, "Color Grading"),
-                &self.theme,
-            );
-            ui.separator();
-            ui.label(egui::RichText::new(&resolved.label).strong());
-            if ui
-                .checkbox(&mut fx_work.enabled, tr(lang, "Ativo (Color Corrector)"))
-                .changed()
-            {
-                checkpoint_op = true;
-                modified = true;
-            }
-            ui.separator();
-            for preset in GRADING_PRESETS {
-                if ui.small_button(tr(lang, preset.label)).clicked() {
-                    for (i, &pv) in preset.values.iter().enumerate() {
-                        if let Some(slot) = vals.get_mut(i) {
-                            *slot = pv;
+        let cg_tb_bg = self.theme.toolbar_bg;
+        let cg_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(cg_tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, cg_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    icons::icon_label(
+                        ui,
+                        Icon::ColorWheels,
+                        15.0,
+                        tr(lang, "Color Grading"),
+                        &self.theme,
+                    );
+                    ui.separator();
+                    ui.label(egui::RichText::new(&resolved.label).strong());
+                    if ui
+                        .checkbox(&mut fx_work.enabled, tr(lang, "Ativo (Color Corrector)"))
+                        .changed()
+                    {
+                        checkpoint_op = true;
+                        modified = true;
+                    }
+                    ui.separator();
+                    for preset in GRADING_PRESETS {
+                        if ui.small_button(tr(lang, preset.label)).clicked() {
+                            for (i, &pv) in preset.values.iter().enumerate() {
+                                if let Some(slot) = vals.get_mut(i) {
+                                    *slot = pv;
+                                }
+                            }
+                            checkpoint_op = true;
+                            modified = true;
                         }
                     }
-                    checkpoint_op = true;
-                    modified = true;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if fx_idx.is_some()
-                    && icons::small_icon_button(
-                        ui,
-                        Icon::CloseX,
-                        Some(tr(lang, "Remover")),
-                        false,
-                        &self.theme,
-                    )
-                    .on_hover_text(tr(lang, "Remover Color Corrector da cadeia"))
-                    .clicked()
-                {
-                    remove_fx = true;
-                }
-                if icons::small_icon_button(
-                    ui,
-                    Icon::ResetSpin,
-                    Some(tr(lang, "Zerar")),
-                    false,
-                    &self.theme,
-                )
-                .on_hover_text(tr(lang, "Restaurar valores neutros de cor"))
-                .clicked()
-                {
-                    reset_all = true;
-                }
-                if icons::small_icon_button(
-                    ui,
-                    Icon::ScopesWave,
-                    Some(tr(lang, "Escopos")),
-                    self.is_panel_open(DockTab::Scopes),
-                    &self.theme,
-                )
-                .on_hover_text(tr(lang, "Abrir painel de Escopos"))
-                .clicked()
-                {
-                    self.exec_cmd(Some(ui.ctx()), "view.tab.scopes");
-                }
-                if icons::small_icon_button(
-                    ui,
-                    Icon::FxSparkle,
-                    Some(tr(lang, "Cadeia FX...")),
-                    self.dlg.fx_target == Some(target),
-                    &self.theme,
-                )
-                .on_hover_text(tr(lang, "Abrir cadeia completa de efeitos do alvo"))
-                .clicked()
-                {
-                    self.dlg.fx_target = Some(target);
-                }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if fx_idx.is_some()
+                            && icons::small_icon_button(
+                                ui,
+                                Icon::CloseX,
+                                Some(tr(lang, "Remover")),
+                                false,
+                                &self.theme,
+                            )
+                            .on_hover_text(tr(lang, "Remover Color Corrector da cadeia"))
+                            .clicked()
+                        {
+                            remove_fx = true;
+                        }
+                        if icons::small_icon_button(
+                            ui,
+                            Icon::ResetSpin,
+                            Some(tr(lang, "Zerar")),
+                            false,
+                            &self.theme,
+                        )
+                        .on_hover_text(tr(lang, "Restaurar valores neutros de cor"))
+                        .clicked()
+                        {
+                            reset_all = true;
+                        }
+                        if icons::small_icon_button(
+                            ui,
+                            Icon::ScopesWave,
+                            Some(tr(lang, "Escopos")),
+                            self.is_panel_open(DockTab::Scopes),
+                            &self.theme,
+                        )
+                        .on_hover_text(tr(lang, "Abrir painel de Escopos"))
+                        .clicked()
+                        {
+                            self.exec_cmd(Some(ui.ctx()), "view.tab.scopes");
+                        }
+                        if icons::small_icon_button(
+                            ui,
+                            Icon::FxSparkle,
+                            Some(tr(lang, "Cadeia FX...")),
+                            self.dlg.fx_target == Some(target),
+                            &self.theme,
+                        )
+                        .on_hover_text(tr(lang, "Abrir cadeia completa de efeitos do alvo"))
+                        .clicked()
+                        {
+                            self.dlg.fx_target = Some(target);
+                        }
+                    });
+                });
             });
-        });
-        ui.separator();
+        ui.add_space(2.0);
 
         if remove_fx {
             self.checkpoint();

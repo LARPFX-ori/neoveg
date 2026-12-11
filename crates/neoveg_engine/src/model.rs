@@ -2431,8 +2431,12 @@ fn sanitize_tracks_slice(
                 EnvKind::Pan,
                 EnvKind::Opacity,
                 EnvKind::FadeToColor,
+                EnvKind::DuckingControl,
             ],
         );
+        if let Some(d) = &mut t.duck_listen {
+            d.sanitize();
+        }
         for f in &mut t.fx {
             sanitize_fx(f);
         }
@@ -3480,6 +3484,46 @@ pub enum TrackKind {
     Audio,
 }
 
+/// Como uma trilha ouvinte reage ao *Auto Ducking* em tempo real.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DuckListen {
+    /// Quanto abaixa (dB, `-48..=-1`).
+    pub attenuation_db: f32,
+    /// Nível da controladora a partir do qual abaixa (dBFS, `-60..=-3`).
+    pub threshold_db: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+}
+
+impl Default for DuckListen {
+    fn default() -> Self {
+        DuckListen {
+            attenuation_db: -12.0,
+            threshold_db: -30.0,
+            attack_ms: 80.0,
+            release_ms: 400.0,
+        }
+    }
+}
+
+impl DuckListen {
+    pub fn sanitize(&mut self) {
+        let d = DuckListen::default();
+        let fix = |v: f32, def: f32, lo: f32, hi: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                def
+            }
+        };
+        self.attenuation_db = fix(self.attenuation_db, d.attenuation_db, -48.0, -1.0);
+        self.threshold_db = fix(self.threshold_db, d.threshold_db, -60.0, -3.0);
+        self.attack_ms = fix(self.attack_ms, d.attack_ms, 1.0, 2000.0);
+        self.release_ms = fix(self.release_ms, d.release_ms, 10.0, 5000.0);
+    }
+}
+
 /// Modos de composição de trilha de vídeo (Compositing Mode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum BlendMode {
@@ -3626,6 +3670,9 @@ pub enum EnvKind {
     Velocity,
     /// Quantidade de desfoque de movimento na trilha do barramento de vídeo (0..1).
     MotionBlur,
+    /// *Auto Ducking control* (VEGAS Pro 22.2): força com que a trilha
+    /// controladora abaixa as ouvintes ao longo do tempo (0..1).
+    DuckingControl,
 }
 
 impl EnvKind {
@@ -3637,6 +3684,7 @@ impl EnvKind {
             EnvKind::FadeToColor => "Fade para cor",
             EnvKind::Velocity => "Velocidade",
             EnvKind::MotionBlur => "Desfoque de movimento",
+            EnvKind::DuckingControl => "Controle de ducking",
         };
         neoveg_common::tr(lang, pt)
     }
@@ -3652,11 +3700,12 @@ impl EnvKind {
             EnvKind::FadeToColor => (-1.0, 1.0),
             EnvKind::Velocity => (-1.0, 3.0),
             EnvKind::MotionBlur => (0.0, 1.0),
+            EnvKind::DuckingControl => (0.0, 1.0),
         }
     }
     pub fn default_value(self) -> f32 {
         match self {
-            EnvKind::Volume | EnvKind::Opacity | EnvKind::Velocity => 1.0,
+            EnvKind::Volume | EnvKind::Opacity | EnvKind::Velocity | EnvKind::DuckingControl => 1.0,
             _ => 0.0,
         }
     }
@@ -3722,6 +3771,7 @@ impl EnvKind {
             }
             EnvKind::Velocity => format!("{:.0}%", v * 100.0),
             EnvKind::MotionBlur => format!("{:.0}%", v * 100.0),
+            EnvKind::DuckingControl => format!("{:.0}%", v * 100.0),
         }
     }
 }
@@ -4219,6 +4269,12 @@ pub struct Track {
     /// Áudio: inverte a polaridade (fase 180°) do sinal da trilha (Console de Mixagem, p. 63).
     #[serde(default, skip_serializing_if = "is_false")]
     pub invert_phase: bool,
+    /// Áudio: a trilha controla o *Auto Ducking* (o som dela abaixa as ouvintes).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub duck_control: bool,
+    /// Áudio: a trilha ouve o *Auto Ducking* e abaixa quando a controladora soa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck_listen: Option<DuckListen>,
     /// Barramento de entrada de onde a trilha grava (`None` = a entrada do
     /// sistema sem processamento).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4489,6 +4545,8 @@ impl Track {
             multicam: false,
             automation_mode: AutomationMode::Read,
             invert_phase: false,
+            duck_control: false,
+            duck_listen: None,
             input_bus: None,
         }
     }
@@ -4945,6 +5003,10 @@ pub struct Event {
     /// Ganho do evento de áudio (dB).
     #[serde(default)]
     pub gain_db: f32,
+    /// Chave *Normalizar* (só áudio): ganho que leva o pico do trecho usado ao
+    /// alvo, recalculado sozinho quando o trecho muda (VEGAS Pro 22.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize: Option<NormalizeGain>,
     /// Opacidade do evento de vídeo (0.0..=1.0; padrão 1.0 = 100%).
     #[serde(default = "one", skip_serializing_if = "is_one_f32")]
     pub opacity: f32,
@@ -5045,7 +5107,23 @@ fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
+/// Ganho da chave *Normalizar* e o trecho da mídia em que foi medido.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NormalizeGain {
+    pub gain_db: f32,
+    pub offset: Ticks,
+    pub length: Ticks,
+}
+
 impl Event {
+    /// Fator linear da chave *Normalizar* (1 quando desligada).
+    pub fn normalize_factor(&self) -> f32 {
+        match self.normalize {
+            Some(n) if n.gain_db.is_finite() => db_to_lin(n.gain_db.clamp(-24.0, 24.0)),
+            _ => 1.0,
+        }
+    }
+
     pub fn new(media: &MediaItem, start: Ticks, length: Ticks) -> Self {
         Event {
             id: new_id(),
@@ -5062,6 +5140,7 @@ impl Event {
             looped: media.duration.is_some(),
             reverse: false,
             gain_db: 0.0,
+            normalize: None,
             opacity: 1.0,
             maintain_aspect: true,
             reduce_flicker: false,
@@ -5109,6 +5188,7 @@ impl Event {
             looped: false,
             reverse: false,
             gain_db: 0.0,
+            normalize: None,
             opacity: 1.0,
             maintain_aspect: true,
             reduce_flicker: false,
