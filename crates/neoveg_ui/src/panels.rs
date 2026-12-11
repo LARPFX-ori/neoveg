@@ -1,6 +1,6 @@
 //! Área de janelas acopláveis (Window Docking Area) e janela de prévia de vídeo.
 
-use super::timeline::draw_meter;
+use super::timeline::draw_meter_themed;
 use super::{App, DndPayload, DockTab, FxTarget};
 use crate::app::{LoadMsg, LoudnessJob};
 use crate::icons::{self, Icon};
@@ -4039,7 +4039,12 @@ impl App {
                             if show_meters {
                                 let (mr, _) =
                                     ui.allocate_exact_size(vec2(14.0, lay.fader_h), Sense::hover());
-                                draw_meter(ui.painter(), mr, [lv[0] * 0.0, lv[1] * 0.0]);
+                                draw_meter_themed(
+                                    ui.painter(),
+                                    mr,
+                                    [lv[0] * 0.0, lv[1] * 0.0],
+                                    &theme,
+                                );
                                 if strip_w >= 96.0 {
                                     let (sr, _) = ui.allocate_exact_size(
                                         vec2(20.0, lay.fader_h),
@@ -4218,7 +4223,7 @@ impl App {
                                         vec2(14.0, lay.fader_h),
                                         Sense::hover(),
                                     );
-                                    draw_meter(ui.painter(), mr, level);
+                                    draw_meter_themed(ui.painter(), mr, level, &theme);
                                     if strip_w >= 96.0 {
                                         let (sr, _) = ui.allocate_exact_size(
                                             vec2(20.0, lay.fader_h),
@@ -4467,7 +4472,7 @@ impl App {
                             if show_meters {
                                 let (mr, _) =
                                     ui.allocate_exact_size(vec2(16.0, lay.fader_h), Sense::hover());
-                                draw_meter(ui.painter(), mr, lv);
+                                draw_meter_themed(ui.painter(), mr, lv, &theme);
                                 let (sr, _) =
                                     ui.allocate_exact_size(vec2(22.0, lay.fader_h), Sense::hover());
                                 draw_db_scale(ui.painter(), sr, theme.text_muted);
@@ -4563,111 +4568,119 @@ impl App {
         }
         let sr_s = self.project.settings.sample_rate.to_string();
         let bits_s = self.project.settings.audio_bit_depth.to_string();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(
-                egui::RichText::new(tr_args(
-                    lang,
-                    "{sr} Hz; {bits} bits",
-                    &[("sr", &sr_s), ("bits", &bits_s)],
-                ))
-                .small()
-                .monospace()
-                .color(self.theme.text_muted),
-            );
-            ui.separator();
-            if ui
-                .selectable_label(self.mixer_ui.sidebar_open, tr(lang, "Canais"))
-                .on_hover_text(tr(lang, "Mostrar/ocultar barra lateral de canais e seções"))
-                .clicked()
-            {
-                self.mixer_ui.sidebar_open = !self.mixer_ui.sidebar_open;
-            }
-            if ui
-                .button(tr(lang, "Inserir trilha de áudio"))
-                .on_hover_text(tr(lang, "Inserir trilha de áudio"))
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                self.exec_cmd(Some(&ctx), "insert.track_audio");
-            }
-            let can_add = self.project.audio_buses.len() < crate::model::MAX_AUDIO_BUSES;
-            if ui
-                .add_enabled(can_add, egui::Button::new(tr(lang, "Inserir barramento")))
-                .on_hover_text(tr(lang, "Inserir barramento auxiliar de áudio (até 26)"))
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                self.exec_cmd(Some(&ctx), "insert.audio_bus");
-            }
-            if ui
-                .add_enabled(can_add, egui::Button::new(tr(lang, "Inserir FX atribuível")))
-                .on_hover_text(tr(
-                    lang,
-                    "Inserir canal de FX atribuível: os envios das trilhas passam pela cadeia de efeitos dele e saem no Master",
-                ))
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                let before = self.project.audio_buses.len();
-                self.exec_cmd(Some(&ctx), "insert.assignable_fx");
-                // como no VEGAS Pro, o canal novo já abre a cadeia de efeitos
-                if self.project.audio_buses.len() > before {
-                    if let Some(id) = self.project.audio_buses.last().map(|b| b.id) {
-                        self.open_fx_target(FxTarget::AudioBus(id));
+        let mix_tb_bg = self.theme.toolbar_bg;
+        let mix_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(mix_tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, mix_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        egui::RichText::new(tr_args(
+                            lang,
+                            "{sr} Hz; {bits} bits",
+                            &[("sr", &sr_s), ("bits", &bits_s)],
+                        ))
+                        .small()
+                        .monospace()
+                        .color(self.theme.text_muted),
+                    );
+                    ui.separator();
+                    if ui
+                        .selectable_label(self.mixer_ui.sidebar_open, tr(lang, "Canais"))
+                        .on_hover_text(tr(lang, "Mostrar/ocultar barra lateral de canais e seções"))
+                        .clicked()
+                    {
+                        self.mixer_ui.sidebar_open = !self.mixer_ui.sidebar_open;
                     }
-                }
-            }
-            let can_add_in =
-                self.project.input_buses.len() < crate::model::MAX_INPUT_BUSES;
-            if ui
-                .add_enabled(
-                    can_add_in,
-                    egui::Button::new(tr(lang, "Inserir barramento de entrada")),
-                )
-                .on_hover_text(tr(
-                    lang,
-                    "Inserir barramento de entrada: a entrada de áudio passa pelos efeitos dele antes de ser gravada nas trilhas que o usam",
-                ))
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                self.exec_cmd(Some(&ctx), "insert.input_bus");
-            }
-            let n_s = self.project.audio_buses.len().to_string();
-            let max_s = crate::model::MAX_AUDIO_BUSES.to_string();
-            ui.label(
-                egui::RichText::new(tr_args(
-                    lang,
-                    "{count}/{max} barramentos",
-                    &[("count", &n_s), ("max", &max_s)],
-                ))
-                .small()
-                .color(self.theme.text_muted),
-            );
-            ui.separator();
-            if ui
-                .button(tr(lang, "Zerar picos"))
-                .on_hover_text(tr(lang, "Zerar todos os indicadores de pico do console"))
-                .clicked()
-            {
-                self.meters_hold.clear();
-                self.master_hold = [0.0; 2];
-            }
-            let mut bypass = self.opts.bypass_all_audio_fx;
-            if ui
-                .toggle_value(&mut bypass, "Bypass FX")
-                .on_hover_text(tr(
-                    lang,
-                    "Ignorar todos os plug-ins de efeito de áudio (Opções > Ignorar todos os FX de áudio)",
-                ))
-                .changed()
-            {
-                let ctx = ui.ctx().clone();
-                self.exec_cmd(Some(&ctx), "options.bypass_all_audio_fx");
-            }
-        });
-        ui.separator();
+                    if ui
+                        .button(tr(lang, "Inserir trilha de áudio"))
+                        .on_hover_text(tr(lang, "Inserir trilha de áudio"))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "insert.track_audio");
+                    }
+                    let can_add = self.project.audio_buses.len() < crate::model::MAX_AUDIO_BUSES;
+                    if ui
+                        .add_enabled(can_add, egui::Button::new(tr(lang, "Inserir barramento")))
+                        .on_hover_text(tr(lang, "Inserir barramento auxiliar de áudio (até 26)"))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "insert.audio_bus");
+                    }
+                    if ui
+                        .add_enabled(can_add, egui::Button::new(tr(lang, "Inserir FX atribuível")))
+                        .on_hover_text(tr(
+                            lang,
+                            "Inserir canal de FX atribuível: os envios das trilhas passam pela cadeia de efeitos dele e saem no Master",
+                        ))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        let before = self.project.audio_buses.len();
+                        self.exec_cmd(Some(&ctx), "insert.assignable_fx");
+                        // como no VEGAS Pro, o canal novo já abre a cadeia de efeitos
+                        if self.project.audio_buses.len() > before {
+                            if let Some(id) = self.project.audio_buses.last().map(|b| b.id) {
+                                self.open_fx_target(FxTarget::AudioBus(id));
+                            }
+                        }
+                    }
+                    let can_add_in =
+                        self.project.input_buses.len() < crate::model::MAX_INPUT_BUSES;
+                    if ui
+                        .add_enabled(
+                            can_add_in,
+                            egui::Button::new(tr(lang, "Inserir barramento de entrada")),
+                        )
+                        .on_hover_text(tr(
+                            lang,
+                            "Inserir barramento de entrada: a entrada de áudio passa pelos efeitos dele antes de ser gravada nas trilhas que o usam",
+                        ))
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "insert.input_bus");
+                    }
+                    let n_s = self.project.audio_buses.len().to_string();
+                    let max_s = crate::model::MAX_AUDIO_BUSES.to_string();
+                    ui.label(
+                        egui::RichText::new(tr_args(
+                            lang,
+                            "{count}/{max} barramentos",
+                            &[("count", &n_s), ("max", &max_s)],
+                        ))
+                        .small()
+                        .color(self.theme.text_muted),
+                    );
+                    ui.separator();
+                    if ui
+                        .button(tr(lang, "Zerar picos"))
+                        .on_hover_text(tr(lang, "Zerar todos os indicadores de pico do console"))
+                        .clicked()
+                    {
+                        self.meters_hold.clear();
+                        self.master_hold = [0.0; 2];
+                    }
+                    let mut bypass = self.opts.bypass_all_audio_fx;
+                    if ui
+                        .toggle_value(&mut bypass, "Bypass FX")
+                        .on_hover_text(tr(
+                            lang,
+                            "Ignorar todos os plug-ins de efeito de áudio (Opções > Ignorar todos os FX de áudio)",
+                        ))
+                        .changed()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.exec_cmd(Some(&ctx), "options.bypass_all_audio_fx");
+                    }
+                });
+            });
+        ui.add_space(2.0);
 
         // Remove IDs obsoletos de canais ocultos
         let live_track_ids: HashSet<Id> = self.project.tracks.iter().map(|t| t.id).collect();
@@ -5331,7 +5344,7 @@ impl App {
                                                             vec2(14.0, lay.fader_h),
                                                             Sense::hover(),
                                                         );
-                                                        draw_meter(ui.painter(), mr, lv);
+                                                        draw_meter_themed(ui.painter(), mr, lv, &theme);
                                                         if strip_w >= 96.0 {
                                                             let (sr, _) = ui.allocate_exact_size(
                                                                 vec2(20.0, lay.fader_h),
@@ -5781,7 +5794,7 @@ impl App {
                                                             vec2(14.0, lay.fader_h),
                                                             Sense::hover(),
                                                         );
-                                                        draw_meter(ui.painter(), mr, lv);
+                                                        draw_meter_themed(ui.painter(), mr, lv, &theme);
                                                         if strip_w >= 96.0 {
                                                             let (sr, _) = ui.allocate_exact_size(
                                                                 vec2(20.0, lay.fader_h),
@@ -5941,60 +5954,71 @@ impl App {
         let target_lufs = target.target_lufs();
         let max_tp = target.max_true_peak_dbtp();
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(tr(lang, "Padrão:")).strong().small());
-            egui::ComboBox::from_id_salt("loudness_target_preset")
-                .selected_text(self.loudness_target.name_in(lang))
-                .show_ui(ui, |ui| {
-                    for preset in LoudnessTarget::ALL {
-                        ui.selectable_value(
-                            &mut self.loudness_target,
-                            preset,
-                            preset.name_in(lang),
+        let ld_tb_bg = self.theme.toolbar_bg;
+        let ld_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(ld_tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, ld_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(tr(lang, "Padrão:")).strong().small());
+                    egui::ComboBox::from_id_salt("loudness_target_preset")
+                        .selected_text(self.loudness_target.name_in(lang))
+                        .show_ui(ui, |ui| {
+                            for preset in LoudnessTarget::ALL {
+                                ui.selectable_value(
+                                    &mut self.loudness_target,
+                                    preset,
+                                    preset.name_in(lang),
+                                );
+                            }
+                        });
+                    if ui
+                        .button(tr(lang, "Zerar"))
+                        .on_hover_text(tr(lang, "Zera a integração EBU R128 e os picos acumulados"))
+                        .clicked()
+                    {
+                        self.audio.reset_loudness();
+                        self.loudness_live = LoudnessSnapshot::default();
+                    }
+                    if let Some(job) = &self.loudness_job {
+                        let done = job.done.load(Ordering::Relaxed);
+                        let total = job.total.load(Ordering::Relaxed).max(1);
+                        let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(120.0)
+                                .show_percentage(),
                         );
+                        if ui.button(tr(lang, "Cancelar")).clicked() {
+                            job.cancel.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        if ui
+                            .button(tr(lang, "Analisar projeto"))
+                            .on_hover_text(tr(lang, "Varredura offline EBU R128 de todo o projeto"))
+                            .clicked()
+                        {
+                            self.start_loudness_scan(None);
+                        }
+                        if let Some(sel) = self.time_sel {
+                            if sel.1 > sel.0
+                                && ui
+                                    .button(tr(lang, "Analisar seleção"))
+                                    .on_hover_text(tr(
+                                        lang,
+                                        "Varredura offline apenas na seleção de tempo",
+                                    ))
+                                    .clicked()
+                            {
+                                self.start_loudness_scan(Some(sel));
+                            }
+                        }
                     }
                 });
-            if ui
-                .button(tr(lang, "Zerar"))
-                .on_hover_text(tr(lang, "Zera a integração EBU R128 e os picos acumulados"))
-                .clicked()
-            {
-                self.audio.reset_loudness();
-                self.loudness_live = LoudnessSnapshot::default();
-            }
-            if let Some(job) = &self.loudness_job {
-                let done = job.done.load(Ordering::Relaxed);
-                let total = job.total.load(Ordering::Relaxed).max(1);
-                let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
-                ui.add(
-                    egui::ProgressBar::new(frac)
-                        .desired_width(120.0)
-                        .show_percentage(),
-                );
-                if ui.button(tr(lang, "Cancelar")).clicked() {
-                    job.cancel.store(true, Ordering::Relaxed);
-                }
-            } else {
-                if ui
-                    .button(tr(lang, "Analisar projeto"))
-                    .on_hover_text(tr(lang, "Varredura offline EBU R128 de todo o projeto"))
-                    .clicked()
-                {
-                    self.start_loudness_scan(None);
-                }
-                if let Some(sel) = self.time_sel {
-                    if sel.1 > sel.0
-                        && ui
-                            .button(tr(lang, "Analisar seleção"))
-                            .on_hover_text(tr(lang, "Varredura offline apenas na seleção de tempo"))
-                            .clicked()
-                    {
-                        self.start_loudness_scan(Some(sel));
-                    }
-                }
-            }
-        });
-        ui.separator();
+            });
+        ui.add_space(2.0);
 
         let snap = self.loudness_live.clone();
         let meter_col = |val: f64, limit: f64| -> Color32 {
@@ -6032,7 +6056,7 @@ impl App {
                 );
                 let (rect, _) = ui.allocate_exact_size(vec2(34.0, LOUDNESS_BAR_H), Sense::hover());
                 let p = ui.painter_at(rect);
-                p.rect_filled(rect, 2.0, self.theme.extreme_bg);
+                p.rect_filled(rect, 2.0, self.theme.meter_well);
                 p.rect_stroke(
                     rect,
                     2.0,
@@ -6363,47 +6387,58 @@ impl App {
         let lang = self.lang();
         let mut changed = false;
         // Barra superior compacta estilo VEGAS Pro 21 (p. 61): Layout ("Todos" ou individual), Escala e Matriz
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("sc_layout_mode")
-                .selected_text(self.scopes_layout.label_in(lang))
-                .show_ui(ui, |ui| {
-                    for ly in ScopeViewLayout::ALL {
-                        ui.selectable_value(&mut self.scopes_layout, ly, ly.label_in(lang));
-                    }
-                });
+        let sc_tb_bg = self.theme.toolbar_bg;
+        let sc_tb_border = self.theme.border_subtle;
+        egui::Frame::NONE
+            .fill(sc_tb_bg)
+            .inner_margin(egui::Margin::symmetric(5, 4))
+            .stroke(Stroke::new(1.0_f32, sc_tb_border))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("sc_layout_mode")
+                        .selected_text(self.scopes_layout.label_in(lang))
+                        .show_ui(ui, |ui| {
+                            for ly in ScopeViewLayout::ALL {
+                                ui.selectable_value(&mut self.scopes_layout, ly, ly.label_in(lang));
+                            }
+                        });
 
-            ui.separator();
-            ui.label(tr(lang, "Escala:"));
-            egui::ComboBox::from_id_salt("sc_scale")
-                .selected_text(self.scopes_config.waveform_scale.label())
-                .show_ui(ui, |ui| {
-                    for s in neoveg_engine::scopes::WaveformScale::ALL {
-                        if ui
-                            .selectable_value(&mut self.scopes_config.waveform_scale, s, s.label())
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    }
-                });
+                    ui.separator();
+                    ui.label(tr(lang, "Escala:"));
+                    egui::ComboBox::from_id_salt("sc_scale")
+                        .selected_text(self.scopes_config.waveform_scale.label())
+                        .show_ui(ui, |ui| {
+                            for s in neoveg_engine::scopes::WaveformScale::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.scopes_config.waveform_scale,
+                                        s,
+                                        s.label(),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
 
-            ui.separator();
-            ui.label(tr(lang, "Matriz:"));
-            egui::ComboBox::from_id_salt("sc_matrix")
-                .selected_text(self.scopes_config.matrix.label())
-                .show_ui(ui, |ui| {
-                    for m in neoveg_engine::scopes::ScopeColorMatrix::ALL {
-                        if ui
-                            .selectable_value(&mut self.scopes_config.matrix, m, m.label())
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    }
+                    ui.separator();
+                    ui.label(tr(lang, "Matriz:"));
+                    egui::ComboBox::from_id_salt("sc_matrix")
+                        .selected_text(self.scopes_config.matrix.label())
+                        .show_ui(ui, |ui| {
+                            for m in neoveg_engine::scopes::ScopeColorMatrix::ALL {
+                                if ui
+                                    .selectable_value(&mut self.scopes_config.matrix, m, m.label())
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
                 });
-        });
-
-        ui.separator();
+            });
+        ui.add_space(2.0);
 
         let Some(t) = self.scopes_tex.clone() else {
             ui.label(tr(

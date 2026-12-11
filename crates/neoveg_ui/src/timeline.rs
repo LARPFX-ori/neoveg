@@ -9772,11 +9772,6 @@ pub fn draw_meter_themed(
     }
 }
 
-pub fn draw_meter(painter: &egui::Painter, r: Rect, lv: [f32; 2]) {
-    let default_theme = crate::theme::palette(crate::theme::ThemeId::VegasEscuro);
-    draw_meter_themed(painter, r, lv, &default_theme);
-}
-
 /// Faixa de renderização guardada para não recalcular a cada quadro.
 struct RenderBarCache {
     generation: u64,
