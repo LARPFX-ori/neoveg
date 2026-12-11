@@ -391,6 +391,22 @@ pub(crate) fn workspace_hand(
     true
 }
 
+/// Calcula a largura e o modo compacto da barra flutuante de zoom: em vistas
+/// estreitas (como *Quatro vistas* 3D), oculta o rótulo longo `Ajustar` para
+/// evitar corte na borda direita.
+pub(crate) fn zoom_bar_layout(area_width: f32) -> (f32, bool) {
+    let w = if area_width.is_finite() {
+        area_width.max(0.0)
+    } else {
+        0.0
+    };
+    if w >= 176.0 {
+        (164.0, true)
+    } else {
+        ((w - 8.0).clamp(76.0, 112.0), false)
+    }
+}
+
 /// Barra flutuante de zoom no canto inferior direito da área de trabalho
 /// (`-`, `XX%`, `+`, `Ajustar`). Devolve o retângulo ocupado pela barra.
 pub(crate) fn workspace_zoom_bar(
@@ -402,7 +418,7 @@ pub(crate) fn workspace_zoom_bar(
     theme: &ThemeColors,
     lang: Language,
 ) -> Rect {
-    let bar_w = 164.0_f32.min((area.width() - 8.0).max(96.0));
+    let (bar_w, show_fit_text) = zoom_bar_layout(area.width());
     let bar_h = 22.0;
     let bar_rect = Rect::from_min_size(
         pos2(area.right() - bar_w - 6.0, area.bottom() - bar_h - 6.0),
@@ -441,13 +457,21 @@ pub(crate) fn workspace_zoom_bar(
         ws.zoom_at(area, frame, area.center(), 0.8);
     }
     let pct_lbl = format!("{:.0}%", ws.zoom_pct);
-    if child
+    if show_fit_text {
+        if child
+            .small_button(pct_lbl)
+            .on_hover_text(tr(lang, "Redefinir zoom para 100%"))
+            .clicked()
+        {
+            ws.zoom_pct = 100.0;
+            ws.offset = Vec2::ZERO;
+        }
+    } else if child
         .small_button(pct_lbl)
-        .on_hover_text(tr(lang, "Redefinir zoom para 100%"))
+        .on_hover_text(tr(lang, "Ajustar a área de trabalho ao quadro"))
         .clicked()
     {
-        ws.zoom_pct = 100.0;
-        ws.offset = Vec2::ZERO;
+        ws.fit(area, frame);
     }
     if child
         .small_button("+")
@@ -456,10 +480,11 @@ pub(crate) fn workspace_zoom_bar(
     {
         ws.zoom_at(area, frame, area.center(), 1.25);
     }
-    if child
-        .small_button(tr(lang, "Ajustar"))
-        .on_hover_text(tr(lang, "Ajustar a área de trabalho ao quadro"))
-        .clicked()
+    if show_fit_text
+        && child
+            .small_button(tr(lang, "Ajustar"))
+            .on_hover_text(tr(lang, "Ajustar a área de trabalho ao quadro"))
+            .clicked()
     {
         ws.fit(area, frame);
     }
@@ -1479,13 +1504,18 @@ pub(crate) fn keyframe_strip(
         {
             ui.data_mut(|d| d.insert_temp(graph_id, !graph_on));
         }
+        let narrow = ui.available_width() < 118.0;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(fmt(cursor))
                     .monospace()
+                    .size(if narrow { 10.5 } else { 11.5 })
                     .color(theme.timecode_fg),
             );
-            icons::paint_inline(ui, Icon::InsertMarker, 13.0, theme);
+            if !narrow {
+                icons::paint_inline(ui, Icon::InsertMarker, 13.0, theme);
+            }
         });
     });
     out
@@ -1664,5 +1694,23 @@ mod tests {
             "handle_workspace_wheel_and_zoom entrou em deadlock sob request_repaint concorrente"
         );
         let _ = ui_thread.join();
+    }
+
+    #[test]
+    fn zoom_bar_entra_em_modo_compacto_em_vistas_3d_estreitas() {
+        // Vista larga (2D ou Perspectiva): barra completa com rótulo "Ajustar"
+        let (w_wide, show_fit) = zoom_bar_layout(320.0);
+        assert_eq!(w_wide, 164.0);
+        assert!(show_fit);
+
+        // Vista estreita (Quatro vistas 3D ~115 px): oculta texto longo e cabe na vista
+        let (w_narrow, show_fit_narrow) = zoom_bar_layout(115.0);
+        assert!(!show_fit_narrow);
+        assert!(w_narrow <= 115.0 - 8.0);
+
+        // Entrada hostil não trava e mantém largura positiva
+        let (w_nan, show_fit_nan) = zoom_bar_layout(f32::NAN);
+        assert!(!show_fit_nan);
+        assert!(w_nan.is_finite() && w_nan >= 76.0);
     }
 }

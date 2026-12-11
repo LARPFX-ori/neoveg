@@ -2815,6 +2815,10 @@ fn sanitize_gen(g: &mut GenSpec) {
             t.size = f(t.size, 10.0, 0.5, 100.0);
             t.outline = f(t.outline, 0.0, 0.0, 10.0);
             t.line_spacing = f(t.line_spacing, 1.2, 0.5, 5.0);
+            t.tracking = f(t.tracking, 0.0, -0.5, 2.0);
+            if t.tracking.abs() < 1e-6 {
+                t.tracking = 0.0;
+            }
             t.anim_duration = f(t.anim_duration, 5.0, 0.1, 3600.0);
             t.x = f(t.x, 0.5, -10.0, 10.0);
             t.y = f(t.y, 0.5, -10.0, 10.0);
@@ -8707,5 +8711,19 @@ mod tests {
         roundtrip.sanitize();
         assert_eq!(roundtrip.work_folders.captured_media, "C:\\Capturas");
         assert_eq!(roundtrip.work_folders.render_exports, "D:\\Exports");
+    }
+
+    #[test]
+    fn texto_tracking_normaliza_zero_negativo() {
+        let mut spec = GenSpec::Text(TextSpec {
+            tracking: -0.0,
+            ..TextSpec::default()
+        });
+        sanitize_gen(&mut spec);
+        let GenSpec::Text(clean) = spec else {
+            panic!("esperado texto");
+        };
+        assert!(!clean.tracking.is_sign_negative());
+        assert_eq!(format!("{:.2}", clean.tracking), "0.00");
     }
 }
