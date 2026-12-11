@@ -53,6 +53,7 @@ mod project_notes;
 mod render_templates;
 mod script_forms;
 mod scrollbars;
+mod spatial_fx_interact;
 mod splash;
 mod store_panel;
 mod surround_panel;

@@ -409,7 +409,11 @@ impl App {
         match kind {
             Some(FxKind::Crop) => self.crop_interacts(ui, img),
             Some(FxKind::BezierMasking) => self.mask_interacts(ui, img),
-            _ => self.pip_interacts(ui, img),
+            Some(FxKind::PictureInPicture) => self.pip_interacts(ui, img),
+            Some(k) if crate::spatial_fx_interact::supports_spatial_interact(k) => {
+                self.spatial_fx_interacts(ui, img, k)
+            }
+            _ => false,
         }
     }
 
@@ -589,7 +593,7 @@ impl App {
 
     /// Grava valores de parâmetros como a janela de efeitos: quadro-chave no
     /// cursor quando o parâmetro é animado; um passo de desfazer por arraste.
-    fn write_fx_params(
+    pub(crate) fn write_fx_params(
         &mut self,
         target: FxTarget,
         slot: usize,
