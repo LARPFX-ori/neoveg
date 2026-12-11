@@ -1831,8 +1831,8 @@ impl App {
                 ui.id().with("pv_zoom_pan_canvas"),
                 Sense::click_and_drag(),
             );
-            // controles do efeito selecionado ou texto ativo por cima da área (VEGAS Pro: interacts)
-            if !self.fx_interacts(ui, img_rect) {
+            // controles do efeito selecionado, gradiente ou texto ativo por cima da área (VEGAS Pro: interacts)
+            if !self.fx_interacts(ui, img_rect) && !self.gradient_gen_interacts(ui, img_rect) {
                 self.text_interacts(ui, img_rect);
             }
             canvas_resp.context_menu(|ui| {
