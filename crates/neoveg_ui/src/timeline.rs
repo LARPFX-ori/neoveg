@@ -9596,46 +9596,90 @@ fn env_first_locked() -> bool {
     false
 }
 
-pub fn draw_meter_channel(painter: &egui::Painter, r: Rect, v: f32) {
-    painter.rect_filled(r, 1.0, Color32::from_rgb(16, 17, 20));
+/// Medidor vertical de pico em segmentos LED discretos (estilo estúdio VEGAS Pro),
+/// usando a paleta semântica do tema ativo.
+pub fn draw_meter_channel_themed(
+    painter: &egui::Painter,
+    r: Rect,
+    v: f32,
+    theme: &crate::theme::ThemeColors,
+) {
+    painter.rect_filled(r, 1.0, theme.meter_well);
     let db = lin_to_db(v).clamp(-60.0, 6.0);
     let n = ((db + 60.0) / 66.0).clamp(0.0, 1.0);
-    if n <= 0.001 || r.height() < 2.0 {
+    if n <= 0.001 || r.height() < 2.0 || r.width() < 1.0 {
         return;
     }
-    let y_top = r.bottom() - n * r.height();
-    // Faixas graduadas estilo console VEGAS Pro: verde (-60..-12 dB),
-    // amarelo (-12..-2 dB) e vermelho (-2..+6 dB).
-    let y_yellow = r.bottom() - ((-12.0 + 60.0) / 66.0) * r.height();
-    let y_red = r.bottom() - ((-2.0 + 60.0) / 66.0) * r.height();
-    let bands = [
-        (
-            y_top.max(y_yellow),
-            r.bottom(),
-            Color32::from_rgb(62, 194, 88),
-        ),
-        (y_top.max(y_red), y_yellow, Color32::from_rgb(232, 204, 52)),
-        (y_top, y_red, Color32::from_rgb(236, 62, 54)),
-    ];
-    for (b_top, b_bot, col) in bands {
-        if b_bot > b_top + 0.25 {
-            painter.rect_filled(
-                Rect::from_min_max(pos2(r.left(), b_top), pos2(r.right(), b_bot)),
-                0.0,
-                col,
-            );
+    let h = r.height();
+    // Em medidores muito baixos (ex.: trilhas minimizadas), usa barra contínua limpa.
+    if h < 18.0 {
+        let y_top = r.bottom() - n * h;
+        let y_yellow = r.bottom() - ((-12.0 + 60.0) / 66.0) * h;
+        let y_red = r.bottom() - ((-2.0 + 60.0) / 66.0) * h;
+        let bands = [
+            (y_top.max(y_yellow), r.bottom(), theme.meter_green),
+            (y_top.max(y_red), y_yellow, theme.meter_yellow),
+            (y_top, y_red, theme.meter_red),
+        ];
+        for (b_top, b_bot, col) in bands {
+            if b_bot > b_top + 0.25 {
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(r.left(), b_top), pos2(r.right(), b_bot)),
+                    0.0,
+                    col,
+                );
+            }
         }
+        return;
+    }
+    let segments = ((h / 4.2).round() as usize).clamp(8, 34);
+    let active_segs = (n * segments as f32).round() as usize;
+    let seg_h = h / segments as f32;
+    let gap = if seg_h >= 3.5 { 1.0 } else { 0.6 };
+    let inset_x = if r.width() >= 5.0 { 0.5 } else { 0.0 };
+    for i in 0..active_segs.min(segments) {
+        let frac = (i as f32 + 0.5) / segments as f32;
+        let seg_db = -60.0 + frac * 66.0;
+        let col = if seg_db >= -2.0 {
+            theme.meter_red
+        } else if seg_db >= -7.0 {
+            theme.meter_orange
+        } else if seg_db >= -14.0 {
+            theme.meter_yellow
+        } else {
+            theme.meter_green
+        };
+        let y1 = r.bottom() - i as f32 * seg_h;
+        let y0 = (y1 - (seg_h - gap).max(1.0)).max(r.top());
+        painter.rect_filled(
+            Rect::from_min_max(
+                pos2(r.left() + inset_x, y0),
+                pos2((r.right() - inset_x).max(r.left() + inset_x + 0.5), y1),
+            ),
+            0.0,
+            col,
+        );
     }
 }
 
-pub fn draw_meter(painter: &egui::Painter, r: Rect, lv: [f32; 2]) {
-    painter.rect_filled(r, 1.0, Color32::from_rgb(16, 17, 20));
+pub fn draw_meter_themed(
+    painter: &egui::Painter,
+    r: Rect,
+    lv: [f32; 2],
+    theme: &crate::theme::ThemeColors,
+) {
+    painter.rect_filled(r, 1.0, theme.meter_well);
     let w = ((r.width() - 1.0) * 0.5).max(1.0);
     for (i, v) in lv.iter().enumerate() {
         let x0 = r.left() + i as f32 * (w + 1.0);
         let ch_r = Rect::from_min_max(pos2(x0, r.top()), pos2((x0 + w).min(r.right()), r.bottom()));
-        draw_meter_channel(painter, ch_r, *v);
+        draw_meter_channel_themed(painter, ch_r, *v, theme);
     }
+}
+
+pub fn draw_meter(painter: &egui::Painter, r: Rect, lv: [f32; 2]) {
+    let default_theme = crate::theme::palette(crate::theme::ThemeId::VegasEscuro);
+    draw_meter_themed(painter, r, lv, &default_theme);
 }
 
 /// Faixa de renderização guardada para não recalcular a cada quadro.
