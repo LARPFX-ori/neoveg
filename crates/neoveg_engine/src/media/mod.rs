@@ -23,6 +23,8 @@ pub mod ffv1;
 pub mod flac;
 #[forbid(unsafe_code)]
 pub mod generate;
+// Só o VA-API (Linux) usa a sintaxe H.264; em outro SO seria código morto.
+#[cfg(target_os = "linux")]
 #[forbid(unsafe_code)]
 pub(crate) mod h264;
 #[forbid(unsafe_code)]
