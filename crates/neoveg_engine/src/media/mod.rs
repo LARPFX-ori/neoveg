@@ -24,6 +24,8 @@ pub mod flac;
 #[forbid(unsafe_code)]
 pub mod generate;
 #[forbid(unsafe_code)]
+pub(crate) mod h264;
+#[forbid(unsafe_code)]
 pub mod img_extra;
 #[cfg(windows)]
 pub(crate) mod mf;
