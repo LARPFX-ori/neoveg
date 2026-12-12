@@ -75,6 +75,16 @@ DEMUX = [
         ],
     ),
     (
+        # GOP aberto: quadros-chave sem IDR cujas imagens líderes usam o GOP anterior
+        # (usado por `media::vaapi::linux_impl::tests::h264_pela_gpu_bate_com_o_ffmpeg`).
+        "h264_opengop.mkv",
+        [
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "3",
+            "-x264-params", "open-gop=1:keyint=10",
+        ],
+    ),
+    (
         "demux_sample.webm",
         [
             "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:duration=1",

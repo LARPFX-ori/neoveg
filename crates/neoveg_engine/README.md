@@ -74,6 +74,11 @@ Núcleo de edição, mixer de áudio multifaixa, compositor de vídeo, efeitos/t
 - **Método de implementação:** Leitores em Rust puro (`#[forbid(unsafe_code)]`) sobre `Read + Seek`, limitando profundidade (`32`), trilhas (`64`), tabelas de metadados em memória (`64 MiB`), extradata (`1 MiB`) e número de amostras (`2 000 000`) sem carregar `mdat` ou payloads de mídia para a RAM, com conversão racional exata para `Ticks` em `i128` (`AGENTS.md` §0.4, §3.6 e Regra Rust 5). Validado contra oráculo externo `ffprobe -show_packets` e testes de fuzzing por mutação em `fuzz_demux_mp4_e_mkv`.
 
 
+### H.264 por VA-API no Linux — `src/media/h264.rs` e `src/media/vaapi.rs`
+
+- **Edição de referência:** **ITU-T H.264 (08/2021)**: leitura de bits e Exp-Golomb (§7.2, §9.1), prevenção de emulação (§7.4.1), SPS/PPS/cabeçalho da fatia (§7.3.2.1.1, §7.3.2.2, §7.3.3), POC tipos 0 e 2 (§8.2.1), listas de referência e sua modificação (§8.2.4) e marcação de referências (§8.2.5); **ISO/IEC 14496-15** §5.3.3.1 (`AVCDecoderConfigurationRecord`); e os headers públicos da **libva 2.20** (`va/va.h`, MIT) para o layout de `VAPictureParameterBufferH264`, `VAIQMatrixBufferH264` e `VASliceParameterBufferH264`, conferido com `gcc` (`sizeof`/`offsetof`).
+- **Método de implementação:** A sintaxe é analisada em Rust puro (`#[forbid(unsafe_code)]`) e vira um plano por quadro (POC, DPB, listas L0/L1), traduzido para os buffers VA na fronteira FFI. Só quadros 4:2:0 de 8 bits, sem FMO e com matriz de quantização plana; campos (PAFF), POC tipo 1 e matrizes explícitas retornam erro recuperável. Num GOP aberto, o salto recomeça um GOP antes. Testado sob oráculo `ffmpeg` (diferença média por pixel abaixo de 2, incluindo saltos fora de ordem), com fuzz por mutação sob `catch_unwind`.
+
 ### Formatos Extras de Áudio e Extensões RIFF/AIFF — `src/media/wav.rs` e `src/media/audio_extra.rs`
 
 - **Edições de referência:**
